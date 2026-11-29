@@ -24,12 +24,19 @@ fn android_main(app: android_activity::AndroidApp) {
 
 /// iOS: called from the app's `main` (`ios/main.m` is one line: `sortlens_ios_main();`). The
 /// event loop owns the thread from here and does not return.
+///
+/// Rust's stderr is not a place a phone can show, so the launch and any failure that ends it are
+/// written to [`crate::launch`] under the app's private directory. `cargo xtask ios sim` reads the
+/// newest entry back after launching, which turns a silent black screen into the reason for it.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_ios_main() {
     let data_dir = crate::places::ios_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
-    if let Err(error) = crate::run(ios_native_options(), data_dir) {
+    crate::launch::install_panic_hook(&data_dir);
+    crate::launch::record_now(&data_dir, crate::launch::Event::Launch, "the host reached Rust");
+    if let Err(error) = crate::run(ios_native_options(), data_dir.clone()) {
+        crate::launch::record_now(&data_dir, crate::launch::Event::Run, &error.to_string());
         eprintln!("sortlens: {error}");
     }
 }

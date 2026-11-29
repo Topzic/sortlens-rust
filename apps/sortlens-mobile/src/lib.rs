@@ -11,6 +11,7 @@
 
 pub mod activation;
 pub mod entry;
+pub mod launch;
 pub mod photos;
 pub mod photos_cache;
 pub mod photos_page;

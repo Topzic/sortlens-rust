@@ -16,6 +16,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::font_manifest;
 
@@ -28,6 +29,14 @@ pub const EXECUTABLE: &str = "Sortlens";
 
 /// The oldest iOS the host supports: what winit 0.30 and the shell already ask for.
 pub const MINIMUM_OS: &str = "15.0";
+
+/// The launch report the Rust entry point writes, relative to the app's data container. The file
+/// and its directory are the mobile crate's contract (`launch::FILE`, `places::ios_data_dir`);
+/// `cargo xtask ios sim` reads it back after launching so a black screen has a reason.
+pub const LAUNCH_REPORT: &str = "Library/Application Support/Sortlens/launch-report.log";
+
+/// How long a launched app has to write a report before the command calls it a silent death.
+pub const LAUNCH_REPORT_WAIT: Duration = Duration::from_secs(10);
 
 /// The delegate class ios/main.m implements and the scene manifest names.
 pub const SCENE_DELEGATE: &str = "SortlensSceneDelegate";
@@ -279,11 +288,147 @@ pub fn build(platform: Platform) -> Result<PathBuf, String> {
 
 /// Install the built bundle on the booted simulator and launch it. A previous copy is terminated
 /// first so the new binary replaces the one still running.
+///
+/// `simctl launch` reports the process it started, not that the app reached a frame: the scene and
+/// GPU fixes before this were both proved by hand because a build that quit at launch looked like a
+/// launch. The app now writes [`LAUNCH_REPORT`] as it starts and if `run` fails, and this reads the
+/// newest entry back. No report, or a failure as the newest entry, fails the command with the app's
+/// own words instead of leaving a black screen.
 pub fn install_and_launch(app: &Path) -> Result<(), String> {
     let app = app.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", app.display()))?;
     let _ = Command::new("xcrun").args(["simctl", "terminate", "booted", BUNDLE_ID]).status();
     crate::run("xcrun", &["simctl", "install", "booted", app])?;
-    crate::run("xcrun", &["simctl", "launch", "booted", BUNDLE_ID])
+    let started = unix_now();
+    crate::run("xcrun", &["simctl", "launch", "booted", BUNDLE_ID])?;
+    let report = data_container()?.join(LAUNCH_REPORT);
+    let first = wait_for_report(&report, started)?;
+    // A crash just after the first line would otherwise look healthy: let the app settle, then
+    // let a newer failure win over the launch that was seen.
+    std::thread::sleep(Duration::from_millis(1200));
+    let text = fs::read_to_string(&report).unwrap_or_default();
+    if let Some(failure) = report_failure(&text, started) {
+        return Err(format!(
+            "the app launched and then reported {}: {}",
+            failure.event.name(),
+            failure.message
+        ));
+    }
+    let entry = newest_report(&text).filter(|entry| entry.at >= started).unwrap_or(first);
+    println!(
+        "launched {}; the newest report line is {} at {}",
+        BUNDLE_ID,
+        entry.event.name(),
+        entry.at
+    );
+    Ok(())
+}
+
+/// What a launch report line says happened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LaunchEvent {
+    Launch,
+    Run,
+    Panic,
+}
+
+impl LaunchEvent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::Run => "run",
+            Self::Panic => "panic",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "launch" => Some(Self::Launch),
+            "run" => Some(Self::Run),
+            "panic" => Some(Self::Panic),
+            _ => None,
+        }
+    }
+
+    fn is_failure(self) -> bool {
+        matches!(self, Self::Run | Self::Panic)
+    }
+}
+
+/// One parsed line of the app's launch report.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct ReportEntry {
+    at: u64,
+    event: LaunchEvent,
+    message: String,
+}
+
+/// A report line is `microseconds<TAB>event<TAB>message`; anything else is a line this build did not
+/// write and is ignored, so a partial write cannot become a fake failure.
+fn parse_report_line(line: &str) -> Option<ReportEntry> {
+    let mut parts = line.splitn(3, '\t');
+    let at = parts.next()?.parse().ok()?;
+    let event = LaunchEvent::parse(parts.next()?)?;
+    let message = parts.next().unwrap_or_default().to_string();
+    Some(ReportEntry { at, event, message })
+}
+
+/// The report's newest parseable entry, or `None` for no report at all.
+fn newest_report(report: &str) -> Option<ReportEntry> {
+    report.lines().rev().find_map(parse_report_line)
+}
+
+/// The newest failure at or after `since`, if the launch wrote one. An older failure from a
+/// previous run is not this launch's failure.
+fn report_failure(report: &str, since: u64) -> Option<ReportEntry> {
+    let entry = newest_report(report)?;
+    (entry.at >= since && entry.event.is_failure()).then_some(entry)
+}
+
+/// Wait for a report line from this launch, because `simctl launch` returns before Rust runs.
+fn wait_for_report(path: &Path, since: u64) -> Result<ReportEntry, String> {
+    let deadline = Instant::now() + LAUNCH_REPORT_WAIT;
+    loop {
+        if let Some(entry) = read_newest(path).filter(|entry| entry.at >= since) {
+            return Ok(entry);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the app was installed and launched but wrote no report within {} s at {}; it likely died before Rust ran",
+                LAUNCH_REPORT_WAIT.as_secs(),
+                path.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn read_newest(path: &Path) -> Option<ReportEntry> {
+    let report = fs::read_to_string(path).ok()?;
+    newest_report(&report)
+}
+
+/// The app's data container on the booted simulator, as simctl names it.
+fn data_container() -> Result<PathBuf, String> {
+    let output = Command::new("xcrun")
+        .args(["simctl", "get_app_container", "booted", BUNDLE_ID, "data"])
+        .output()
+        .map_err(|error| format!("could not run xcrun: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("simctl could not name the data container of {BUNDLE_ID}"));
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        return Err(format!("simctl named an empty data container for {BUNDLE_ID}"));
+    }
+    Ok(PathBuf::from(path))
+}
+
+/// Microseconds since the Unix epoch, finer than the second a relaunch can share with the
+/// failure it replaces.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_micros()).unwrap_or(u64::MAX))
 }
 
 /// The font trim "cargo xtask mobile" already applies to phone builds, when there is a checkout to
@@ -787,5 +932,86 @@ mod tests {
         assert_eq!(Platform::parse("device"), Some(Platform::Device));
         assert_eq!(Platform::parse("watch"), None);
         assert_eq!(Platform::parse(""), None);
+    }
+
+    /// `simctl launch` only names a process. The app writes this report before the event loop and
+    /// again if `run` fails, so the command can tell a launch from a process that quit. An older
+    /// failure belongs to an earlier launch; only one at or after this launch's start counts.
+    #[test]
+    fn a_failure_after_this_launch_is_the_one_the_command_reports() {
+        let failed = "10\tlaunch\tthe host reached Rust\n11\trun\tno Metal adapter\n";
+        let failure = report_failure(failed, 10).expect("the run error is this launch's newest entry");
+        assert_eq!(failure.event, LaunchEvent::Run);
+        assert_eq!(failure.at, 11);
+        assert_eq!(failure.message, "no Metal adapter");
+        assert!(
+            report_failure(failed, 12).is_none(),
+            "a launch that started later is not the older failure"
+        );
+        let healthy = "10\tlaunch\tthe host reached Rust\n11\tlaunch\tthe host reached Rust\n";
+        assert!(report_failure(healthy, 11).is_none(), "a launch is not a failure");
+        let panicked = "10\tpanic\tpanicked at src/lib.rs:1\n";
+        assert_eq!(
+            "panicked at src/lib.rs:1",
+            report_failure(panicked, 10).expect("the panic counts").message
+        );
+    }
+
+    #[test]
+    fn a_line_this_build_did_not_write_is_never_a_failure() {
+        assert_eq!(newest_report(""), None);
+        assert_eq!(report_failure("garbage\n", 0), None);
+        assert_eq!(report_failure("7\tunknown\twhatever\n", 0), None);
+        assert_eq!(
+            parse_report_line("7\tpanic\tboom"),
+            Some(ReportEntry {
+                at: 7,
+                event: LaunchEvent::Panic,
+                message: "boom".into()
+            })
+        );
+    }
+
+    /// The command reads one exact path. The mobile crate names the file and builds the data
+    /// directory; if either moves, this test is where the command learns about it rather than a
+    /// simulator launch timing out for ten seconds.
+    #[test]
+    fn the_command_reads_the_report_the_mobile_crate_writes() {
+        let launch = include_str!("../../apps/sortlens-mobile/src/launch.rs");
+        assert!(
+            launch.contains("pub const FILE: &str = \"launch-report.log\";"),
+            "the report's name moved; LAUNCH_REPORT is stale"
+        );
+        assert!(LAUNCH_REPORT.ends_with("launch-report.log"));
+        let places = include_str!("../../apps/sortlens-mobile/src/places.rs");
+        for segment in ["\"Library\"", "\"Application Support\"", "\"Sortlens\""] {
+            assert!(
+                places.contains(segment),
+                "places::ios_data_dir no longer builds {segment}; LAUNCH_REPORT is stale"
+            );
+        }
+        assert_eq!(LAUNCH_REPORT, "Library/Application Support/Sortlens/launch-report.log");
+    }
+
+    /// The entry point has to install the hook and record the launch before `run`, because a
+    /// failure inside `run` is exactly what the report exists for.
+    #[test]
+    fn a_launch_is_recorded_before_the_event_loop_and_a_failure_after_it() {
+        let entry = include_str!("../../apps/sortlens-mobile/src/entry.rs");
+        let hook = entry
+            .find("launch::install_panic_hook(&data_dir);")
+            .expect("the entry point installs the panic hook");
+        let launch = entry
+            .find("crate::launch::record_now(&data_dir, crate::launch::Event::Launch")
+            .expect("the entry point records the launch");
+        let run = entry
+            .find("crate::run(ios_native_options()")
+            .expect("the entry point starts the event loop");
+        let failure = entry
+            .find("crate::launch::record_now(&data_dir, crate::launch::Event::Run")
+            .expect("the entry point records a run that returned an error");
+        assert!(hook < launch, "the hook is installed before the launch is recorded");
+        assert!(launch < run, "the launch is recorded before the event loop can fail");
+        assert!(run < failure, "a run failure is recorded after the run returns");
     }
 }

@@ -2373,9 +2373,22 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     no longer carry the SDK's 27.2 stamp (the link is warning-free). Tests in `xtask/src/ios.rs`: the plist keys
     and usage strings, the host implementing the delegate the plist names, the link naming the given SDK with
     no platform override, both architectures and platform parsing. Still open: a real-device launch (needs the
-    owner's bundle-identity decision and signing), foreground/background error reporting, and simulator interaction
+    owner's bundle-identity decision and signing), foreground/background reporting, and simulator interaction
     beyond `Add Folder…` (that tap works; `Not now` and Search did not respond on 2026-11-28); the host's
     surface sizing is fixed below.
+  - **A launch that died leaves a report the simulator command reads (2026-11-29).** `simctl launch` returns a
+    process id, not a frame, so a host that quit at launch used to look like a launch; the scene and GPU
+    fixes before this were found by hand. `apps/sortlens-mobile/src/launch.rs` writes a capped (8 KiB),
+    atomically replaced `launch-report.log` in the app's private directory — `launch` before `crate::run`,
+    `run` with eframe's error, `panic` from a hook that records before the default hook still prints — with
+    microsecond timestamps so a same-second relaunch cannot inherit an older failure. `cargo xtask ios sim`
+    takes the data container from `simctl get_app_container`, waits up to ten seconds for a line from this
+    launch, lets a newer failure win, and fails with the app's own words; no report is a death before Rust.
+    Tests: ordering, an older failure not counting, a damaged line, the cap, one-line panics, the entry
+    point's hook → launch → run → failure order, and the command's path contract. Verified on the booted
+    iPhone 17 simulator (iOS 27.0, Xcode 27.2): `cargo xtask ios sim` built, installed and launched pid
+    46597 and printed the newest report line; the container held the matching `launch` line. Still open:
+    the failure path end to end and a real-device launch.
   - **The phone shell lays itself out inside the safe areas; the host's surface size was the blocker this
     exposed (2026-11-28).** `App::ui` reads egui-winit's `SafeAreaInsets` (62 top / 34 bottom on the iPhone 17
     simulator, zero on desktop and Android), clamps them in `content_rect`/`safe_bands`, gives the shared shell a
