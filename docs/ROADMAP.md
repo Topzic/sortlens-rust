@@ -2901,6 +2901,13 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     library`, `Clear`, `Stop` and the header's `Close` are elements the iOS tree reaches. Red first:
     `the_phones_suggest_sheet_is_a_page_the_tree_can_read` failed with `Suggested keywords names Close: [...]`;
     it now walks the rows from the root and presses `Close` at its bounds.
+  - **Owner decision 2026-11-29 (the phone's photo viewer):** the desktop-shaped browsing shell stays — the
+    grid, controls and vocabulary are why switching between phone and desktop is cheap — and only the
+    *viewing* surface changes: opening a photo on a phone stands the shell's bars down, paints the picture
+    full-bleed on a black field inside the safe area, reveals a fading translucent strip (back, position,
+    overflow) on a tap, moves the footer's facts, keywords, suggestions and histogram into an Info sheet, and
+    draws swipe review's keep/reject/skip/undo row over the photo. Recorded as decision 6 in
+    `docs/MOBILE_PLAN.md` with a five-slice order that now runs ahead of the remaining dialog pages.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the
