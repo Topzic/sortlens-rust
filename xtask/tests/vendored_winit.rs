@@ -9,7 +9,9 @@ const WINDOW: &str = include_str!("../../vendor/winit/src/platform_impl/ios/wind
 
 #[test]
 fn the_ios_host_reports_the_whole_window_not_the_safe_area() {
-    let inner_size = function_body(WINDOW, "pub fn inner_size");
+    // A Windows checkout converts the vendored source to CRLF, and `function_body` matches lines.
+    let window = WINDOW.replace("\r\n", "\n");
+    let inner_size = function_body(&window, "pub fn inner_size");
     assert!(
         inner_size.contains("self.screen_frame()"),
         "inner_size must measure the window, not the safe area"
@@ -19,7 +21,7 @@ fn the_ios_host_reports_the_whole_window_not_the_safe_area() {
         "inner_size still sizes the surface to the safe area"
     );
 
-    let inner_position = function_body(WINDOW, "pub fn inner_position");
+    let inner_position = function_body(&window, "pub fn inner_position");
     assert!(
         inner_position.contains("self.screen_frame()"),
         "inner_position must report the window origin, not the safe-area origin"
