@@ -441,6 +441,42 @@ mod tests {
         assert!(host.contains("sortlens_ios_main"));
     }
 
+    /// Files writes into the sandbox without a notification, so the host counts every foreground
+    /// activation and Rust compares the count on a frame. The counter is incremented by the scene
+    /// delegate, and its reader is registered before the event loop starts; otherwise a launch's
+    /// first resume would be invisible to the app.
+    #[test]
+    fn returning_from_files_is_a_counted_activation() {
+        let host = include_str!("../../apps/sortlens-mobile/ios/main.m");
+        for needle in [
+            "static _Atomic uint64_t sortlens_activation_generation;",
+            "atomic_fetch_add(&sortlens_activation_generation, 1);",
+            "sortlens_mobile_register_activation(SortlensActivationGeneration);",
+            "atomic_load(&sortlens_activation_generation)",
+        ] {
+            assert!(host.contains(needle), "ios/main.m is missing {needle}");
+        }
+        let counted = host
+            .find("atomic_fetch_add(&sortlens_activation_generation, 1);")
+            .expect("the activation counter is incremented");
+        let delegate = host
+            .find("- (void)sceneDidBecomeActive:(UIScene *)scene {")
+            .expect("the scene delegate has an activation method");
+        let end = host[delegate..]
+            .find("@end")
+            .map(|offset| delegate + offset)
+            .expect("the scene delegate ends");
+        assert!(
+            counted > delegate && counted < end,
+            "the activation is counted by the scene delegate"
+        );
+        let install = host
+            .find("sortlens_mobile_register_activation(SortlensActivationGeneration);")
+            .expect("the counter is registered with Rust");
+        let run = host.find("sortlens_ios_main();").expect("the event loop starts");
+        assert!(install < run, "the count is registered before the event loop can start");
+    }
+
     /// The phone's controls reach UIAccessibility only when eframe compiles AccessKit into the
     /// host. The feature cannot be global: `accesskit_winit` refuses Android's native-activity
     /// backend (eframe's own `compile_error!`), so a workspace-wide enable would break the APK.

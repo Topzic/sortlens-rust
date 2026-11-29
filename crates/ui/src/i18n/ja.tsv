@@ -69,7 +69,7 @@
 	Not now	後で
 	Add photos	写真を追加
 	No photos yet	写真はまだありません
-	Put photos in Sortlens in the Files app, then add them here.	「ファイル」App の Sortlens に写真を入れ、ここで追加してください。
+	Put photos in Sortlens in the Files app; they appear here when you return.	「ファイル」App の Sortlens に写真を入れると、ここに戻ったときに表示されます。
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG、HEIC、TIFF、PNG、WebP、GIF、カメラRAW、動画 — ポスター画像・長さ・フレームレート
 	Indexing…	インデックス作成中…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	これまでに {files} ファイル、{folders} フォルダー。サイズと内容キーを読み取っています。何も移動しません。

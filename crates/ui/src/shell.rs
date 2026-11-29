@@ -6296,7 +6296,7 @@ fn welcome_add_phone(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut
         );
         ui.add_space(8.0);
         ui.label(
-            RichText::new(tl!("Put photos in Sortlens in the Files app, then add them here."))
+            RichText::new(tl!("Put photos in Sortlens in the Files app; they appear here when you return."))
                 .size(12.5)
                 .color(t.text_muted),
         );
@@ -6341,7 +6341,7 @@ fn phone_add_prompt(ui: &mut Ui, t: &Tokens, actions: &mut Vec<Action>) {
         ui.label(RichText::new(tl!("No photos yet")).size(16.0).strong());
         ui.add_space(6.0);
         ui.label(
-            RichText::new(tl!("Put photos in Sortlens in the Files app, then add them here."))
+            RichText::new(tl!("Put photos in Sortlens in the Files app; they appear here when you return."))
                 .size(12.5)
                 .color(t.text_muted),
         );

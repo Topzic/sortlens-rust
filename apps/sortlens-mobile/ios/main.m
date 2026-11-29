@@ -14,9 +14,22 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#include <stdatomic.h>
+#include <stdint.h>
 
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);
+void sortlens_mobile_register_activation(uint64_t (*generation)(void));
+
+// The scene delegate counts each foreground activation here. Rust cannot learn that the Files app
+// changed the app's Documents folder, and a backgrounded app may not run a frame while it is away,
+// so the count is the one signal a resume leaves behind. It starts at zero: a launch's first
+// activation is generation one, which is therefore a resume the app can read like any other.
+static _Atomic uint64_t sortlens_activation_generation;
+
+static uint64_t SortlensActivationGeneration(void) {
+    return atomic_load(&sortlens_activation_generation);
+}
 
 // Attach the first foreground window scene, if one is connected. Returns whether the window has a
 // scene afterwards.
@@ -57,6 +70,9 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     if (![scene isKindOfClass:[UIWindowScene class]]) {
         return;
     }
+    // Count before the window is made key, so the frame that follows the activation already reads
+    // the new generation.
+    atomic_fetch_add(&sortlens_activation_generation, 1);
     [((UIWindowScene *)scene).keyWindow makeKeyAndVisible];
 }
 @end
@@ -69,6 +85,9 @@ int main(int argc, char *argv[]) {
     // The PhotoKit functions are handed to Rust rather than linked into it, so the Rust library
     // has no platform symbols of its own to resolve. This runs before the app reads any status.
     sortlens_photos_install();
+    // The activation counter, like the PhotoKit functions, is handed to Rust rather than linked into
+    // it. This runs before the first scene becomes active, so no activation is missed.
+    sortlens_mobile_register_activation(SortlensActivationGeneration);
     sortlens_ios_main();
     return 0;
 }

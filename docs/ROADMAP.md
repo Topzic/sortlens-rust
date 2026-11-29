@@ -2737,9 +2737,27 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `0 photos`, a Maestro `Add photos` read `120 photos`, `Load more photos` reached `240`, and the cache held 240
     JPEGs with no zero-byte file. **Open:** a real device; an iCloud-only asset (a simulator library is local); a
     genuinely failed write; RAW (no disposable DNG on this Mac).
+  - **Files is a visible door, and a return reads only the folder that moved (2026-11-29).** A fresh install's
+    `Documents` folder was empty, and iOS 27 hides an empty file-sharing folder, so `On My iPhone` listed no
+    Sortlens. `run` now writes `Put photos here.txt` once with `create_new` (never replacing a person's file), and
+    the folder appears in Files as `Sortlens`. The scene delegate counts activations in a C11 atomic and hands the
+    count to Rust through `sortlens_mobile_register_activation`; `activation::Generation` answers a count once, and
+    `places::FolderWatch` compares each own folder's entry count and modification time on that frame, scanning only
+    the folders that moved. The stamps are saved in `own-folders.tsv` beside the library, and a launch is accepted
+    as an activation, so a process iOS ended also compares the folder on its next launch. A resume waits while an
+    import or scan owns the engine. The welcome sentence and all six
+    catalogues now say a copied photo appears on return. Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode
+    27.2): after uninstall/reinstall Documents held only the guide and Files showed `Sortlens` with 1 item; two
+    disposable solid-colour JPEGs copied into that folder while the app was away appeared as `1 photo` and then
+    `2 photos` on returning through the Files status bar, with `Indexed 1 photo in Documents` each time and no
+    relaunch. After `simctl terminate`, copies made while the process was gone were indexed on the next launch
+    (`4 photos`, then `5`). Tests: `a_phone_folder_gets_one_guide_and_a_person_keeps_their_own_file`,
+    `a_folder_is_scanned_once_after_a_photograph_appears`, `a_folder_stamp_survives_a_relaunch`,
+    `a_generation_is_one_return_to_the_front`, and xtask's
+    `returning_from_files_is_a_counted_activation`. **Open:** a real device; a copy made by the Files UI itself
+    (the folder and guide were driven by eye; the writes were host copies into the same folder).
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the Files folder proven by eye in the simulator (the two plist keys are
-    unit-tested, the folder itself has not been opened); running the targets on a device (a machine with the
+    once M5's albums exist; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play

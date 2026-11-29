@@ -98,6 +98,217 @@ pub fn photo_roots() -> Vec<PathBuf> {
     candidates().into_iter().filter(|path| std::fs::read_dir(path).is_ok()).collect()
 }
 
+/// The folder the Files app shows for this phone. It exists whether or not it is visible: iOS hides
+/// an empty file-sharing folder, which is why the guide puts the first item there.
+#[cfg(target_os = "ios")]
+#[must_use]
+pub fn documents_dir() -> PathBuf {
+    home().map(|home| home.join("Documents")).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// What a folder looked like at one moment: how many entries it held and its own modification
+/// time. A photograph copied in through Files changes at least one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FolderStamp {
+    modified: Option<std::time::SystemTime>,
+    entries: usize,
+}
+
+/// Read a folder's stamp. A folder that cannot be listed is indistinguishable from a missing one,
+/// which is what a resume should see until it can be read again.
+#[must_use]
+pub fn folder_stamp(path: &Path) -> FolderStamp {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return FolderStamp::default();
+    };
+    FolderStamp {
+        modified: std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok(),
+        entries: entries.count(),
+    }
+}
+
+/// The phone's own folders as the last look found them.
+///
+/// Files writes into the sandbox without telling the app, and a backgrounded app may not run a
+/// frame while it is away. A resume compares these stamps instead of asking the engine to rescan
+/// every folder, so only a folder that actually changed is scanned again.
+#[derive(Clone, Debug, Default)]
+pub struct FolderWatch {
+    stamps: Vec<(PathBuf, FolderStamp)>,
+    store: Option<PathBuf>,
+}
+
+/// Where the last look's stamps are kept between launches. A process that was ended in the
+/// background has no memory of the folder, so the file is what lets the next launch notice a
+/// photograph copied in while it was gone.
+#[must_use]
+pub fn folder_stamps(data_dir: &Path) -> PathBuf {
+    data_dir.join("own-folders.tsv")
+}
+
+impl FolderWatch {
+    #[must_use]
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self {
+            stamps: roots
+                .into_iter()
+                .map(|root| {
+                    let stamp = folder_stamp(&root);
+                    (root, stamp)
+                })
+                .collect(),
+            store: None,
+        }
+    }
+
+    /// Open the watch for a launch, reading the stamps a previous process saved.
+    ///
+    /// A missing or damaged file is no memory at all: the current look is recorded rather than
+    /// reported as a change, so a first launch does not scan a folder it has just written its own
+    /// guide into. A file that exactly describes the current folders reports no change.
+    #[must_use]
+    pub fn open(roots: Vec<PathBuf>, store: PathBuf) -> Self {
+        let stored = read_stamps(&store);
+        let mut watch = Self {
+            stamps: Vec::new(),
+            store: Some(store),
+        };
+        match stored {
+            Some(mut stamps) => {
+                stamps.retain(|(root, _)| roots.iter().any(|current| current == root));
+                watch.stamps = stamps;
+            }
+            None => {
+                watch.stamps = roots
+                    .into_iter()
+                    .map(|root| {
+                        let stamp = folder_stamp(&root);
+                        (root, stamp)
+                    })
+                    .collect();
+            }
+        }
+        watch.save();
+        watch
+    }
+
+    /// Take a fresh look and answer the roots that changed since the last one. A root that was not
+    /// there last time counts as changed: it may hold the photograph that brought it into being.
+    pub fn changed(&mut self, roots: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut changed = Vec::new();
+        let mut stamps = Vec::with_capacity(roots.len());
+        for root in roots {
+            let stamp = folder_stamp(&root);
+            let previous = self.stamps.iter().find(|(seen, _)| *seen == root).map(|(_, stamp)| *stamp);
+            if previous != Some(stamp) {
+                changed.push(root.clone());
+            }
+            stamps.push((root, stamp));
+        }
+        self.stamps = stamps;
+        changed
+    }
+
+    /// Record a folder at the moment its scan starts, so the next resume does not offer the same
+    /// folder again.
+    pub fn remember(&mut self, roots: &[PathBuf]) {
+        for root in roots {
+            let stamp = folder_stamp(root);
+            if let Some((_, seen)) = self.stamps.iter_mut().find(|(path, _)| path == root) {
+                *seen = stamp;
+            } else {
+                self.stamps.push((root.clone(), stamp));
+            }
+        }
+        self.save();
+    }
+
+    /// Write the stamps beside the library, atomically: a half-written file is no file at all.
+    fn save(&self) {
+        let Some(path) = &self.store else {
+            return;
+        };
+        let mut body = String::new();
+        for (root, stamp) in &self.stamps {
+            let Some(root) = root.to_str() else {
+                continue;
+            };
+            if root.contains('\n') {
+                continue;
+            }
+            let when = match stamp.modified.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()) {
+                Some(elapsed) => format!("{}.{}", elapsed.as_secs(), elapsed.subsec_nanos()),
+                None => "-".to_string(),
+            };
+            body.push_str(&format!("{when}\t{}\t{root}\n", stamp.entries));
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temporary = path.with_extension("tsv.tmp");
+        if std::fs::write(&temporary, body).is_ok() {
+            let _ = std::fs::rename(&temporary, path);
+        }
+    }
+}
+
+/// Read the stamps a previous launch saved. A line that does not parse poisons the whole file:
+/// treating it as no memory costs one launch of detection, while guessing could scan the wrong
+/// folder or never scan the right one.
+fn read_stamps(path: &Path) -> Option<Vec<(PathBuf, FolderStamp)>> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let mut stamps = Vec::new();
+    for line in body.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let when = parts.next()?;
+        let entries = parts.next()?.parse::<usize>().ok()?;
+        let root = parts.next()?;
+        if root.is_empty() {
+            return None;
+        }
+        let modified = if when == "-" {
+            None
+        } else {
+            let (seconds, nanos) = when.split_once('.')?;
+            let seconds = seconds.parse::<u64>().ok()?;
+            let nanos = nanos.parse::<u32>().ok()?;
+            Some(std::time::UNIX_EPOCH + std::time::Duration::new(seconds, nanos))
+        };
+        stamps.push((PathBuf::from(root), FolderStamp { modified, entries }));
+    }
+    Some(stamps)
+}
+
+/// The note the phone puts in its Documents folder. iOS hides an app's file-sharing folder while it
+/// holds nothing (seen on the iOS 27 simulator), so a fresh install would otherwise have no Files
+/// entry point. The name says what the folder is for before the note is opened.
+pub const FILES_GUIDE: &str = "Put photos here.txt";
+
+/// What the guide says. Plain on purpose: it is written before the app's settings and its
+/// localization are loaded.
+pub const FILES_GUIDE_TEXT: &str = "Copy photos or videos here from the Files app. Sortlens reads this folder when you return to it.\n";
+
+/// Make sure the phone's Documents folder exists and carries the guide. Returns whether this call
+/// created the guide. An existing file is never replaced, even one the person wrote.
+///
+/// # Errors
+///
+/// The folder or the guide could not be written.
+pub fn ensure_files_guide(documents: &Path) -> std::io::Result<bool> {
+    std::fs::create_dir_all(documents)?;
+    let path = documents.join(FILES_GUIDE);
+    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if let Err(error) = std::io::Write::write_all(&mut file, FILES_GUIDE_TEXT.as_bytes()) {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(true)
+}
+
 #[cfg(target_os = "android")]
 fn candidates() -> Vec<PathBuf> {
     ["DCIM", "Pictures"]
@@ -165,6 +376,83 @@ mod tests {
             assert!(std::fs::read_dir(root).is_ok());
         }
     }
+
+    /// The Files route: a photograph copied into a folder the phone watches changes it, and the
+    /// resume after that copy scans it once. Looking again at an unchanged folder scans nothing.
+    #[test]
+    fn a_folder_is_scanned_once_after_a_photograph_appears() {
+        let unique = format!("sortlens-watch-{}-{}", std::process::id(), line!());
+        let root = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&root).expect("a disposable folder");
+        let mut watch = FolderWatch::new(vec![root.clone()]);
+        assert!(watch.changed(vec![root.clone()]).is_empty(), "an unchanged folder is not a resume");
+        std::fs::write(root.join("dropped-in.jpg"), b"fixture").expect("a disposable photo");
+        assert_eq!(
+            watch.changed(vec![root.clone()]),
+            vec![root.clone()],
+            "a photograph dropped in is one scan"
+        );
+        assert!(
+            watch.changed(vec![root.clone()]).is_empty(),
+            "the same photograph is not a second scan"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The process may be ended while it is away. The next launch reads the stamps the previous one
+    /// saved, so a photograph copied in while the app was gone is still one scan.
+    #[test]
+    fn a_folder_stamp_survives_a_relaunch() {
+        let unique = format!("sortlens-stamps-{}-{}", std::process::id(), line!());
+        let root = std::env::temp_dir().join(unique).join("Documents");
+        std::fs::create_dir_all(&root).expect("a disposable folder");
+        std::fs::write(root.join("first.jpg"), b"fixture").expect("a disposable photo");
+        let store = root.parent().expect("the temporary root").join("own-folders.tsv");
+        let roots = vec![root.clone()];
+        let mut first = FolderWatch::open(roots.clone(), store.clone());
+        assert!(
+            first.changed(roots.clone()).is_empty(),
+            "the first launch records what it sees instead of scanning it"
+        );
+        first.remember(&roots);
+        std::fs::write(root.join("second.jpg"), b"fixture").expect("a second disposable photo");
+        let mut after_relaunch = FolderWatch::open(roots.clone(), store);
+        assert_eq!(
+            after_relaunch.changed(roots.clone()),
+            roots,
+            "a copy made while the process was gone is one scan"
+        );
+        let _ = std::fs::remove_dir_all(root.parent().expect("the temporary root"));
+    }
+
+    /// A fresh install has an empty folder, and iOS 27 hides an empty file-sharing folder from
+    /// Files. The guide is what gives the route its door, and a second launch must not replace it.
+    #[test]
+    fn a_phone_folder_gets_one_guide_and_a_person_keeps_their_own_file() {
+        let unique = format!("sortlens-guide-{}-{}", std::process::id(), line!());
+        let documents = std::env::temp_dir().join(unique).join("Documents");
+        assert!(
+            ensure_files_guide(&documents).expect("a disposable folder can hold the guide"),
+            "the first launch writes the guide"
+        );
+        let guide = documents.join(FILES_GUIDE);
+        assert_eq!(std::fs::read_to_string(&guide).expect("the guide is readable"), FILES_GUIDE_TEXT);
+        assert!(
+            !ensure_files_guide(&documents).expect("a second launch needs no write"),
+            "one guide, written once"
+        );
+        std::fs::write(&guide, "the person's own note").expect("a disposable note");
+        assert!(
+            !ensure_files_guide(&documents).expect("an existing file is not an error"),
+            "the guide never replaces a file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&guide).expect("the note is readable"),
+            "the person's own note"
+        );
+        let _ = std::fs::remove_dir_all(&documents);
+    }
+
     /// A sandbox path names its container; a path with only part of the shape, or no shape at all,
     /// does not. Only the sandbox shape may be dropped automatically.
     #[test]

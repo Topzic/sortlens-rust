@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod activation;
 pub mod entry;
 pub mod photos;
 pub mod photos_cache;
@@ -148,6 +149,12 @@ pub struct App {
     /// the import did, including a cancelled page and the videos the page now shows as posters.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     held_import_notice: Option<String>,
+    /// The host's foreground activations as this process has answered them. Returning from Files is
+    /// a frame, and this is what tells that frame from any other.
+    activation: activation::Generation,
+    /// The app's own folders as the last look found them. A photo dropped in through Files changes
+    /// the folder's stamp, and the resume after that copy scans only that folder.
+    own_folders: places::FolderWatch,
 }
 
 impl App {
@@ -189,6 +196,7 @@ impl App {
         // are dropped before anything scans, so the live library is not counted twice.
         forget_previous_containers(&mut engine, &data_dir);
         let desktop = store.get().desktop.clone();
+        let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
             engine,
             ui,
@@ -206,6 +214,10 @@ impl App {
             photo_changes: photos::Changes::new(),
             reloading: false,
             held_import_notice: None,
+            // Zero, not the count already reached: a process that iOS started fresh still has to hear
+            // its own launch, so a folder that changed while it was not running is compared once.
+            activation: activation::Generation::new(0),
+            own_folders,
         }
     }
 
@@ -352,6 +364,7 @@ impl App {
             let text = root.to_string_lossy().to_string();
             match self.engine.begin_scan(text.clone()) {
                 Ok(()) => {
+                    self.own_folders.remember(std::slice::from_ref(&root));
                     let folder = places::folder_name(&text);
                     self.ui.notice(i18n::fmt("Indexing {folder}…", &[("folder", &folder)]));
                     return;
@@ -361,6 +374,29 @@ impl App {
                 Err(error) => self.ui.notice(error.to_string()),
             }
         }
+    }
+
+    /// Returning to the front is the only moment a folder edited in another app can be noticed:
+    /// Files writes into the sandbox without a notification, and a backgrounded app may not run a
+    /// frame while it is away. The host counts activations; compare the count, and rescan only the
+    /// folders whose contents moved since the last look.
+    fn poll_activation(&mut self, ctx: &egui::Context) {
+        // An import owns the frame and ends by scanning its own folders, and a scan already in
+        // flight owns the engine's one slot. Wait for both, rather than replacing a queue this
+        // resume did not create.
+        if self.importing || self.engine.scan_progress().is_some() || self.deferred_roots.len() > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            return;
+        }
+        if !self.activation.accept(activation::current()) {
+            return;
+        }
+        let changed = self.own_folders.changed(places::photo_roots());
+        if changed.is_empty() {
+            return;
+        }
+        self.scan_roots(changed);
+        ctx.request_repaint();
     }
 
     /// Collect the end of the Photos export once. The derivatives land in the cache folder, then
@@ -677,6 +713,7 @@ impl eframe::App for App {
         // shell only paints and polls the engine's scan result.
         #[cfg(target_os = "ios")]
         self.poll_access(&ctx);
+        self.poll_activation(&ctx);
         self.poll_import(&ctx);
         // After the page is collected, so a change heard while it ran is reported once the page that
         // fetched the library before the change has finished.
@@ -797,6 +834,10 @@ impl App {
 /// # Errors
 /// The windowing system could not start.
 pub fn run(options: eframe::NativeOptions, data_dir: PathBuf) -> eframe::Result {
+    // A fresh install's Documents folder is empty, and iOS hides an empty file-sharing folder from
+    // Files. The guide is the folder's first item, so the route has a door before a photo arrives.
+    #[cfg(target_os = "ios")]
+    let _ = places::ensure_files_guide(&places::documents_dir());
     eframe::run_native("Sortlens", options, Box::new(move |cc| Ok(Box::new(App::new(cc, data_dir)))))
 }
 
