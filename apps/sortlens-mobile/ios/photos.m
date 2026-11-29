@@ -9,7 +9,10 @@
 // not started, keeps what it already wrote, and ends in its own state so Rust never advances the
 // cursor past photos the person asked it to stop reading. Originals are never copied,
 // moved or deleted, and an iCloud-only asset is counted as unreadable rather than downloaded
-// behind the person's back.
+// behind the person's back. A derivative counts as written only once its JPEG finalised, and an
+// answer that is the last one for its asset — an iCloud-only stand-in, a cancellation, a failure
+// — resolves the asset without writing the stand-in, so a page the library cannot fully deliver
+// still finishes instead of waiting for an image that will never come.
 
 #import <CoreLocation/CoreLocation.h>
 #import <Foundation/Foundation.h>
@@ -524,10 +527,21 @@ int sortlens_photos_export_page(const char *directory, double after_time, const 
                         contentMode:PHImageContentModeAspectFit
                             options:request
                       resultHandler:^(UIImage *result, NSDictionary *info) {
-                          if ([info[PHImageResultIsDegradedKey] boolValue]) {
+                          BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
+                          // A degraded image is not the photo — but it is not always followed by
+                          // one. An original that lives only in iCloud answers with a degraded
+                          // stand-in while this page refuses the network, and a cancelled or
+                          // failed request answers with nothing. Those answers are the last this
+                          // page will get, so they resolve the asset without writing the
+                          // stand-in; returning early on every degraded answer would leave the
+                          // import running for ever with nothing left to wait for.
+                          BOOL settled = [info[PHImageResultIsInCloudKey] boolValue] ||
+                                         [info[PHImageCancelledKey] boolValue] ||
+                                         info[PHImageErrorKey] != nil;
+                          if (degraded && !settled) {
                               return;  // The final image follows; count the asset once.
                           }
-                          if (result != nil && !atomic_load(&g_export_cancel)) {
+                          if (!degraded && result != nil && !atomic_load(&g_export_cancel)) {
                               NSString *name = [SortlensFileName(asset.localIdentifier, asset.creationDate)
                                   stringByAppendingPathExtension:@"jpg"];
                               NSURL *url = [NSURL fileURLWithPath:[path stringByAppendingPathComponent:name]];
@@ -537,8 +551,13 @@ int sortlens_photos_export_page(const char *directory, double after_time, const 
                                   // block was queued must not spend the phone's storage on a
                                   // derivative the person asked to stop reading.
                                   if (!atomic_load(&g_export_cancel)) {
-                                      SortlensWriteJPEG(result, properties, url);
-                                      atomic_fetch_add(&g_export_written, 1);
+                                      // The counter is what the import's sentence says was written, so it may
+                                      // advance only when the JPEG destination really finalised: a full disk
+                                      // must not read as an imported photo.
+                                      BOOL written = SortlensWriteJPEG(result, properties, url);
+                                      if (written) {
+                                          atomic_fetch_add(&g_export_written, 1);
+                                      }
                                   }
                                   atomic_fetch_add(&g_export_done, 1);
                                   SortlensFinishIfDone();

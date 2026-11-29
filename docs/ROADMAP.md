@@ -2721,11 +2721,27 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     bell said `Imported 120 of 120` with no video clause, `Load more photos` read 240, and a relaunch restored
     240 with one copy. **Open:** a real device; deleting the clip and watching prune; video playback (M4) and a
     library of only videos; an iCloud-only video.
+  - **An import counts what it wrote and finishes on a photo it cannot deliver; the HEIC probe (2026-11-28).**
+    In `apps/sortlens-mobile/ios/photos.m` the page's result handler ignored `SortlensWriteJPEG`'s answer, so a
+    derivative the disk refused still advanced `g_export_written` and the notice claimed a photo the grid did not
+    hold; and it returned early on every degraded answer, so an iCloud-only original — a degraded stand-in with
+    `networkAccessAllowed = NO` — never resolved and `SortlensFinishIfDone` left the import `Running` for ever.
+    The handler now treats a degraded answer carrying `PHImageResultIsInCloudKey`, `PHImageCancelledKey` or
+    `PHImageErrorKey` as the last one for its asset: it resolves the asset without writing the stand-in, while a
+    non-terminal degraded answer still waits for the final image, and the written counter advances only inside
+    `if (written)`. Test `xtask`'s `a_photo_the_page_cannot_deliver_still_finishes_the_page` fails on the old bridge
+    at the first key. **HEIC verified, the sideways hypothesis rejected:** a 1400×1050 HEIC with EXIF
+    `Orientation 6` added through `simctl addmedia` imported as `2027-09-01 12-00-00 520D5C4C.jpg`, 1050×1400 with
+    red top and blue bottom, because `requestImageForAsset:` returns an already-oriented `UIImage`; the derivative
+    kept `DateTimeOriginal`. After `cargo xtask ios sim` the reinstalled app (the container moved again) opened
+    `0 photos`, a Maestro `Add photos` read `120 photos`, `Load more photos` reached `240`, and the cache held 240
+    JPEGs with no zero-byte file. **Open:** a real device; an iCloud-only asset (a simulator library is local); a
+    genuinely failed write; RAW (no disposable DNG on this Mac).
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the Files folder proven by eye in the simulator (the two plist keys are
     unit-tested, the folder itself has not been opened); running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
-    RAW/HEIC, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
+    RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
 

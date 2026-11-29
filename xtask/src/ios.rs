@@ -617,6 +617,46 @@ mod tests {
         );
     }
 
+    /// A page finishes only when every asset it issued has answered, and it says it wrote only
+    /// what it actually put on disk. Two answers broke that: a photo whose original lives only in
+    /// iCloud arrives as a degraded stand-in when this page keeps the network off, and a
+    /// cancelled or failed request arrives with nothing — treating those as "the final image
+    /// follows" left the import running for ever with no answer left to wait for, and writing
+    /// the un-oriented UIImage's frame counted a derivative that a full disk had refused.
+    #[test]
+    fn a_photo_the_page_cannot_deliver_still_finishes_the_page() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/ios/photos.m");
+        let bridge = std::fs::read_to_string(path).expect("ios/photos.m exists");
+        let degraded = bridge
+            .find("PHImageResultIsDegradedKey")
+            .expect("the bridge reads PhotoKit's degraded flag");
+        let early = bridge
+            .find("return;  // The final image follows")
+            .expect("a degraded answer still has its early return");
+        let guard = &bridge[degraded..early];
+        for key in ["PHImageResultIsInCloudKey", "PHImageCancelledKey", "PHImageErrorKey"] {
+            assert!(
+                guard.contains(key),
+                "a degraded answer that is also terminal ({key}) must resolve the asset, not wait for a final image that never comes"
+            );
+        }
+        let write = bridge
+            .find("SortlensWriteJPEG(result, properties, url)")
+            .expect("the derivative is written from the requested image");
+        let guarded = bridge[write..]
+            .find("if (written) {")
+            .map(|offset| write + offset)
+            .expect("the JPEG's own result must guard the written counter");
+        let counted = bridge[guarded..]
+            .find("atomic_fetch_add(&g_export_written, 1)")
+            .map(|offset| guarded + offset)
+            .expect("the written counter advances only after the JPEG reached disk");
+        assert!(
+            counted - guarded < 200,
+            "the counter must advance inside the guard that says the derivative was written"
+        );
+    }
+
     /// A deleted photo's preview has to go, and only a complete list of the library's own names
     /// may say which previews those are. The newest page already walks the whole library, so it is
     /// the page that records the names; the list reports the size it needs rather than a ceiling

@@ -1,5 +1,48 @@
 # Checkpoint
 
+## 2026-11-28 (hundred-and-ninety-seventh) — an import counts what it wrote, and finishes on a photo it cannot deliver
+
+- **Why it came up.** The plan named RAW/HEIC by eye next, but reading the page's result handler first showed two
+  accounting holes worth a bounded slice: `SortlensWriteJPEG`'s answer was discarded, so a derivative a full disk
+  refused still advanced the counter the notice quotes; and every degraded answer returned early on the assumption
+  that a final image always follows — an iCloud-only original answers with a degraded stand-in while the bridge
+  keeps `networkAccessAllowed = NO`, so its asset never resolved and `SortlensFinishIfDone`, which waits for
+  `g_export_done == g_export_issued`, could leave the import `Running` for ever with `Cancel import` the only way
+  out.
+- **What shipped.** `apps/sortlens-mobile/ios/photos.m` now reads `BOOL settled` from `PHImageResultIsInCloudKey`,
+  `PHImageCancelledKey` and `PHImageErrorKey`: a degraded answer that is also terminal resolves its asset without
+  writing the stand-in (a stand-in is not the photo), a degraded answer that is not terminal still waits for the
+  final image, and `g_export_written` advances only inside `if (written)`.
+- **Red first.** `xtask`'s new `a_photo_the_page_cannot_deliver_still_finishes_the_page` failed on the pre-fix
+  bridge at `xtask/src/ios.rs:638`, naming `PHImageResultIsInCloudKey`; it pins the three terminal keys inside the
+  degraded guard and the write-result guard around the counter.
+- **HEIC probe — the hypothesis the previous tick had written down.** A disposable 1400×1050 HEIC carrying EXIF
+  `Orientation 6` and `DateTimeOriginal 2027:09:01 12:00:00` was added with `simctl addmedia` to the booted
+  iPhone 17 simulator (iOS 27.0, Xcode 27.2). The stored asset kept its 1400×1050 pixels plus the tag, but the
+  derivative came out 1050×1400 with red at the top and blue at the bottom: `requestImageForAsset:` had already
+  applied the orientation to the `UIImage`. So the suspected "portrait photos lie on their side" defect **did not
+  reproduce**: an upright helper written earlier in the tick was reverted, the header comment says what the bridge
+  guarantees, and no orientation code shipped. **RAW is still unverified:** this Mac has no disposable DNG (the
+  fixture kit has no RAW converter) and the paired iPhone 15 is `unavailable`; RAW reaches the same PhotoKit path,
+  so HEIC is the closest available evidence, not proof.
+- **Simulator, end to end.** `cargo xtask ios sim` rebuilt and relaunched the bridge; the reinstall moved the data
+  container again, so the app opened `0 photos` with the welcome card. A Maestro flow tapped `Add photos`, waited
+  for `120 photos`, opened `More`, tapped `Load more photos` and waited for `240 photos` — every step COMPLETED, so
+  the fixed handler's normal path still imports. The cache then held 240 JPEGs (129 MB, no zero-byte file); the
+  HEIC derivative's quadrant means were (222,29,30) at the top and (30,60,220) at the bottom, and its
+  `DateTimeOriginal` survived.
+- **Gates.** `cargo test -p xtask` (66), `cargo test -p sortlens-mobile` (56), `cargo fmt --all -- --check`,
+  `cargo xtask ci` (clippy with `-D warnings` among its steps) and the simulator-SDK `clang -fsyntax-only -Wall
+  -Wextra` compile of `photos.m` pass, and `cargo xtask mobile` compiles the iOS and Android targets. The first
+  `cargo xtask ci` attempt died on a stale-artifact error (`raw_window_handle ... not found in this form`) after a
+  concurrent simulator build; a clean re-run passed, and `cargo test -p sortlens-ui --no-run` compiled the same
+  crate in between.
+- **Not verified.** A real device; an iCloud-only asset (a simulator library is local, so the terminal-degraded
+  branch is pinned by the bridge test, not played); a write the disk actually refuses (no full volume); RAW.
+- **Files.** `apps/sortlens-mobile/ios/photos.m`, `xtask/src/ios.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** The rest of M3's local library: the `UIFileSharingEnabled` folder opened in Files by eye, then the
+  limited-selection case that reaches past the newest page. Albums waits for M5; M0 stays blocked.
 ## 2026-11-28 (hundred-and-ninety-sixth) — the phone loop's scheduler now commits, and its tree landed
 
 - **Why it came up.** The live `Sortlens: build the phone replacement` scheduler prompt had drifted from
@@ -10820,14 +10863,16 @@ Gates every commit: `. scripts/env.sh && cargo xtask ci`, `snapshot`, `deny`, an
 `crates/ui` or phone-facing crates change (`mobile` needs the Android NDK and Xcode, so a machine without them
 says so rather than skipping it silently). The full text is in `docs/ROADMAP.md` "Completion phases".
 
-**Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed videos in
-M3: the page fetches images and videos in one capture-time order, a video is written as its own poster frame
-into the same bounded JPEG derivative, the names list covers it, and the first page says
-`Imported {n} of {total} photo(s)` with no "not shown" clause. The next slice is the rest of M3's local library —
-RAW/HEIC by eye against disposable fixtures, then the `UIFileSharingEnabled` folder opened in Files — and after
-that the limited-selection case that reaches past the newest page. Albums waits for M5's album hierarchy. M0
+**Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed the page's
+import accounting in M3 — a derivative counts only once its JPEG finalised, and a photo the page cannot deliver
+(an iCloud-only stand-in, a cancellation, a failure) resolves its asset instead of leaving the import `Running`
+for ever — and probed HEIC: a disposable 1400×1050 HEIC with EXIF `Orientation 6` imported upright (1050×1400,
+red top, blue bottom) because PhotoKit returns an already-oriented `UIImage`, so the suspected sideways-portrait
+defect did not reproduce and no orientation code shipped. RAW stays unverified (no disposable DNG on this Mac).
+The next slice is the rest of M3's local library: the `UIFileSharingEnabled` folder opened in Files by eye, then
+the limited-selection case that reaches past the newest page. Albums waits for M5's album hierarchy. M0
 stays blocked on the handoff folder (`Operation not permitted`); do not write its parity matrix from
-screenshots. No release run is in flight. **The tree was clean when this tick started** (`03c61f9`); this
+screenshots. No release run is in flight. **The tree was clean when this tick started** (`8788405`); this
 tick stages only its own files, commits them on `main` and pushes. Do not `git clean` or `git checkout .`.
 
 **Lease note.** The live lease is `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
