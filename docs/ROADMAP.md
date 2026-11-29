@@ -2251,7 +2251,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
-    review, the Info sheet and the album/folder grid route, while the Library tab's timeline, albums, search,
+    review, the Info sheet, the album/folder grid route and the Library tab's timeline, while albums, search,
     For You, places, stats and the server client remain; the screenshots are visual evidence, not a complete
     feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
@@ -3107,10 +3107,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     audited from source this tick: its
     browse is server-backed, its visible filter sheet is only two sorts, and its drag selection and
     selection overflow remain unported; the Library tab's `TimelineGallery` is the next M0 screen.
+  - **Shipped 2026-11-29 (language radios):** the phone's Settings page offered its seven interface
+    languages in a plain `ui.horizontal` inside `settings_body`, which never wraps: on the 402-point
+    phone the row ran off the page and `繁體中文` measured x1 = 419.66 against a screen ending at 402, so
+    the trailing languages could be neither tapped nor read by VoiceOver (the body is the desktop window's
+    too, so the wrap serves both). The row is `ui.horizontal_wrapped` now — one line where there is room,
+    two on a phone. The red test
+    `the_language_radios_wrap_inside_the_phones_settings_page` walks the published tree for every
+    `Role::RadioButton` named by `I18N.name`, requires all seven, and holds each rect inside
+    `PHONE_CONTENT` plus a second-line check; before the fix it failed with
+    `繁體中文 stays on the phone's page: Rect { x0: 375.66, x1: 419.66, … }`. The same tick completed M0's
+    Library-tab `TimelineGallery` audit from source: `(tabs)/index.tsx`, `TimelineGallery.tsx` (36-point
+    month headers, 1.5-point gaps, 512-point thumbs), `useTimelineLibrary.ts` (60-photo month pages, an
+    8-month hot cap, 1,200/3,200-point load and evict buffers, AsyncStorage month pages),
+    `utils/timeline.ts` (EXIF → mtime → created_at, `Today`/`Yesterday`/short date, `15m ago` at a
+    same-day oldest edge), `TimelineScrubber.tsx` (`1,234 / 5,678` and the position date) and
+    `gridViewPrefs` (6/5/4/3/2 columns, persisted); the parity matrix is in `MOBILE_PLAN.md`. Next: make
+    the open page modal in the tree, then audit the album hierarchy.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the open page
-    still needs to become modal in the tree, and the
-    language radios need to wrap instead of running off the phone's right edge; running the targets on a device (a machine with the
+    still needs to become modal in the tree; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

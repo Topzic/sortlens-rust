@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc, but the Library tab's `TimelineGallery`, the album hierarchy, search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc, but the album hierarchy, search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited (the Library tab's `TimelineGallery` joined the audited set on 2026-11-29). Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -65,9 +65,9 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   carries. Editing a date or a location is an HTTP `PATCH` to the handoff's backend, so that path is
   unbuilt here, and the Rust sheet prints facts the handoff card does not (kind, folder, rating, flag,
   label, status). The grid's selection semantics are audited under decision 6's (7) entry below. The
-  album/folder grid route's filter and source behavior is audited next; the Library tab's
-  `TimelineGallery` date sections, the album hierarchy, search ranking, the data model, the backend
-  protocol, settings and migration are still unaudited. This screen is what decision 6's viewer is
+  album/folder grid route's filter and source behavior and the Library tab's `TimelineGallery` date
+  sections are audited in the next two bullets; the album hierarchy, search ranking, For You, places,
+  stats, the data model, the backend protocol, settings and migration are still unaudited. This screen is what decision 6's viewer is
   matched against.
   - **The album/folder grid route audited (2026-11-29).** `ios-app/app/grid.tsx` is the
     folder/album/recycle-bin grid (`/grid`), separate from the Library tab. Its data is the
@@ -87,8 +87,49 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     remote (partial, unverified); years/months/days grouping → no phone date-section timeline
     (gap, M5); tap and drag selection plus a selection overflow → tap/held selection and export,
     no drag-to-extend or overflow (partial; (7) above); recycle-bin restore/delete-all → desktop
-    receipts exist, phone parity not audited (unknown). The next screen is the Library tab's
-    `TimelineGallery`, then the album hierarchy, search, For You, places, stats and the server client.
+    receipts exist, phone parity not audited (unknown). The Library tab's timeline is audited next.
+  - **The Library tab's timeline audited (2026-11-29).** `ios-app/app/(tabs)/index.tsx` (580 lines) is the
+    Library tab, and its photographs are a *server's*: rows come from `useBrowse`/`api` with bearer headers
+    and thumbnails from `AuthImage` at `getThumbUrl(id, 512)`, so this screen browses the handoff's backend
+    rather than the device's Photos library. Its header is a native title with a subtitle (§53–66) and a
+    trailing `Select`/`Cancel` beside a selection-menu button (§68–113); the body is `<ZoomBar>` (§427)
+    over `<PhotoGrid>` (§439) with `emptyMessage="No photos in your library yet"`, and an
+    `offlineFolderCount` banner (§423) says how many folders are away. The grid under it is
+    `ios-app/src/components/TimelineGallery.tsx` (1,142 lines): one `FlashList` of month sections,
+    `MONTH_HEADER_H = 36`, `GAP = 1.5`, `SCROLL_SETTLE_MS = 120`, a `SELECT_ACTIVATE_MS` of 220 ms
+    outside a run and 120 ms inside it, an `EDGE_ZONE` of 88 pt whose drag-select auto-scroll ramps from
+    10 to 120 px/frame over `EDGE_ACCEL_MS = 1600`, and every thumbnail asked for at 512 points so a pinch
+    zoom-out reuses the cache. The data is `useTimelineLibrary`
+    (`ios-app/src/hooks/useTimelineLibrary.ts`, 1,003 lines): `MONTH_PAGE_SIZE = 60` photographs per
+    month page, `HOT_MONTH_CAP = 8` months held, `LOAD_BUFFER_PX = 1200` and `EVICT_BUFFER_PX = 3200`
+    around the viewport, one `AbortController` per month, and up to 8 months persisted in AsyncStorage as
+    `sortlens_timeline_month_<sort>_<order>_<key>` in 60-item pages. A month's body height is
+    `ceil(count / columns)` rows of `rowStride`, so the list scrolls to a photograph and not only to a
+    month. `ios-app/src/utils/timeline.ts` (107 lines) fixes the order the sections are cut from: capture
+    time is EXIF, then mtime, then `created_at`; the position caption is `Today`, `Yesterday`,
+    `Mar 4`/`Mar 4, 2025` or `Unknown`; a same-day *oldest* edge reads `Just now`/`15m ago`/`3h ago`
+    rather than a second `Today`; `rowIndexAt` binary-searches row starts and `photoIndexForRow` skips
+    the leading folder tiles. `ios-app/src/components/TimelineScrubber.tsx` (280 lines) is the right-edge
+    track: a 36-pt thumb, `HIDE_MS = 1100`, a `1,234 / 5,678` count caption with the position date under
+    it, and the two edge labels. `ios-app/src/utils/gridViewPrefs.ts` fixes the pinch's ladder at
+    6/5/4/3/2 columns (`GRID_COLUMN_STEPS`), three by default, persisted under
+    `sortlens_library_grid_view`; `utils/grouping.ts` names the four zoom levels
+    (`years`/`months`/`days`/`all`) and gives each section a `<n> item(s)` subtitle. Evidence is
+    source reading only; no handoff build was run and no owner data or credentials were read.
+    Parity matrix (handoff → Rust phone today): a month-section timeline with 36-pt headers → none; the
+    phone paints one flat lattice of local photographs (`grid`/`square_grid` in `crates/ui/src/shell.rs`)
+    with no date sections (gap, M4); a right-edge scrubber with a position count and a relative date → none
+    on the phone — the viewer carries the relative date, the grid carries no count (gap, M4); 2–6 persisted
+    columns from a pinch → the phone's column count comes from `grid_layout(width)` alone, with no pinch
+    ladder and no persistence (gap, M4); 60-photo month pages with an 8-month cap, a per-month abort and a
+    month-keyed cache → the engine pages the library and the phone caches thumbnails, but nothing is keyed
+    by month (partial); `Select`/`Cancel` plus drag-to-extend with edge auto-scroll → `Select`/held-finger
+    runs and tap ticks landed under decision 6's (7), drag-to-extend is unported (partial, known);
+    pull-to-refresh and load-more → the phone's `More` has `Reload library`/`Load more photos` and no
+    pull gesture (partial); an offline-folder banner → the phone badges each missing cell and paints no
+    banner (partial); the four zoom levels → the phone has none of them (gap, M4). Because this screen's
+    source is its server, its audit says nothing about how the local library pages; that is the phone's own
+    `photos_page` cursor, recorded under M3 above.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -934,8 +975,20 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     the 402×874 phone, heading checked, controls reached, `Close` pressed and `state.shortcut_editor`
     cleared); full `cargo test -p sortlens-ui` 326 passed, `cargo clippy -p sortlens-ui --all-targets
     -- -D warnings` is clean, and `cargo xtask mobile ios` built the host. Open: the page is not yet modal
-    in the access tree, and the language radios still run past the phone's right edge; a real-device
-    VoiceOver pass stays M10's.
+    in the access tree; a real-device VoiceOver pass stays M10's. The language radios, which ran past
+    the phone's right edge, wrapped in the next tick's (2026-11-29) M2 entry below.
+  - **Progress (2026-11-29, M2): the language radios wrap inside the phone's Settings page.**
+    `settings_body` laid the seven offered languages out in a plain `ui.horizontal`, which never wraps,
+    so on the 402-point phone the row ran past the page: the published tree measured `繁體中文` at
+    x1 = 419.66 against a screen that ends at 402, and the trailing names were painted off the page where
+    neither a thumb nor a screen reader could reach them. The same body is the desktop window's, so the row is now
+    `ui.horizontal_wrapped` — one line where there is room, two on a phone. The red test read
+    `the page's tree` and failed with `繁體中文 stays on the phone's page: Rect { x0: 375.65625,
+    y0: 335.0, x1: 419.65625, y1: 359.0 }`; wrapped, it passes and the row is more than one line high.
+    Test: `the_language_radios_wrap_inside_the_phones_settings_page` opens the page on the 402×874 phone,
+    walks the published tree for every `Role::RadioButton` named by `I18N.name`, requires all seven, and
+    holds each rect inside `PHONE_CONTENT` plus a second-line check. This also answers the plan's open
+    ticket (iii); (ii), making the page modal in the tree, is what is left of the dialog queue.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -1164,9 +1217,10 @@ pans only where it is larger than the field, and opens fitted on every frame cha
 Android's back key as Escape) dismisses to the grid, the viewer's top layer closes before the photograph, and a
 zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** — a held finger or the bar's
 `Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
-system back drops it; drag-to-extend remains (the M2 progress above). **Next: the M0 Library-tab
-`TimelineGallery` audit**, then the page's modality and the language radios; the shortcut editor is now a
-page (the M2 progress above).
+system back drops it; drag-to-extend remains (the M2 progress above). **Next: the open page's modality in the
+tree** — with a page painted, the bar and the grid behind it still answer — then the album hierarchy's
+audit. The M0 Library-tab `TimelineGallery` audit and the language-radios wrap both landed 2026-11-29
+(the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The viewer's slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date

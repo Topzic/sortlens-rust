@@ -14087,7 +14087,10 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     // The interface language (SL-L07): the switch is instant, the host persists the code.
     // The radio row reads each language in itself, so the list is the proof of what changes.
     ui.label(RichText::new(tl!("Language")).size(11.0).color(t.text_muted));
-    ui.horizontal(|ui| {
+    // Wrapped, not a single row: seven names in one line ran past a phone's right edge, so the last
+    // two languages — `Tiếng Việt` and `繁體中文` — were painted off the page where no thumb and no
+    // screen reader could reach them. On a wide desktop window the row still fits one line.
+    ui.horizontal_wrapped(|ui| {
         for lang in I18N.languages() {
             let code = I18N.code(lang).to_owned();
             if ui.radio(current() == lang, I18N.name(lang)).clicked() && current() != lang {
@@ -32030,6 +32033,51 @@ mod tests {
         let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert!(!state.settings_open, "Close closes the page (at {at:?})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Seven language names do not fit one phone row, so the row wraps inside the page.
+    ///
+    /// The radios were a plain `ui.horizontal`, which never wraps: the last names — `Tiếng Việt`
+    /// and `繁體中文` — were painted past the 402-point screen, off the page's right edge, where no
+    /// thumb and no screen reader can reach them. Wrapped, every offered language is a radio whose
+    /// bounds sit on the glass, and the row is more than one line high.
+    #[test]
+    fn the_language_radios_wrap_inside_the_phones_settings_page() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-language-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+
+        let names: Vec<String> = I18N.languages().into_iter().map(|lang| I18N.name(lang).to_owned()).collect();
+        let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+        let mut tops: Vec<f64> = Vec::new();
+        for (_, node) in &update.nodes {
+            let Some(label) = node.label() else { continue };
+            let radio = node.role() == egui::accesskit::Role::RadioButton;
+            if !radio || !names.iter().any(|name| name == label) {
+                continue;
+            }
+            let rect = node.bounds().unwrap_or_else(|| panic!("{label} has bounds"));
+            assert!(
+                rect.x0 >= f64::from(PHONE_CONTENT.left()) - 0.5 && rect.x1 <= f64::from(PHONE_CONTENT.right()) + 0.5,
+                "{label} stays on the phone's page: {rect:?}"
+            );
+            tops.push(rect.y0);
+        }
+        assert_eq!(tops.len(), names.len(), "every offered language is a radio: {names:?}");
+        let first = tops[0];
+        assert!(
+            tops.iter().any(|top| (top - first).abs() > 1.0),
+            "the row wraps on a phone rather than running off the page: {tops:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
