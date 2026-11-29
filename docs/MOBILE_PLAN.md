@@ -64,8 +64,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   suggested keywords; those rows come from this repo's desktop footer, which the phone's sheet now also
   carries. Editing a date or a location is an HTTP `PATCH` to the handoff's backend, so that path is
   unbuilt here, and the Rust sheet prints facts the handoff card does not (kind, folder, rating, flag,
-  label, status). Not yet audited: `grid.tsx`'s
-  selection/filter semantics, the album hierarchy, search ranking, the data model, the backend protocol,
+  label, status). The grid's selection semantics are audited under decision 6's (7) entry below; not yet
+  audited: its filter semantics, the album hierarchy, search ranking, the data model, the backend protocol,
   settings and migration. This screen is what decision 6's viewer is matched against.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
@@ -857,6 +857,48 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     belongs to it), a real VoiceOver
     pass, and momentum or rubber-band at the page seam; the gesture's velocity is not used, so a quick
     short flick at 219 points does nothing where the handoff's projected `destY` would close.
+  - **Progress (2026-11-29, M2): the grid chooses several photographs, by a held finger or the bar's `Select`.**
+    Slice 7 of decision 6. The handoff's selection is read from `ios-app/app/grid.tsx`: `selectionMode` and
+    `selectedIds` (117–118), `exitSelection` (307–310), `toggleSelect` (312–328) — which enters the mode on
+    the first photo, toggles a tick afterwards, and leaves when the last one is unticked — and the visible
+    `Select`/`Cancel` pill (761–797), which swaps one word for the other. `PhotoGrid.tsx` ticks a cell on tap
+    while `selectionMode` is on, and its `onLongPress` starts the mode with
+    `delayLongPress={SELECT_ACTIVATE_MS}` (823–840); the constant is 220 ms (56–58). `UiState` carries
+    `phone_selecting` (the mode), `phone_press` (the cell a finger rests on and when it went down) and
+    `phone_long_pressed` (a release that must not also count as a tap), with `PHONE_SELECT_SECONDS` set to
+    the handoff's 220 ms. `phone_press` runs from `cell_gestures` on a phone: it starts the clock on the press
+    frame, asks for one repaint at the deadline because a still finger produces no event, and on the due frame
+    selects the cell, enters the mode and spends the following release; a finger that moves past the handoff's
+    eight points abandons the press to the grid's scroll view, as its own long press does. `grid` clears
+    the marker on each new touch. In the mode a tap toggles its cell through `Selection::toggle`, and the
+    mode leaves when the run empties. The top bar's `Select` pill is the discoverable door (the phone
+    bar's leading control, and the only one while choosing, as in the handoff's selection chrome, and only
+    on a phone, never a narrow desktop window); `Cancel` leaves. The bottom bar's tabs are replaced by the
+    live count from `selection_count_text` and `Export…`, which sets
+    `export_ids`/`export_open` to exactly the ticked run. `open_detail`, another destination, search, a
+    widened window, Escape and the host's `system_back` all leave the mode and drop the run, like
+    `exitSelection`. The three controls are named `Select photos`, `Cancel selection` and
+    `Export the selected photos` in the iOS tree. Tests:
+    `the_phones_grid_starts_a_selection_with_a_long_press` holds the first cell for 250 ms (the viewer stays
+    shut and the bar reads `1 selected`), ticks a second cell with a tap, unticks both and sees the tab row
+    return; `the_phones_grid_selects_and_exports_from_the_bar` enters through `Select`, exports a two-photo
+    run, leaves with `Cancel`, enters again and leaves with Escape;
+    `the_phones_grid_scrolls_without_starting_a_selection` moves 40 points before the deadline and proves
+    no mode and no run. Red first: the held finger opened the
+    viewer (`Detail` against `Library`). Gates this tick: `cargo fmt --all`,
+    `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo test -p sortlens-ui --lib` (325
+    tests), and `cargo xtask ci` (fmt, workspace clippy, workspace tests, layers, roots, assets, fonts,
+    version, attribution, a11y, docs, templates, workflows). Driven on the booted iPhone 17 simulator
+    (iOS 27.0): Maestro held the first cell for its default press and read `1 selected`, tapped a second
+    (`2 selected`), captured the bar, `Cancel selection` returned the tab row, `Select photos` opened an
+    empty run (`No selection`), one tap read `1 selected`, and `Cancel selection` left again. The
+    `phone-charcoal` and `phone-sidebar-charcoal` baselines move with this change; they are adopted from
+    the CI runner's lavapipe set, not this machine's adapter.
+    **Not verified:** a drag after the press does not extend the run. The handoff's `TimelineGallery.tsx`
+    `beginDragSelect`/`applyDragAt` (740–756, 652–670) computes a range from the first cell to the finger
+    through `idsInGlobalRange` on every move, and its in-mode press (120 ms) deselects a range; that
+    range-painting is the next selection slice. The handoff's selection overflow menu (the ellipsis with the
+    run's actions) is not built; this bar offers export only.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -1083,20 +1125,21 @@ staged decision and returns to its frame, and the session's actions behind `More
 pans only where it is larger than the field, and opens fitted on every frame change (the M2 progress above);
 **(6) done 2026-11-29** — a horizontal swipe pages, a downward drag or the system back (iOS's left-edge pan,
 Android's back key as Escape) dismisses to the grid, the viewer's top layer closes before the photograph, and a
-zoomed picture pans instead (the M2 progress above). **Next: the phone's multi-photo selection gesture** — the
-viewer's one-tap opening leaves the grid without one, so a long-press or a Select control in the bar is the
-decision — then the dialog-page polish (the shortcut editor, the open page's modality, the language radios).
+zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** — a held finger or the bar's
+`Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
+system back drops it; drag-to-extend remains (the M2 progress above). **Next: the dialog-page polish** (the
+shortcut editor, the open page's modality, the language radios).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The viewer's slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date
 title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and against the gallery's 220-point
 `destY` dismissal, and, for (4), against `ios-app/app/swipe.tsx`'s four-button row and undo, rather than
 against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
-desktop keeps select-then-double-click. That leaves the phone without a gesture that builds a multi-photo
-selection, which the next slice must decide — a long-press, or a Select control in the bar. The
-handoff folder now reads, so M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx` and
-`swipe.tsx` are in M0 above, and the grid, albums, search, For You, places, stats and the server client are
-the screens still to audit.
+desktop keeps select-then-double-click. (7) now starts a multi-photo run from a held finger or the bar's
+`Select`, and dragging after that press to paint a range is what remains. The handoff folder now reads, so
+M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx` and `swipe.tsx` are in M0 above, the
+grid's selection semantics are in (7) here, and the grid's filter semantics, albums, search, For You, places,
+stats and the server client are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

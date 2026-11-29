@@ -1026,6 +1026,16 @@ pub struct UiState {
     /// the next frame: the top layer closes first, then the photograph returns to the grid. Android's
     /// back key arrives as Escape, which the same path reads.
     pub system_back: bool,
+    /// Whether the phone's grid is choosing photographs rather than opening one, the handoff's
+    /// `selectionMode`: a long press or the bar's `Select` starts it, a tap ticks or unticks, and an
+    /// empty run or `Cancel` leaves it (decision 6's next slice in `docs/MOBILE_PLAN.md`).
+    pub phone_selecting: bool,
+    /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
+    /// a selection is read on the frame it is due. `None` while no finger is on a cell.
+    phone_press: Option<(PhotoId, f64)>,
+    /// A long press whose release must not also count as a tap. Cleared when the next press begins,
+    /// so a finger that lifts away from its cell cannot swallow the following tap.
+    phone_long_pressed: bool,
     /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
     /// it; the phone's `More` menu offers the next page while it is true.
     pub photo_more: bool,
@@ -1317,6 +1327,9 @@ impl UiState {
             photo_tap_at: None,
             photo_drag_from: None,
             system_back: false,
+            phone_selecting: false,
+            phone_press: None,
+            phone_long_pressed: false,
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
@@ -1750,6 +1763,19 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         // A window that grows past the phone has the bar's own field again, so the screen it needed
         // goes away rather than hiding a desktop behind a phone-only sheet.
         state.phone_search = false;
+    }
+    // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
+    // opening search, growing past the phone, or a back gesture puts the mode away. The run itself
+    // goes with it, the way the handoff's `exitSelection` drops both.
+    if state.phone_selecting
+        && (!on_phone(state)
+            || state.view != View::Library
+            || state.phone_search
+            || std::mem::take(&mut state.system_back)
+            || ui.input(|input| input.key_pressed(Key::Escape)))
+    {
+        state.phone_selecting = false;
+        state.selection.clear();
     }
 
     // A photo can vanish under the selection — a delete, an emptied bin, a rescan that found the file gone.
@@ -2200,6 +2226,16 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                     if state.captions {
                         caption_buttons(ui, t, actions);
                         ui.add_space(10.0);
+                    }
+                    // The handoff's `Select` pill, where its own chrome keeps it: the leading control
+                    // on the trailing edge, and the only one while a run is being chosen. A held
+                    // finger on a cell opens the same mode, so this is the discoverable door rather
+                    // than the only one.
+                    if on_phone(state) && state.view == View::Library && (state.phone_selecting || engine.count(&state.filter()) > 0) {
+                        phone_select_pill(ui, t, state);
+                        if state.phone_selecting {
+                            return;
+                        }
                     }
                     // Every control from here on is a glyph with a name: the bar is what a person looks at
                     // while deciding about a photograph, so it carries no words a picture can carry. The
@@ -3288,6 +3324,10 @@ fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, 
         .exact_size(PHONE_TAB_H)
         .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(4, 0)))
         .show(ui, |ui| {
+            if state.phone_selecting {
+                phone_selection_row(ui, t, state);
+                return;
+            }
             let columns = PHONE_TABS.len() + 1;
             let width = (ui.available_width() / columns as f32).floor();
             ui.horizontal(|ui| {
@@ -3300,6 +3340,58 @@ fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, 
                 phone_more(ui, t, state, engine, width, actions);
             });
         });
+}
+
+/// The phone grid's `Select`/`Cancel` pill: the handoff's visible door into selection mode, which
+/// a held finger also opens, and the way out of it. `grid.tsx` swaps the word rather than adding a
+/// second control, and both leave an empty run behind.
+fn phone_select_pill(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
+    let choosing = state.phone_selecting;
+    let button = ui.add(
+        Button::new(RichText::new(if choosing { tl!("Cancel") } else { tl!("Select") }).size(11.5))
+            .min_size(vec2(58.0, 30.0))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0, t.border)),
+    );
+    a11y::label_widget(
+        ui,
+        &button,
+        egui::Role::Button,
+        if choosing { "Cancel selection" } else { "Select photos" },
+        choosing,
+    );
+    if button.clicked() {
+        state.phone_selecting = !choosing;
+        state.selection.clear();
+    }
+}
+
+/// The phone bar while photographs are being chosen: the run's count on the leading edge, its
+/// export on the trailing one. The tabs are gone rather than dimmed — a bar that still offered
+/// another destination would invite the tap that leaves the run behind.
+fn phone_selection_row(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
+    ui.horizontal_centered(|ui| {
+        a11y::live_line(ui, &selection_count_text(state.selection.len()), t.text_muted);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let export = ui.add_enabled(
+                !state.selection.is_empty(),
+                Button::new(RichText::new(tl!("Export…")).size(12.0))
+                    .min_size(vec2(112.0, 34.0))
+                    .fill(t.selection),
+            );
+            a11y::label_widget(
+                ui,
+                &export,
+                egui::Role::Button,
+                "Export the selected photos",
+                !state.selection.is_empty(),
+            );
+            if export.clicked() {
+                state.export_ids = state.selection.ids();
+                state.export_open = true;
+            }
+        });
+    });
 }
 
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
@@ -4779,6 +4871,10 @@ const PHONE_SWIPE_PAGE: f32 = 64.0;
 /// threshold (`Math.abs(destY) > 220`), and it is deliberately much longer than a page: leaving is
 /// the gesture a thumb should have to mean.
 const PHONE_SWIPE_CLOSE: f32 = 220.0;
+/// How long a phone's finger rests on a grid cell before it starts a selection. The handoff's
+/// `PhotoGrid.tsx` calls this `SELECT_ACTIVATE_MS = 220`, and its long press is what enters
+/// selection mode instead of opening the photograph.
+const PHONE_SELECT_SECONDS: f64 = 0.220;
 
 /// What a finished drag on a fitted photograph asked for. A zoomed picture pans instead, so this is
 /// only ever classified at fit.
@@ -5619,6 +5715,61 @@ fn menu_label_targets(state: &UiState, photo: PhotoId) -> Vec<PhotoId> {
     }
 }
 
+/// Read a finger resting on a grid cell as the handoff's selection press.
+///
+/// `PhotoGrid.tsx` starts selection after `SELECT_ACTIVATE_MS` (220 ms) and does not open the
+/// photograph; the shell sees a press through several frames, so it keeps the cell and the time the
+/// press began. A finger that rests still produces no further events, so the trigger asks for one
+/// more frame at the deadline rather than waiting for a release that has not come. Moving past the
+/// tap slop first hands the press back to the grid's scroll view.
+fn phone_press(ui: &Ui, state: &mut UiState, id: PhotoId, response: &egui::Response) {
+    let now = ui.input(|input| input.time);
+    // The frame the press first reaches this cell. `hovered` covers the press frame itself, where
+    // egui has not yet published `is_pointer_button_down_on`; the flag covers the frames after it.
+    let first_seen = response.hovered() && ui.input(|input| input.pointer.any_pressed());
+    if first_seen || (state.phone_press.is_none() && response.is_pointer_button_down_on()) {
+        state.phone_press = Some((id, now));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_SELECT_SECONDS));
+        return;
+    }
+    // A finger that has moved is dragging the grid's scroll view, not holding a cell; the handoff's
+    // long press yields to that scroll, and the same eight points cover a tap that wandered.
+    let wandered = ui.input(|input| {
+        input
+            .pointer
+            .press_origin()
+            .zip(input.pointer.interact_pos())
+            .is_some_and(|(origin, at)| origin.distance(at) > PHONE_TAP_SLOP)
+    });
+    if wandered {
+        state.phone_press = None;
+        return;
+    }
+    let Some((pressed, started)) = state.phone_press else {
+        return;
+    };
+    if pressed != id || !response.is_pointer_button_down_on() {
+        return;
+    }
+    let elapsed = now - started;
+    if state.phone_selecting || elapsed < PHONE_SELECT_SECONDS {
+        if !state.phone_selecting {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_SELECT_SECONDS - elapsed));
+        }
+        return;
+    }
+    // The press is due: choose the cell under the finger and enter selection mode. The release that
+    // follows is spent by `phone_long_pressed`, so it cannot also open the photograph.
+    state.phone_selecting = true;
+    state.selection.replace(id);
+    state.right_tab = RightTab::Details;
+    state.phone_press = None;
+    state.phone_long_pressed = true;
+    ui.ctx().request_repaint();
+}
+
 /// What a click, a modifier-click, a double-click and the context menu mean on one cell.
 ///
 /// Shared by both grid layouts: the gestures are about photos, not about pixels, and two grids that disagreed
@@ -5633,30 +5784,46 @@ fn cell_gestures(
     actions: &mut Vec<Action>,
     requests: &mut CellRequests,
 ) {
+    let phone = on_phone(state);
+    if phone {
+        phone_press(ui, state, photo.id, response);
+    }
     if response.clicked() {
-        // Three gestures, three meanings: click replaces, ⌘-click toggles, and ⇧-click takes the run from the
-        // anchor in the order the grid shows — not in id order, which is not what the person is looking at.
-        let modifiers = ui.input(|input| input.modifiers);
-        if modifiers.command {
-            state.selection.toggle(photo.id);
-        } else if modifiers.shift {
-            let order: Vec<PhotoId> = engine
-                .page(filter, state.sort, 0, MAX_RANGE)
-                .photos
-                .iter()
-                .map(|photo| photo.id)
-                .collect();
-            state.selection.extend(&order, photo.id);
-        } else {
-            state.selection.replace(photo.id);
-        }
-        // A phone has no second click to teach, and the old app opened a photograph on one tap: a
-        // grid where a tap selects and only a double tap shows the picture is a desktop habit on a
-        // device without one. The selection is still set above, so Back lands on the photo the person
-        // was looking at. Selecting several on a phone waits for its own gesture (the plan's open
-        // question); ⌘- and ⇧-click keep their desktop meanings and are never taken as a tap.
-        if on_phone(state) && !modifiers.command && !modifiers.shift {
-            open_detail(state);
+        state.phone_press = None;
+        // The release that ends a long press already chose; it is not a second tap.
+        let long_release = std::mem::take(&mut state.phone_long_pressed);
+        if !long_release {
+            // Three gestures, three meanings: click replaces, ⌘-click toggles, and ⇧-click takes the run
+            // from the anchor in the order the grid shows — not in id order, which is not what the person
+            // is looking at. On a phone's selection mode a tap adds or removes its cell instead: the
+            // handoff's `toggleSelect`, where an empty run leaves the mode.
+            let selecting = phone && state.phone_selecting;
+            let modifiers = ui.input(|input| input.modifiers);
+            if selecting {
+                state.selection.toggle(photo.id);
+                if state.selection.is_empty() {
+                    state.phone_selecting = false;
+                }
+            } else if modifiers.command {
+                state.selection.toggle(photo.id);
+            } else if modifiers.shift {
+                let order: Vec<PhotoId> = engine
+                    .page(filter, state.sort, 0, MAX_RANGE)
+                    .photos
+                    .iter()
+                    .map(|photo| photo.id)
+                    .collect();
+                state.selection.extend(&order, photo.id);
+            } else {
+                state.selection.replace(photo.id);
+            }
+            // A phone has no second click to teach, and the old app opened a photograph on one tap: a
+            // grid where a tap selects and only a double tap shows the picture is a desktop habit on a
+            // device without one. The selection is still set above, so Back lands on the photo the
+            // person was looking at. In selection mode the tap is a tick and the viewer waits.
+            if phone && !selecting && !modifiers.command && !modifiers.shift {
+                open_detail(state);
+            }
         }
         state.right_tab = RightTab::Details;
     }
@@ -6018,6 +6185,12 @@ fn grid(
     filter: &Filter,
     actions: &mut Vec<Action>,
 ) {
+    // A new touch spends a long press that ended away from its cell, so the marker cannot swallow the
+    // tap that follows. One reset before either layout paints: cells share the one press.
+    if on_phone(state) && ui.input(|input| input.pointer.any_pressed()) {
+        state.phone_long_pressed = false;
+        state.phone_press = None;
+    }
     let mut requests = CellRequests::default();
     let grid_rect = match state.grid_mode {
         GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
@@ -7381,6 +7554,7 @@ fn rescan_root(state: &UiState, engine: &Engine) -> Option<String> {
 fn open_detail(state: &mut UiState) {
     state.compare = None;
     state.view = View::Detail;
+    state.phone_selecting = false;
     state.right_tab = RightTab::Details;
     // A phone opens the viewer with its chrome showing, as the old app did; the first frame stamps
     // the deadline, so this does not need the frame's clock.
@@ -16834,6 +17008,64 @@ mod tests {
             }],
         );
         (phone_frame(ctx, state, engine, thumbs, Vec::new()).0, actions)
+    }
+
+    /// A finger that rests on a cell and then lifts: press, a frame a quarter of a second later with
+    /// the finger still down, the release, and the frame after it. The handoff starts selection after
+    /// `SELECT_ACTIVATE_MS` (220 ms), and the shell reads that press across frames, so the test drives
+    /// the clock rather than sleeping.
+    fn phone_hold(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        at: egui::Pos2,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let _ = phone_frame_at(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            Some(0.0),
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = phone_frame_at(ctx, state, engine, thumbs, Some(0.25), Vec::new());
+        let (_, actions) = phone_frame_at(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            Some(0.30),
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        (phone_frame_at(ctx, state, engine, thumbs, Some(0.35), Vec::new()).0, actions)
+    }
+
+    /// Whether a screen reader could reach this name in the frame.
+    fn says(output: &egui::FullOutput, label: &str) -> bool {
+        spoken_labels(output).iter().any(|reached| reached == label)
+    }
+
+    /// The middle of the region a screen reader names, so a test taps what a person hears rather than
+    /// a coordinate guessed from the layout.
+    fn middle(output: &egui::FullOutput, label: &str) -> Pos2 {
+        let bounds = spoken_node(output, label)
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("{label} is in the tree: {:?}", spoken_labels(output)));
+        pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
     }
 
     /// The phone opens on a column its own width, with a thumb-sized action, and `Not now` works.
@@ -32523,6 +32755,216 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, back_at);
         assert_eq!(state.view, View::Library, "Back returns to the grid");
         assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Three disposable photographs on a 402×874 phone with its accesskit tree on: what both halves
+    /// of the selection test need before the first tap.
+    fn phone_grid(name: &str) -> (std::path::PathBuf, Engine, Thumbnails, UiState, egui::Context) {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new(name);
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        (dir, engine, thumbs, state, ctx)
+    }
+
+    /// A held finger starts the phone grid's selection: the viewer stays shut, a second tap ticks,
+    /// and unticking the last cell leaves the mode.
+    ///
+    /// The handoff's `grid.tsx` wires `onLongPress` to `toggleSelect` with
+    /// `delayLongPress={SELECT_ACTIVATE_MS}` (220 ms), and `toggleSelect` enters selection mode on the
+    /// first photo, toggles afterwards, and leaves the mode when the last one is unticked.
+    #[test]
+    fn the_phones_grid_starts_a_selection_with_a_long_press() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-select-hold");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        assert_eq!(state.view, View::Library, "a held finger chooses instead of opening the viewer");
+        assert!(state.phone_selecting, "and the grid is in its selection mode");
+        assert_eq!(state.selection.len(), 1, "the cell under the finger is chosen");
+        assert!(state.selection.contains(ids[0]));
+        assert!(says(&held, "1 selected"), "the bar counts the run: {:?}", spoken_labels(&held));
+        assert!(
+            says(&held, "Export the selected photos"),
+            "and offers its action: {:?}",
+            spoken_labels(&held)
+        );
+        assert!(
+            says(&held, "Cancel selection"),
+            "and the switch says how to leave: {:?}",
+            spoken_labels(&held)
+        );
+
+        // A tap now ticks the next cell rather than opening it.
+        let second = middle(&held, "IMG_0002.jpg");
+        let (two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert_eq!(state.view, View::Library, "the second tap ticks, it does not open the photograph");
+        assert_eq!(state.selection.len(), 2);
+        assert!(state.selection.contains(ids[1]));
+        assert!(says(&two, "2 selected"), "the bar follows the tap: {:?}", spoken_labels(&two));
+
+        // Ticking the last one out leaves the mode, as the handoff's `toggleSelect` does.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        assert_eq!(state.selection.len(), 1, "the first cell is unticked");
+        assert!(state.selection.contains(ids[1]));
+        let (empty, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert!(state.selection.is_empty(), "the second cell is unticked");
+        assert_eq!(state.view, View::Library, "and the release that emptied the run does not open it");
+        assert!(
+            says(&empty, "Library"),
+            "the tab row is back when the run is empty: {:?}",
+            spoken_labels(&empty)
+        );
+        assert!(
+            !says(&empty, "Export the selected photos"),
+            "and the selection bar is gone: {:?}",
+            spoken_labels(&empty)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finger that moves before the deadline is scrolling the grid, not holding a cell. The
+    /// handoff's long press yields to its scroll view; a phone that selected on every slow scroll
+    /// would be unusable.
+    #[test]
+    fn the_phones_grid_scrolls_without_starting_a_selection() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-select-scroll");
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let start = middle(&grid, "IMG_0001.jpg");
+        let away = start + vec2(0.0, -40.0);
+        let press = vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.0), press);
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.10),
+            vec![egui::Event::PointerMoved(away)],
+        );
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.30), Vec::new());
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.32),
+            vec![egui::Event::PointerButton {
+                pos: away,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!state.phone_selecting, "a drag is not a long press");
+        assert!(state.selection.is_empty());
+        assert_eq!(state.view, View::Library);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bar's `Select` enters the same mode, its count and `Export…` act on exactly the run, and
+    /// `Cancel` or Escape leaves it. The handoff's `grid.tsx` swaps one word for the other in the same
+    /// pill and drops both the mode and the ids in `exitSelection`.
+    #[test]
+    fn the_phones_grid_selects_and_exports_from_the_bar() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-select-bar");
+        // The bar's `Select` is the discoverable door; `Cancel` is the way out.
+        let (idle, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let select_at = middle(&idle, "Select photos");
+        let (choosing, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, select_at);
+        assert!(state.selection.is_empty(), "Select enters with nothing ticked");
+        assert!(
+            says(&choosing, "Cancel selection"),
+            "the switch turns into Cancel: {:?}",
+            spoken_labels(&choosing)
+        );
+
+        // Two ticks, then the bar exports exactly that run.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&choosing, "IMG_0001.jpg"));
+        let (run, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&choosing, "IMG_0003.jpg"));
+        assert_eq!(state.selection.len(), 2);
+        assert!(says(&run, "2 selected"), "{:?}", spoken_labels(&run));
+        phone_click(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            middle(&run, "Export the selected photos"),
+        );
+        assert!(state.export_open, "the bar's action opens the export page");
+        assert_eq!(state.export_ids, state.selection.ids(), "for exactly the ticked photographs");
+        state.export_open = false;
+
+        let (leaving, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (tabs, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&leaving, "Cancel selection"));
+        assert!(state.selection.is_empty(), "Cancel drops the run");
+        assert!(says(&tabs, "Library"), "and the tab row returns: {:?}", spoken_labels(&tabs));
+
+        // Back leaves the mode too: on Android it arrives as Escape, and a run left behind would be
+        // a selection the person can no longer see the bar for.
+        let (again, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, select_at);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&again, "IMG_0001.jpg"));
+        assert_eq!(state.selection.len(), 1);
+        let key = |key: Key, pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (escaped, _) = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert!(!state.phone_selecting, "Escape leaves selection mode");
+        assert!(state.selection.is_empty(), "and drops the run");
+        assert!(
+            says(&escaped, "Library"),
+            "the tab row returns after Escape: {:?}",
+            spoken_labels(&escaped)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3066,13 +3066,38 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     the booted iPhone 17 simulator. Open: no momentum or rubber-band at the page seam, the close threshold
     ignores release velocity (the handoff's `destY` adds a fifth of it), and the edge pan has not been
     driven by hand on the simulator or a device.
+  - **Shipped 2026-11-29 (the grid selects a run):** slice 7 of decision 6. `UiState` carries
+    `phone_selecting`, `phone_press` (the cell a finger rests on and when) and `phone_long_pressed` (a
+    release that must not also count as a tap); `PHONE_SELECT_SECONDS` is the handoff's
+    `SELECT_ACTIVATE_MS` 220 ms. `phone_press` starts the clock on the press frame, schedules one frame at
+    the deadline because a still finger produces no event, and on that frame selects the cell and enters the
+    mode unless the finger has moved past eight points (then the grid is scrolling); `grid` clears the
+    marker on a new touch, and `cell_gestures` swallows the release that ends the press instead of opening
+    the photograph. A tap in the mode toggles through `Selection::toggle`, and the mode leaves when the
+    run empties. The top bar's `Select`/`Cancel` pill (the handoff's `grid.tsx` 761–797) is the phone
+    bar's leading control and, while choosing, the only one; the bottom bar replaces the four tabs with the
+    live count from `selection_count_text` and `Export…`, whose
+    `export_ids`/`export_open` are exactly the run. `open_detail`, another destination, search, a widened
+    window, Escape and `system_back` leave the mode and drop the run. Tests:
+    `the_phones_grid_starts_a_selection_with_a_long_press` holds a cell for 250 ms, proves the viewer stays
+    shut and the bar reads `1 selected`, ticks and unticks a second cell;
+    `the_phones_grid_selects_and_exports_from_the_bar` enters through `Select`, exports two, leaves with
+    `Cancel`, then enters and leaves with Escape; `the_phones_grid_scrolls_without_starting_a_selection`
+    moves 40 points before the deadline and proves no mode and no run. Red first: the held finger opened the
+    viewer (`Detail` against `Library`). Gates: `cargo xtask ci` and the three shell tests; a Maestro flow
+    on the booted iPhone 17 simulator (iOS 27.0) held a cell and read `1 selected`, tapped a second
+    (`2 selected`), left with `Cancel selection`, entered through `Select photos` with `No selection`,
+    ticked one and left again; the two phone baselines await the runner's lavapipe set. Open: a drag after
+    the press does not paint a range (the handoff's `idsInGlobalRange` in `TimelineGallery.tsx`), and the
+    selection's overflow menu is not built.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the
     seventeen above have now had; the open page
     still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge; running the targets on a device (a machine with the
-    Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
+    Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
+    selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
