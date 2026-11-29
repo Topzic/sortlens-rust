@@ -12173,6 +12173,12 @@ fn receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Eng
 }
 
 fn settings_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that hides every row inside it (see `settings_page`). A narrow screen gets the page.
+    if state.narrow {
+        settings_page(ui, state, t, engine, actions);
+        return;
+    }
     let mut open = state.settings_open;
     // Settings is longer than a laptop window, and a window that runs past the bottom of the screen
     // hides the sections at its tail — Updates, Sync, the keyword packs — with no way to reach
@@ -12211,6 +12217,75 @@ fn settings_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
         state.settings_height = measured;
     });
     state.settings_open = open;
+}
+
+/// The height of the phone Settings page's header: one title, and a `Close` a thumb can hit.
+const PHONE_SETTINGS_HEADER: f32 = 52.0;
+
+/// The phone's Settings, as a page of its own instead of a floating desktop window.
+///
+/// `egui::Window` publishes its area as a clickable `Role::Window`, and `accesskit_ios` makes any node
+/// that carries a click action a leaf `UIAccessibilityElement` — it returns no children for it, so the
+/// whole dialog was one "Settings" element and every row inside it was invisible to VoiceOver and to
+/// Maestro, which finds what the tree names. A phone has no room for a floating window either. The page
+/// is a plain `Ui` over the whole content rectangle: the title is a heading, `Close` is its own
+/// 44-point button, and the body is the same [`settings_body`] the window hosts — no section is a
+/// phone-only copy that could drift from the desktop's.
+fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    let page = ui.max_rect();
+    // The page is opaque over the library, so a tap on the header or in a margin must not land on the
+    // grid behind it. This surface takes the taps the rows above it do not; it senses a drag rather
+    // than a click, which is what keeps egui from giving it an action — and the iOS tree from turning
+    // it into exactly the kind of leaf that would hide the page it is here to protect.
+    let _cover = ui.interact(page, ui.scope_id().with("phone_settings_cover"), Sense::drag());
+    let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+    page_ui.painter().rect_filled(page, 0.0, t.panel);
+    let header = Rect::from_min_size(page.min, vec2(page.width(), PHONE_SETTINGS_HEADER));
+    page_ui.painter().line_segment(
+        [pos2(header.left(), header.bottom()), pos2(header.right(), header.bottom())],
+        Stroke::new(1.0, t.border),
+    );
+    // The title and the close are placed by hand rather than laid out in a row: a row sits at the top of
+    // the height it is given, and a page's header is read across its middle. A plain `label` is a
+    // `TextRun` in this tree — transparent, and therefore never spoken — so both controls carry their
+    // own role and name, the same words they paint.
+    let title = page_ui.allocate_rect(
+        Rect::from_min_max(
+            pos2(header.left() + 16.0, header.center().y - 11.0),
+            pos2(header.right() - 76.0, header.center().y + 11.0),
+        ),
+        Sense::hover(),
+    );
+    page_ui.painter().text(
+        pos2(header.left() + 16.0, header.center().y),
+        Align2::LEFT_CENTER,
+        tl!("Settings"),
+        t.font(17.0),
+        t.text,
+    );
+    crate::a11y::label_widget(&page_ui, &title, egui::Role::Heading, tl!("Settings"), false);
+    let close = page_ui.allocate_rect(
+        Rect::from_center_size(pos2(header.right() - 38.0, header.center().y), Vec2::splat(44.0)),
+        Sense::click(),
+    );
+    let close = close.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // A glyph a sighted thumb reads, and a name the tree carries: the two are one control.
+    crate::icons::paint(&page_ui, crate::icons::Icon::Close, close.rect.shrink(14.0), t.text_muted);
+    crate::a11y::label_widget(&page_ui, &close, egui::Role::Button, tl!("Close"), false);
+    if close.clicked() {
+        state.settings_open = false;
+    }
+    // The body takes what the header left, so the page's scroll viewport ends where the screen does.
+    let body = Rect::from_min_max(pos2(page.left(), header.bottom() + 1.0), page.max);
+    let mut body_ui = page_ui.new_child(egui::UiBuilder::new().max_rect(body));
+    egui::ScrollArea::vertical()
+        .id_salt("phone_settings_body")
+        .auto_shrink([false, false])
+        .show(&mut body_ui, |ui| {
+            egui::Frame::NONE.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                settings_body(ui, state, t, engine, actions);
+            });
+        });
 }
 
 /// Everything below the Settings title: appearance, language, the library rules, the cull batch,
@@ -29970,5 +30045,83 @@ mod tests {
             at = end + 1;
         }
         out
+    }
+
+    /// The phone's Settings is a page, and every row on it is an element of its own.
+    ///
+    /// `egui::Window` publishes its area as a clickable `Role::Window`, and `accesskit_ios` makes any
+    /// node that carries a click action a leaf `UIAccessibilityElement` whose descendants it never
+    /// exposes: the whole dialog was one "Settings" element, and the appearance rows this phone is
+    /// here for were invisible to VoiceOver and to Maestro, which finds what the tree names. A phone
+    /// has no room for a floating window either. The page is walked in through the bar's own glyph,
+    /// and every row on it is reached from the window root.
+    #[test]
+    fn the_phones_settings_page_reaches_the_ios_accessibility_tree() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        // The host read the phone's light/dark setting, so the page offers to follow it.
+        state.system_appearance = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The bar's settings glyph is the door, named the way a screen reader reads it.
+        let (first, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let door = spoken_node(&first, "Settings")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the bar names the button that opens Settings");
+        let at = pos2(((door.x0 + door.x1) / 2.0) as f32, ((door.y0 + door.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(state.settings_open, "the bar's glyph opens the phone's Settings (at {at:?})");
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+
+        let spoken = spoken_labels(&output);
+        for name in [
+            "Close",
+            "Match phone appearance",
+            "Write XMP sidecars beside photos",
+            "Back up library…",
+        ] {
+            assert!(spoken.iter().any(|label| label == name), "the page names {name}: {spoken:?}");
+        }
+
+        // A page, not a floating window: its title is a heading and it carries no title strip.
+        let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+        let roles: Vec<egui::accesskit::Role> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("Settings"))
+            .map(|(_, node)| node.role())
+            .collect();
+        assert!(
+            roles.contains(&egui::accesskit::Role::Heading),
+            "the page's title is a heading, not a window: {roles:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Close window"),
+            "no desktop title strip on the phone's page: {spoken:?}"
+        );
+        for name in ["Close", "Match phone appearance"] {
+            let rect = spoken_node(&output, name)
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{name} has bounds"));
+            assert!(
+                rect.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && rect.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+                "{name} is on the phone, not off its edge: {rect:?}"
+            );
+        }
+
+        // And the page can be left: the header's Close is a target of its own.
+        let close = spoken_node(&output, "Close")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("Close has bounds");
+        let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(!state.settings_open, "Close closes the page (at {at:?})");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

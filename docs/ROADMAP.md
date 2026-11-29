@@ -2805,9 +2805,34 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     when the phone turned light. **Open:** the dialog's rows are not in the iOS accessibility tree — it is an egui
     `Window`, which `accesskit_ios` publishes as one leaf, so Maestro cannot tap `Match phone appearance` and
     VoiceOver cannot walk any of its rows; iOS 15–16's live change; a real device and a VoiceOver pass (M10).
+  - **The phone's Settings is a page, and its rows are elements a screen reader can reach (2026-11-29).**
+    `egui::Window` publishes its area as a *clickable* `Role::Window`, and `accesskit_ios` publishes any node that
+    carries a click or focus action as one leaf `UIAccessibilityElement`, never its children: on the phone the
+    whole Settings dialog was a single element named `Settings`, so VoiceOver read the title and nothing else and
+    Maestro could not find `Match phone appearance`. A new `settings_page` in `crates/ui/src/shell.rs` paints a
+    narrow screen's Settings as a page of its own: a plain `Ui` over the whole content rectangle, which keeps it
+    a container; opaque over the library, with a drag-sensing cover under it so a tap on its padding cannot reach
+    the grid behind while the cover itself takes no action; a named `Role::Heading` title, a named 44-point
+    `Close` in a 52-point header, and the same `settings_body` the window hosts inside a scrolling page that ends
+    where the content rectangle does. Desktop and wide windows keep the window and its short-screen ceiling.
+    Test: `the_phones_settings_page_reaches_the_ios_accessibility_tree` opens Settings through the bar's named
+    glyph and walks egui's published tree under `accesskit_ios`'s leaf rule, requiring `Close`,
+    `Match phone appearance`, `Write XMP sidecars beside photos` and `Back up library…` reachable from the window
+    root, the title a heading, no `Close window` strip, both named controls inside the phone's content rectangle,
+    and `Close` to shut the page; it failed on the old window with every row unreachable. 309 shell, 72 mobile and
+    73 xtask tests pass with clippy `-D warnings` and fmt; `cargo xtask mobile ios` type-checks the phone target
+    (the Android half needs an NDK this machine does not have). Verified on the booted iPhone 17 simulator
+    (iOS 27.0, Xcode 27.2): `cargo xtask ios sim` built and launched the app, and a Maestro flow tapped
+    `Settings`, asserted `Match phone appearance` and `Write XMP sidecars beside photos` visible, tapped `Close`
+    and asserted the row gone — every step COMPLETED. **Open:** the page is not modal in the tree yet (the bar
+    and the grid behind it are still reachable); every other phone dialog is still a window and so still one
+    leaf; the language radios still run off the phone's right edge on one unwrapped row; a real-device VoiceOver
+    pass.
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the Settings dialog's rows are one leaf in the iOS accessibility tree (the appearance
-    row included), so they need an anchored area like the bell's history before a screen reader can reach them;
+    once M5's albums exist; the other phone dialogs' rows are one leaf each in the iOS accessibility tree (About,
+    Export, Apply, Quit, Library health, Recent changes, the shortcut editor), so they need the page treatment
+    Settings now has; the open page still needs to become modal in the tree, and the language radios need to wrap
+    instead of running off the phone's right edge;
     running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

@@ -433,6 +433,37 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     2026-11-28), so Maestro sees none of the dialog's rows and a point tap is swallowed. That is M2's next slice,
     not evidence for the row. iOS 15–16's live change is unproven because the guarded API is absent there; a real
     device and a VoiceOver pass stay M10's.
+  - **Progress (2026-11-29, M2): the phone's Settings is a page, and every row on it is an element.**
+    `egui::Window` publishes its area as a *clickable* `Role::Window`, and `accesskit_ios` makes any node that
+    carries a click or focus action a leaf `UIAccessibilityElement`, returning none of its children: on the
+    phone the whole Settings dialog was one element named `Settings`. VoiceOver could reach the title and
+    nothing else, and Maestro — which finds what the tree names — could not tap the appearance row the last
+    slice had just shipped. The phone now paints a new `settings_page` in `crates/ui/src/shell.rs` instead: a
+    plain `Ui` over the whole content rectangle (so it is a container, not a leaf), opaque against the library
+    with a drag-sensing cover under it, so a tap on its padding cannot reach the grid behind while the cover
+    itself has no action to hide the page. Its title is a named `Role::Heading`, its `Close` a named 44-point
+    button in a 52-point header, and its body is the same `settings_body` the window hosts, inside a scrolling
+    page that ends where the content rectangle does — no section is a phone-only copy that could drift. The
+    desktop and any wide window keep the window and its short-screen ceiling unchanged. Test:
+    `the_phones_settings_page_reaches_the_ios_accessibility_tree` enables AccessKit on a 402×874 phone, opens
+    Settings through the bar's own named glyph, and walks egui's published tree (the same tree `accesskit_winit`
+    hands to iOS) under `accesskit_ios`'s leaf rule: `Close`, `Match phone appearance`,
+    `Write XMP sidecars beside photos` and `Back up library…` must be reachable from the window root, the title
+    must be a heading with no `Close window` strip beside it, both named controls must be inside the phone's
+    content rectangle, and `Close` must shut the page. It failed on the old window with the rows unreachable
+    and no `Close`, and passes on the page. `cargo test -p sortlens-ui` 309 pass, clippy `-D warnings`, the fmt
+    check, `cargo test -p sortlens-mobile` 72 and `cargo test -p xtask` 73 pass, and `cargo xtask mobile ios`
+    type-checks the phone target (`cargo xtask mobile`'s Android half cannot run on this machine —
+    `aarch64-linux-android-clang` is not installed, so that path is unproven here, not failing code). Verified on
+    the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2) with `cargo xtask ios sim`: a Maestro flow launched
+    the app, tapped `Settings`, asserted `Match phone appearance` and `Write XMP sidecars beside photos`
+    visible, tapped `Close` and asserted the row gone — every step COMPLETED, which the old window could not
+    do, since Maestro finds only what the tree names. The screenshot shows the page's centred title and `×`, the
+    hairline under the header, and the sections running the phone's full width. **Open:** the page is not modal
+    in the tree (the bar and the grid behind it are still reachable); every other phone dialog (About, Export,
+    Apply, Quit, Library health, Recent changes, the shortcut editor) is still a window, and therefore still one
+    leaf; the language radios still run past the phone's right edge — all seven names on one unwrapped row,
+    which the screenshot exposed; a real device and a VoiceOver pass stay M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -669,8 +700,13 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    can read it (M2 progress above). Tests and gates this tick: 72 mobile, 308 shell and 73 xtask tests,
    clippy `-D warnings`, fmt, both clang syntax checks and `cargo xtask mobile` for both phone targets, then
    a real simulator rebuild/install/launch whose live `simctl ui booted appearance` switches re-themed the
-   frame. Next: the Settings dialog is one leaf in the iOS tree, so its rows (this one included) cannot be
-   reached by VoiceOver or Maestro — paint it as an anchored area on the phone and pin the tree.
+   frame. Settings was the next item and is done (M2 progress above): the phone paints it as a page whose rows
+   are elements of their own, pinned by `the_phones_settings_page_reaches_the_ios_accessibility_tree`.
+   **Next:** the rest of the phone's dialogs — About, Export, Apply, Quit, Library health, Recent changes and
+   the shortcut editor — are still `egui::Window`s, and on iOS each is one leaf: give them the same page
+   treatment behind the phone's own doors, keep the desktop's windows, then make the open page modal in the
+   tree so the bar and the grid behind it stop being reachable, and wrap the language radios, which still run
+   off the page's right edge on one row.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.
