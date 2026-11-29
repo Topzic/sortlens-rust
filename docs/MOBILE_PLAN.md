@@ -55,7 +55,16 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   photo in relative words (`viewerChromeLabels`: `Today 3:42 PM`, `Yesterday`, a weekday, else a long date)
   plus the place; the bottom is a filmstrip of 54/40-point thumbnails and a 48-point toolbar; landscape
   shrinks capsules and filmstrip until they fit the top and bottom bands (`fitLandscapeChrome`); there is a
-  `PhotoInfoSheet`, a Ken Burns slideshow and video via `expo-video`. Not yet audited: `grid.tsx`'s
+  `PhotoInfoSheet`, a Ken Burns slideshow and video via `expo-video`. The Info sheet's own source
+  (`ios-app/src/components/PhotoInfoSheet.tsx`) is a full-screen black `ScrollView`: a date line
+  (weekday • date • time), the filename without its extension, an `Adjust` date link, a camera card
+  (make + model and a format pill, the lens and aperture, megapixels • dimensions • size, then
+  ISO/focal/shutter stats), a map card with a photo pin and a geocoded place plus `Adjust` and
+  `Add a location…`, and `Tags` with an add field and removable chips. It paints no histogram and no
+  suggested keywords; those rows come from this repo's desktop footer, which the phone's sheet now also
+  carries. Editing a date or a location is an HTTP `PATCH` to the handoff's backend, so that path is
+  unbuilt here, and the Rust sheet prints facts the handoff card does not (kind, folder, rating, flag,
+  label, status). Not yet audited: `grid.tsx`'s
   selection/filter semantics, the album hierarchy, search ranking, the data model, the backend protocol,
   settings and migration. This screen is what decision 6's viewer is matched against.
 - [ ] **M1 — Reproducible iOS host and device baseline.** Provide a maintained, documented build/install/run path for both Apple Silicon simulator and real device using Xcode and Rust. Resolve the current UIKit scene-lifecycle incompatibility properly (not by falsifying SDK metadata), configure bundle metadata and Photos/local-network usage descriptions, and handle GPU capability differences. Establish safe-area, lifecycle, foreground/background and error reporting. Keep signing identities and profiles out of the repo. Tests: compile/link both targets; simulator launch and a real-device launch, with build/OS/version and observed result recorded. No desktop or Android regression. Identify which signing/distribution steps still need the owner.
@@ -665,6 +674,47 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     booted iPhone 17. **Open:** the hide is immediate, not yet a cross-fade; the strip carries no date or
     place chip yet (the old app's `viewerChromeLabels`), the filmstrip is five frames rather than a
     scrollable strip, and the Info sheet, swipe paging, the review row and zoom remain slices 3–5.
+  - **Progress (2026-11-29, M2): the phone's Info sheet carries the footer's facts, keywords, suggestions
+    and histogram.** Slice three of decision 6. `UiState` gains `photo_info_open`; the viewer's overflow
+    card grows a second row, `Info`, above `Export…`, and both are the same 38-point `photo_overflow_row`
+    with a tree name. Pressing it shuts the overflow and its strip and paints
+    `crates/ui/src/shell.rs`'s `photo_info_page` over the photograph through the shared `dialog_page`
+    (title `Info`, one 44-point `Close`), so the facts, the keyword editor, the metadata's own
+    suggestions and the histogram are a page the iOS tree can read rather than an `egui::Window` that
+    would be one leaf. The body reuses the panel's own pieces rather than copying them: `info_row` prints
+    the `details` rows (kind, folder, size, dimensions, camera/lens/exposure, capture time, rating, flag,
+    label, status) and names each row as one sentence; `keywords_editor` is the inspector's chip/add/used-
+    elsewhere body, extracted from `tags` so the two cannot drift; `suggestions_list` is the footer's
+    buttons under the sheet's own `Suggested` heading; `histogram_widget` draws what the cache measured or
+    the sheet says `No preview to measure`. `Escape` closes it, and `Back to the grid` or leaving the
+    photograph drops it with the strips. The three new keys (`Info`, `Facts`, `Histogram`) are rows in
+    all six catalogues. Keeping `Suggested` inside the footer's wrapped row matters: a first cut put it
+    above the buttons, which pushed the footer's shortcut hint out of the measured strip and failed
+    `the_detail_view_speaks_the_interface_language`; the footer now paints the label and
+    `suggestions_buttons` in one wrapped row, and only the sheet adds its own heading. Test
+    `the_phones_info_sheet_carries_the_footer_facts_keywords_and_histogram` opens `IMG_0001.jpg` on the
+    402×874 phone, gives it the keyword `harbour`, opens `More` and requires both rows, presses `Info`,
+    requires `Close`, `Kind: Image`, `Status: present`, the `harbour  ×` chip, `Add` and the `Info`,
+    `Facts`, `Keywords` and `Histogram` headings from the tree, requires the `Info` node to be a
+    `Heading` and the sheet's `Close` inside the phone, and presses `Close` to find the same photograph
+    still open and selected. Red first: the test failed before the sheet existed — first at the fixture's
+    tagged grid label (`the grid names its photographs: [… "IMG_0001.jpg, harbour" …]`, so the tag is now
+    added after opening), then at `Dimensions: 64 × 48`, because the fixture's scan leaves width/height
+    empty; the sheet is therefore pinned on the facts the fixture carries and on the headings and
+    controls. The handoff audit behind the content is in M0 above: its `PhotoInfoSheet.tsx` has the date
+    line, camera card, map card and tags, but no histogram or suggestions, and its date/location `Adjust`
+    flows are backend `PATCH`es not built here. **Open:** the sheet is not modal in the tree (the same
+    M2 item the dialog pages carry), its keyword field is the inspector's shared state, and it paints the
+    desktop's `Suggested`/histogram rows alongside the handoff's camera card rather than the handoff's
+    map and metadata editors; swipe paging, the review row and zoom stay slices 4–5. Gates this tick:
+    317 `sortlens-ui` tests, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, the fmt check,
+    `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile` for both phone targets. The first
+    `cargo xtask ci` failed in `apps/sortlens-server/tests/client.rs`: its two-second window missed the
+    five server processes starting together under the workspace's load, although the same suite passed
+    alone in 0.4s; the window is now ten seconds, still a bound. Not run:
+    `cargo xtask screenshots` (the known font-gap failure, and no committed baseline paints a phone
+    sheet). Xcode 27.2 and the booted iPhone 17 simulator (iOS 27.0) are present; the paired iPhone 15
+    is `unavailable`.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -883,8 +933,9 @@ slices that each land with a test — **(1) done 2026-11-29** — opening a phot
 fits the photograph inside the safe area on a black field (the M2 progress above); **(2) done 2026-11-29** —
 one tap reveals a translucent top strip (back, `3 of 412`, overflow) and a bottom filmstrip, both auto-hiding
 after three seconds, with back/dismiss returning to the grid and the selection kept (the M2 progress above);
-(3) the Info sheet carries the facts, keywords, suggestions and histogram the footer used to paint; (4) swipe
-review's keep/reject/skip/undo row draws over the photo; (5) zoom (double-tap and pinch). The
+**(3) done 2026-11-29** — the Info sheet carries the facts, keywords, suggestions and histogram the footer
+used to paint, reached from the viewer's overflow (the M2 progress above). **Next: (4)** swipe review's
+keep/reject/skip/undo row draws over the photo; then (5) zoom (double-tap and pinch). The
 dialog-page polish — the shortcut editor, the open page's modality, the language radios — waits behind those
 slices; the dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The remaining slices are matched against the now-readable
@@ -892,7 +943,9 @@ slice is pinned. Nothing here changes the desktop window. The remaining slices a
 title and the filmstrip — rather than against screenshots. The way in is settled with (1): a phone opens a
 photograph on one tap, and a desktop keeps select-then-double-click. That leaves the phone without a gesture
 that builds a multi-photo selection, which the slice after the viewer must decide — a long-press, or a
-Select control in the bar.
+Select control in the bar. The handoff folder now reads, so M0 is no longer blocked on access: this slice's
+audit of `PhotoInfoSheet.tsx` is in M0 above, and the grid, albums, search, For You, places, stats, the
+swipe review and the server client are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

@@ -1183,3 +1183,6 @@
 	Import cancelled: {n} photo(s) were read from your library	読み込みを中止しました。ライブラリから {n} 枚の写真を読み込みました
 	Load more photos is the phone app's; the desktop reads folders	「写真をさらに読み込む」はスマートフォンアプリの機能です。デスクトップはフォルダーを読み込みます
 	; removed {n} photo(s) your library no longer has	；ライブラリにない写真 {n} 枚のプレビューを削除しました
+	Info	情報
+	Facts	基本情報
+	Histogram	ヒストグラム

@@ -1182,3 +1182,6 @@
 	Import cancelled: {n} photo(s) were read from your library	已取消匯入：已從你的圖庫讀取 {n} 張照片
 	Load more photos is the phone app's; the desktop reads folders	「載入更多照片」是手機應用程式的功能；桌面讀取資料夾
 	; removed {n} photo(s) your library no longer has	；已移除 {n} 張不在圖庫中的照片預覽
+	Info	資訊
+	Facts	基本資料
+	Histogram	色階分佈圖

@@ -1182,3 +1182,6 @@
 	Import cancelled: {n} photo(s) were read from your library	가져오기를 취소했습니다. 보관함에서 사진 {n}장을 읽었습니다
 	Load more photos is the phone app's; the desktop reads folders	“사진 더 불러오기”는 휴대폰 앱의 기능입니다. 데스크톱은 폴더를 읽습니다
 	; removed {n} photo(s) your library no longer has	; 보관함에 없는 사진 {n}장의 미리보기를 삭제했습니다
+	Info	정보
+	Facts	기본 정보
+	Histogram	히스토그램

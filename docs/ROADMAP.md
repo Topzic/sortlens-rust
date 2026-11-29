@@ -2949,8 +2949,34 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     clippy `-D warnings`, the fmt check, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask mobile ios`,
     `cargo xtask mobile android` (NDK 26.3) and `cargo xtask ios sim`. Still open: the hide is not yet a
     cross-fade; there is no date/place chip; the
-    filmstrip is five frames rather than scrollable; the Info sheet, swipe paging, the review row and zoom are
-    slices 3–5; a thumb's multi-select gesture still needs deciding.
+    filmstrip is five frames rather than scrollable; the Info sheet is shipped, and swipe paging, the review
+    row and zoom are slices 4–5; a thumb's multi-select gesture still needs deciding.
+  - **Shipped 2026-11-29 (the viewer's Info sheet):** slice 3 of decision 6. `UiState::photo_info_open`
+    and a second overflow row, `Info`, above `Export…`; both rows are one 38-point `photo_overflow_row`
+    with a tree name. `Info` shuts the overflow and its strip and paints `photo_info_page` over the
+    photograph through the shared `dialog_page`, so the sheet's title, 44-point `Close`, facts, keyword
+    editor, suggestions and histogram are nodes the iOS tree reaches rather than one window leaf. The
+    body reuses the panel's pieces: `info_row` prints the inspector's facts and names each as
+    `Key: value`; `keywords_editor` is extracted from `tags`; `suggestions_buttons` is the footer's
+    buttons; the histogram is the cache's measurement or `No preview to measure`. `Escape` closes it,
+    and leaving the viewer drops it with the strips. The handoff audit: its
+    `PhotoInfoSheet.tsx` is a black `ScrollView` with a date line, filename, `Adjust` date, camera card
+    (make/model, format, lens/aperture, MP • dimensions • size, ISO/focal/shutter), a map card with a
+    geocoded place and `Adjust`/`Add a location…`, and `Tags` with add/remove chips; it has no histogram
+    or suggested keywords, and its date/location edits are backend `PATCH`es not built here. Test
+    `the_phones_info_sheet_carries_the_footer_facts_keywords_and_histogram` opens `IMG_0001.jpg` on the
+    402×874 phone, tags it `harbour`, requires the overflow's `Info` and `Export…`, presses `Info` and
+    reads `Close`, `Kind: Image`, `Status: present`, the `harbour  ×` chip, `Add` and the `Info`,
+    `Facts`, `Keywords` and `Histogram` headings from the tree, requires the title to be a `Heading`,
+    and presses `Close` to find the same frame still open and selected. Red first: the test failed before
+    the sheet existed — at the fixture's tagged grid label, then at `Dimensions: 64 × 48` because the
+    fixture's scan leaves width/height empty, so the sheet is pinned on the facts the fixture carries and
+    on its headings and controls. The three new keys are rows in all six catalogues. Gates: 317
+    `sortlens-ui` tests, clippy `-D warnings`, the fmt check, `cargo xtask ci`, `cargo xtask snapshot`,
+    `cargo xtask mobile ios` and `cargo xtask mobile android`. Open: the sheet is not modal in the tree,
+    its keyword field is the inspector's shared state, and it paints the desktop's suggestions and
+    histogram alongside the handoff's camera card rather than the handoff's map and metadata editors;
+    swipe paging, the review row and zoom are slices 4–5.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the

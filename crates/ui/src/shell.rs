@@ -1000,6 +1000,10 @@ pub struct UiState {
     /// Whether the viewer's one overflow menu is open. Kept apart from the strips so a menu can be
     /// dismissed without taking the strip that opened it away too.
     pub photo_more_open: bool,
+    /// Whether the viewer's Info sheet is open: the facts, keywords, suggestions and histogram the
+    /// desktop footer paints under the photograph, gathered behind the phone viewer's overflow
+    /// (decision 6 in `docs/MOBILE_PLAN.md`).
+    pub photo_info_open: bool,
     /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
     /// it; the phone's `More` menu offers the next page while it is true.
     pub photo_more: bool,
@@ -1282,6 +1286,7 @@ impl UiState {
             photo_chrome: true,
             photo_chrome_until: None,
             photo_more_open: false,
+            photo_info_open: false,
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
@@ -1761,6 +1766,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // desktop window is untouched: it reports no bottom inset, so it never asks for this.
     let photo = photo_mode(state);
     if !photo {
+        // The Info sheet belongs to the viewer; leaving the photograph takes it with the strips.
+        state.photo_info_open = false;
         top_bar(ui, state, &t, engine, &mut actions);
         bottom_bar(ui, state, &t, engine, &mut actions);
         if state.left_open {
@@ -1792,7 +1799,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     if engine.cull_complete() && !state.summary_open && !state.apply_open {
         state.summary_open = true;
     }
-    dialogs(ui, state, &t, engine, &mut actions);
+    dialogs(ui, state, &t, engine, thumbs, &mut actions);
 
     if state.live_notice().is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -1910,7 +1917,12 @@ fn bell_popover(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
 
 /// Every dialog, in the order they stack. Extracted so `show` stays a sequence of surfaces rather than a
 /// list of every window the app can open.
-fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    // The viewer's Info sheet is the one page that belongs to the photograph rather than the
+    // library, so it is painted before the rest and only while a phone is looking at a photo.
+    if state.photo_info_open && photo_mode(state) {
+        photo_info_page(ui, state, t, engine, thumbs, actions);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -1977,6 +1989,10 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
 /// The shortcut editor is deliberately absent: it owns the keyboard while it records (its own Escape
 /// cancels the rebind), and `keyboard` never reaches here while it is open.
 fn dismiss_top_window(state: &mut UiState) -> bool {
+    if state.photo_info_open {
+        state.photo_info_open = false;
+        return true;
+    }
     if state.confirm_action.take().is_some() {
         return true;
     }
@@ -4358,6 +4374,13 @@ fn tags(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo
     ui.add_space(8.0);
 
     ui.label(RichText::new(tl!("Keywords")).size(12.0).strong().color(t.text));
+    keywords_editor(ui, t, state, engine, photo, &targets);
+}
+
+/// The keyword chips, the add row and the words the rest of the library already uses, without the
+/// inspector's colour label or heading: the panel and the phone's Info sheet paint one editor
+/// rather than two copies that could drift about what a chip's source says or what a tap writes.
+fn keywords_editor(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo: &Photo, targets: &[PhotoId]) {
     let mut remove = None;
     if photo.tags.is_empty() {
         hint(ui, t, tl!("No keywords yet."));
@@ -4387,7 +4410,7 @@ fn tags(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo
         }
     });
     if let Some(tag) = remove {
-        match engine.set_tag(&targets, &tag, false) {
+        match engine.set_tag(targets, &tag, false) {
             Ok(changed) => state.notice(tag_taken_off(&tag, changed)),
             Err(error) => state.notice_problem(error.to_string()),
         }
@@ -4409,7 +4432,7 @@ fn tags(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo
         let clicked = ui.add(Button::new(RichText::new(tl!("Add")).size(11.0))).clicked();
         if (entered || clicked) && !state.tag_input.trim().is_empty() {
             let name = state.tag_input.trim().to_lowercase();
-            match engine.set_tag(&targets, &name, true) {
+            match engine.set_tag(targets, &name, true) {
                 // One photo keeps the sentence that names it; several say how many already carried the word.
                 Ok(0) if targets.len() == 1 => state.notice(tl!("That keyword is already on this photo")),
                 Ok(changed) => {
@@ -4445,7 +4468,7 @@ fn tags(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo
             }
         });
         if let Some(tag) = add {
-            match engine.set_tag(&targets, &tag, true) {
+            match engine.set_tag(targets, &tag, true) {
                 Ok(changed) => {
                     let written = if changed == 0 { targets.len() } else { changed };
                     state.notice(tagged_notice(&tag, changed, written));
@@ -4821,6 +4844,7 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
     if back.clicked() {
         state.view = View::Library;
         state.photo_more_open = false;
+        state.photo_info_open = false;
         state.photo_chrome_until = None;
         claimed = true;
     }
@@ -4868,28 +4892,31 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         );
     }
 
-    // One overflow, and one real row behind it: Export writes a copy and leaves the original alone.
-    // The facts, keywords, suggestions and histogram wait for the Info sheet in the next slice.
+    // One overflow with two real rows: Info gathers the facts, keywords, suggestions and histogram
+    // the desktop footer paints under the picture, and Export writes a copy and leaves the original
+    // alone. The card is a menu, so opening Info takes the strip with it rather than leaving a
+    // translucent layer over the sheet.
     if state.photo_more_open {
         let width = 180.0;
-        let card = Rect::from_min_size(pos2(more_rect.right() - width, more_rect.bottom() + 6.0), vec2(width, 48.0));
+        let row_h = 38.0;
+        let card = Rect::from_min_size(
+            pos2(more_rect.right() - width, more_rect.bottom() + 6.0),
+            vec2(width, row_h * 2.0 + 10.0),
+        );
         ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(235));
         ui.painter()
             .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
-        let row_rect = card.shrink(5.0);
-        let row = ui.allocate_rect(row_rect, Sense::click());
-        if row.hovered() {
-            ui.painter().rect_filled(row_rect, 7.0, Color32::from_white_alpha(20));
+        let inner = card.shrink(5.0);
+        let info_rect = Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
+        let export_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h), vec2(inner.width(), row_h));
+        if photo_overflow_row(ui, t, info_rect, tl!("Info")) {
+            state.photo_info_open = true;
+            state.photo_more_open = false;
+            state.photo_chrome = false;
+            state.photo_chrome_until = None;
+            claimed = true;
         }
-        ui.painter().text(
-            pos2(row_rect.left() + 12.0, row_rect.center().y),
-            Align2::LEFT_CENTER,
-            tl!("Export…"),
-            t.font(13.0),
-            Color32::WHITE,
-        );
-        crate::a11y::label_widget(ui, &row, egui::Role::Button, tl!("Export…"), false);
-        if row.clicked() {
+        if photo_overflow_row(ui, t, export_rect, tl!("Export…")) {
             state.export_ids = vec![id];
             state.export_open = true;
             state.photo_more_open = false;
@@ -4897,6 +4924,23 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         }
     }
     claimed
+}
+
+/// One row of the viewer's overflow card, in the viewer's own glass-and-white language.
+fn photo_overflow_row(ui: &mut Ui, t: &Tokens, rect: Rect, label: &str) -> bool {
+    let row = ui.allocate_rect(rect, Sense::click());
+    if row.hovered() {
+        ui.painter().rect_filled(rect, 7.0, Color32::from_white_alpha(20));
+    }
+    ui.painter().text(
+        pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        t.font(13.0),
+        Color32::WHITE,
+    );
+    crate::a11y::label_widget(ui, &row, egui::Role::Button, label, false);
+    row.clicked()
 }
 
 /// The viewer's bottom strip: the old app's filmstrip, around the frame being looked at.
@@ -7577,17 +7621,24 @@ fn suggestions_row(ui: &mut Ui, t: &Tokens, id: PhotoId, suggestions: &[sortlens
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(tl!("Suggested")).size(10.0).color(t.text_faint));
-        for suggestion in suggestions {
-            let line = suggestion.line_kind();
-            let response = ui
-                .add(Button::new(RichText::new(format!("+ {}", suggestion.tag)).size(10.5)).frame(false))
-                .on_hover_text(suggestion_hover(line.tag, line.source, line.percent));
-            if response.clicked() {
-                actions.push(Action::AcceptSuggestion(id, suggestion.tag.clone()));
-            }
-        }
+        let label = ui.label(RichText::new(tl!("Suggested")).size(10.0).color(t.text_faint));
+        crate::a11y::label_widget(ui, &label, egui::Role::Label, tl!("Suggested"), false);
+        suggestions_buttons(ui, id, suggestions, actions);
     });
+}
+
+/// The suggestion buttons alone, so the Info sheet can carry its own heading without painting the
+/// footer's label twice.
+fn suggestions_buttons(ui: &mut Ui, id: PhotoId, suggestions: &[sortlens_engine::Suggestion], actions: &mut Vec<Action>) {
+    for suggestion in suggestions {
+        let line = suggestion.line_kind();
+        let response = ui
+            .add(Button::new(RichText::new(format!("+ {}", suggestion.tag)).size(10.5)).frame(false))
+            .on_hover_text(suggestion_hover(line.tag, line.source, line.percent));
+        if response.clicked() {
+            actions.push(Action::AcceptSuggestion(id, suggestion.tag.clone()));
+        }
+    }
 }
 
 /// A 64-bin luminance histogram, drawn as bars scaled to the tallest bin.
@@ -12893,6 +12944,117 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
                 add_body(ui);
             });
         });
+}
+
+/// The viewer's Info sheet: the facts, keywords, suggestions and histogram the desktop footer
+/// paints under the photograph, on a page of the phone's own.
+///
+/// Decision 6 moves the footer's rows behind the viewer's overflow instead of leaving them under a
+/// picture that is supposed to be the screen. The handoff's `PhotoInfoSheet.tsx` is a page sheet
+/// carrying the capture line, the file facts and the tags; this keeps that content and the footer's
+/// own wording. It is a [`dialog_page`] rather than an `egui::Window` for the reason that function
+/// gives: a window's area is one clickable leaf on iOS, which would hide every fact inside it.
+fn photo_info_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    let mut open = state.photo_info_open;
+    dialog_page(ui, t, tl!("Info"), "phone_info", &mut open, |ui| {
+        photo_info_body(ui, state, t, engine, thumbs, actions);
+    });
+    state.photo_info_open = open;
+}
+
+/// The sheet's body: the photograph's name and capture line, the facts `details` prints in the
+/// inspector, the keyword editor, the metadata's own offers, and the histogram.
+fn photo_info_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    let Some(id) = state.selection.primary() else {
+        return;
+    };
+    let Some(photo) = engine.photo(id).cloned() else {
+        return;
+    };
+    ui.label(RichText::new(photo.name.clone()).size(16.0).strong());
+    if let Some(captured) = photo.captured {
+        ui.label(RichText::new(crate::format::date_time(captured)).size(11.0).color(t.text_muted));
+    }
+    ui.add_space(10.0);
+
+    info_heading(ui, t, tl!("Facts"));
+    let kind = match photo.kind {
+        MediaKind::Raw => tl!("Raw"),
+        MediaKind::Image => tl!("Image"),
+        MediaKind::Video => tl!("Video"),
+    };
+    info_row(ui, t, tl!("Kind"), kind);
+    info_row(ui, t, tl!("Folder"), if photo.folder().is_empty() { "—" } else { photo.folder() });
+    info_row(ui, t, tl!("Size"), &crate::format::size(photo.size));
+    if photo.width > 0 && photo.height > 0 {
+        info_row(ui, t, tl!("Dimensions"), &format!("{} × {}", photo.width, photo.height));
+    }
+    if !photo.camera.is_empty() {
+        info_row(ui, t, tl!("Camera"), &photo.camera);
+        info_row(ui, t, tl!("Lens"), if photo.lens.is_empty() { "—" } else { &photo.lens });
+        info_row(ui, t, tl!("Exposure"), &photo.exposure());
+    }
+    if let Some(captured) = photo.captured {
+        info_row(ui, t, tl!("Captured"), &crate::format::date_time(captured));
+    }
+    info_row(
+        ui,
+        t,
+        tl!("Rating"),
+        &crate::i18n::fmt("{rating} of 5", &[("rating", &format_count(u64::from(photo.rating)))]),
+    );
+    info_row(ui, t, tl!("Flag"), &flag_word(photo.flag));
+    if let Some(label) = photo.label {
+        info_row(ui, t, tl!("Label"), &colour_word(label));
+    }
+    info_row(ui, t, tl!("Status"), if photo.missing { tl!("missing") } else { tl!("present") });
+
+    ui.add_space(10.0);
+    info_heading(ui, t, tl!("Keywords"));
+    let selected = state.selection.ids();
+    let targets = if selected.is_empty() { vec![photo.id] } else { selected };
+    keywords_editor(ui, t, state, engine, &photo, &targets);
+
+    let suggestions = engine.suggestions(id);
+    if !suggestions.is_empty() {
+        ui.add_space(10.0);
+        info_heading(ui, t, tl!("Suggested"));
+        suggestions_buttons(ui, id, &suggestions, actions);
+    }
+
+    ui.add_space(10.0);
+    info_heading(ui, t, tl!("Histogram"));
+    match thumbs.histogram(&photo) {
+        Some(histogram) => histogram_widget(ui, t, histogram),
+        None => info_note(ui, t, tl!("No preview to measure")),
+    }
+}
+
+/// A section heading inside the Info sheet, reachable as a heading rather than only painted.
+fn info_heading(ui: &mut Ui, t: &Tokens, text: &str) {
+    let response = ui.label(RichText::new(text).size(11.0).strong().color(t.text_muted));
+    crate::a11y::label_widget(ui, &response, egui::Role::Heading, text, false);
+}
+
+/// One `key … value` row, named as one sentence for a screen reader: the value alone would leave
+/// the reader guessing which fact `64 × 48` is.
+fn info_row(ui: &mut Ui, t: &Tokens, key: &str, value: &str) {
+    let response = ui
+        .horizontal(|ui| {
+            let response = ui.label(RichText::new(key).size(11.0).color(t.text_faint));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(value).size(11.5).color(t.text));
+            });
+            response
+        })
+        .inner;
+    crate::a11y::label_widget(ui, &response, egui::Role::Label, &format!("{key}: {value}"), false);
+}
+
+/// A note under a heading (the histogram's "no preview" case), named rather than only painted.
+fn info_note(ui: &mut Ui, t: &Tokens, text: &str) {
+    let response = ui.label(RichText::new(text).size(10.0).color(t.text_faint));
+    crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
 }
 
 /// The phone's Settings, as a page of its own instead of a floating desktop window.
@@ -31539,6 +31701,140 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, back_at);
         assert_eq!(state.view, View::Library, "Back returns to the grid");
         assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The viewer's overflow opens one Info sheet: the facts, keywords, suggestions and histogram
+    /// that used to sit permanently under the photograph are behind More, on a page iOS can read.
+    ///
+    /// Slice three of decision 6, read from the handoff's PhotoInfoSheet.tsx (a dark sheet with the
+    /// capture line, the camera card, the file facts and the tags) and from the desktop footer this
+    /// replaces. The sheet is a page rather than an egui window for the same reason Settings is: a
+    /// window's area is one clickable leaf in the iOS tree, so every fact inside it would be
+    /// invisible to VoiceOver. Close returns to the same photograph.
+    #[test]
+    fn the_phones_info_sheet_carries_the_footer_facts_keywords_and_histogram() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-info");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // One tap opens the photograph; the strips arrive with it.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+        assert_eq!(
+            engine.set_tag(&[ids[0]], "harbour", true).expect("tag"),
+            1,
+            "the first photo carries a keyword"
+        );
+
+        // One tap on the picture reveals the strips when they have gone; More is the way in.
+        let (shown, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = spoken_node(&shown, "More")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the viewer carries one overflow: {:?}", spoken_labels(&shown)));
+        let more_at = pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more_at);
+
+        // The overflow now holds the Info row above Export, and Info is a thumb-sized target.
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let menu_spoken = spoken_labels(&menu);
+        for name in ["Info", "Export…"] {
+            assert!(
+                menu_spoken.iter().any(|label| label == name),
+                "the overflow names {name}: {menu_spoken:?}"
+            );
+        }
+        let info = spoken_node(&menu, "Info")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("Info has bounds: {menu_spoken:?}"));
+        let info_at = pos2(((info.x0 + info.x1) / 2.0) as f32, ((info.y0 + info.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, info_at);
+        assert!(state.photo_info_open, "the overflow's Info row opens the sheet (at {info_at:?})");
+
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        // The footer's facts, its keyword and the histogram are here; so is the way out.
+        for name in ["Close", "Kind: Image", "Status: present", "harbour  ×", "Add"] {
+            assert!(spoken.iter().any(|label| label == name), "the Info sheet names {name}: {spoken:?}");
+        }
+        for heading in ["Info", "Facts", "Keywords", "Histogram"] {
+            assert!(
+                spoken.iter().any(|label| label == heading),
+                "the Info sheet has a {heading} heading: {spoken:?}"
+            );
+        }
+        assert!(
+            !spoken.iter().any(|label| label == "Export…"),
+            "the overflow is not left painted under the sheet: {spoken:?}"
+        );
+        assert_eq!(state.view, View::Detail, "the photograph is still the view behind the sheet");
+
+        // A page, not a floating window: the title is a heading and there is no desktop title strip.
+        let update = page.platform_output.accesskit_update.as_ref().expect("the sheet publishes a tree");
+        let roles: Vec<egui::accesskit::Role> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("Info"))
+            .map(|(_, node)| node.role())
+            .collect();
+        assert!(
+            roles.contains(&egui::accesskit::Role::Heading),
+            "the sheet's title is a heading, not a window: {roles:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Close window"),
+            "no desktop title strip on the phone's sheet: {spoken:?}"
+        );
+        let close = spoken_node(&page, "Close")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("Close has bounds");
+        assert!(
+            close.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && close.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+            "the sheet's Close is on the phone: {close:?}"
+        );
+
+        // Close returns to the same photograph, not to the grid.
+        let close_at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, close_at);
+        assert!(!state.photo_info_open, "Close shuts the Info sheet");
+        assert_eq!(state.view, View::Detail, "closing the sheet leaves the photograph open");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "and the same frame selected");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -96,7 +96,10 @@ impl Server {
         });
         let mut addr = None;
         let mut code = None;
-        for _ in 0..100 {
+        // Five of these run at once under `cargo xtask ci`, each spawning a real server; a cold or
+        // loaded machine can take longer than two seconds to print the first line, which is not the
+        // product failing to listen. Ten seconds is still a bound, not a hang.
+        for _ in 0..500 {
             std::thread::sleep(Duration::from_millis(20));
             let buffer = lines.lock().expect("lines lock").clone();
             for line in buffer {
