@@ -2862,10 +2862,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     absent from the tree. **Open:** Export, Apply, the shortcut editor, Rename, Tag edit, the cull summary, the
     receipt, the suggest sheet and the move receipt are still windows and one leaf each; the open page is not
     modal in the tree; the language radios still run off the right edge; a real device and a VoiceOver pass (M10).
+  - **Export, its receipt and Apply are pages, not windows (2026-11-29).** The next three `egui::Window`s —
+    `Export`, `Export finished` and `Apply cull batch` — were one clickable leaf each on iOS, so the format
+    chips, `Choose folder…`, the delete modes and both answers were painted and unreachable to VoiceOver and
+    Maestro. `crates/ui/src/shell.rs` splits each into a caller and one shared body (`export_body`,
+    `export_receipt_body`, `apply_body`) painted by the desktop window and `dialog_page` alike; Cancel now
+    travels out as a flag because the page writes its captured open flag back after the body, so the old
+    `state.export_open = false` arm would have reopened a dismissed page. Test:
+    `the_phones_export_and_apply_are_pages_the_tree_can_read` opens all three on a 402×874 phone with AccessKit
+    enabled, requires a `Heading` title and no `Close window` strip, reaches `Close`, `Original`, `JPEG`,
+    `Cancel`, `Move to the Trash` and `Tag only, move nothing` from the window root, and presses `Close` to shut
+    each. Red first: `Export names Close: ["Not now", "Add photos", "0 photos", …]`. Gates: 312 `sortlens-ui`
+    tests, clippy `-D warnings`, `cargo xtask ci`, `cargo xtask snapshot` (published outputs unchanged) and
+    `cargo xtask mobile ios`; Android and screenshots unavailable on this Mac (no NDK, known font-gap failure).
+    **Open:** the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move
+    receipt are still windows; the page is not modal in the tree; the language radios run off the right edge; a
+    real device and a VoiceOver pass stay M10's.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the remaining phone dialogs' rows are one leaf each in the iOS accessibility tree
-    (Export, Apply, the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and
-    the move receipt), so they need the page treatment Settings and the nine above have now had; the open page
+    (the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move
+    receipt), so they need the page treatment Settings and the twelve above have now had; the open page
     still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge;
     running the targets on a device (a machine with the

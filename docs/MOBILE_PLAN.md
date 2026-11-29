@@ -516,6 +516,30 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     suggest sheet and the move receipt are still windows and one leaf each; the page is not yet modal in the
     tree (the bar and grid behind it remain reachable); the language radios still run off the right edge; a
     real device and a VoiceOver pass stay M10's.
+  - **Progress (2026-11-29, M2): Export and Apply are pages too, and a finished export's receipt is one.**
+    `Export`, `Export finished` and `Apply cull batch` were the next three `egui::Window`s, and on iOS each was
+    one clickable leaf named after its title: the format chips, `Choose folder…`, the delete modes and both
+    answers were painted and unreachable to VoiceOver and Maestro — a job's own controls were the words a phone
+    could not press. `crates/ui/src/shell.rs` splits each into a caller and one shared body (`export_body`,
+    `export_receipt_body`, `apply_body`) painted by the desktop window and the phone's `dialog_page` alike, with
+    Cancel travelling out as a flag rather than writing `state.export_open` from inside the body — the captured
+    page flag is written back after the body, so the old arm would have reopened the page a thumb had dismissed.
+    Test: `the_phones_export_and_apply_are_pages_the_tree_can_read` opens each of the three on a 402×874 phone
+    with AccessKit enabled, requires its title to be a `Heading` and no `Close window` strip, reaches `Close`,
+    `Original`, `JPEG`, `Cancel`, `Move to the Trash` and `Tag only, move nothing` from the window root under
+    `accesskit_ios`'s leaf rule, and presses `Close` to shut each. Red first: it panicked at `Export names Close:
+    ["Not now", "Add photos", "0 photos", …]` — the page and every control on it were absent from the tree.
+    Gates: 312 `sortlens-ui` tests pass, `cargo clippy -p sortlens-ui --all-targets -- -D warnings` is clean,
+    `cargo xtask ci` exits green (fmt, workspace clippy, the workspace suite, layers/roots/assets/fonts/version/
+    attribution/a11y/docs/templates/workflows), `cargo xtask snapshot` passes with every published output
+    unchanged, and `cargo xtask mobile ios` type-checks the phone target. Not run: `cargo xtask mobile android`
+    — this Mac has no Android NDK — and `cargo xtask screenshots` — this Mac has the known font-gap failure and
+    no committed baseline shows a phone dialog; the pages are verified in the tree `accesskit_winit` hands to
+    iOS, not on a simulator, so this is not an interaction test.
+    **Open:** the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move
+    receipt are still windows and one leaf each; the page is not yet modal in the tree (the bar and grid behind it
+    remain reachable); the language radios still run off the right edge; a real device and a VoiceOver pass stay
+    M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -767,6 +791,18 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    the bar and the grid behind it stop being reachable; (iii) wrap the language radios, which still run off the
    page's right edge on one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay
    M10's. Anything M0 needs still waits on access to the handoff folder.
+   **2026-11-29 (M2, Export and Apply are pages):** the handoff folder still answers `ls:
+   ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM), so M0
+   remains blocked and its parity matrix stays unwritten; this tick did not invent one. Export, its finished
+   receipt and Apply now paint through the shared `dialog_page` on a narrow screen, each with one body its
+   desktop window also paints, so the format chips, `Choose folder…`, the delete modes, `Cancel` and the
+   header's `Close` are elements the iOS tree reaches (M2 progress above). The next tickets in order: (i) the
+   remaining windows — the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet
+   and the move receipt — each needs the same page/body split; (ii) make the open page modal in the tree so the
+   bar and the grid behind it stop being reachable; (iii) wrap the language radios, which still run off the
+   page's right edge on one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay
+   M10's. Anything M0 needs still waits on access to the handoff folder. Gates this tick: 312 `sortlens-ui`
+   tests, clippy `-D warnings`, `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios`.
    **2026-11-29 (M2, destructive confirmations):** the handoff folder still answers `ls:
    ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM), so M0
    remains blocked and its parity matrix stays unwritten; this tick did not invent one. The delete

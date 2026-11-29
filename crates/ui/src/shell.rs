@@ -10934,20 +10934,21 @@ fn export_receipt_line(receipt: &ExportReceipt) -> String {
 fn export_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     if let Some(receipt) = state.export_receipt.clone() {
         let mut open = true;
-        dialog_window(tl!("Export finished"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .default_width(380.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new(export_receipt_line(&receipt)).size(12.0));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(tl!("The originals are where they were; an export only writes copies."))
-                        .size(10.5)
-                        .color(t.text_muted),
-                );
+        // The receipt is a floating window on the desktop, where there is room for one, and a page
+        // on a phone: `accesskit_ios` publishes a window's area as one clickable leaf, so its sentence
+        // and its Close were on the glass and unreachable (see `dialog_page`).
+        if state.narrow {
+            dialog_page(ui, t, tl!("Export finished"), "phone_export_receipt", &mut open, |ui| {
+                export_receipt_body(ui, t, &receipt);
             });
+        } else {
+            dialog_window(tl!("Export finished"))
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .default_width(380.0)
+                .show(ui.ctx(), |ui| export_receipt_body(ui, t, &receipt));
+        }
         if !open {
             state.export_receipt = None;
         }
@@ -10959,106 +10960,140 @@ fn export_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     let progress = engine.export_progress();
     let mut open = state.export_open;
     let mut start = false;
-    dialog_window(tl!("Export"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(400.0)
-        .show(ui.ctx(), |ui| {
-            let count = state.export_ids.len();
-            let spec_line = export_spec_line(&state.export_spec);
-            ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "{n} photo(s) · {spec}",
-                    &[("n", &format_count(count as u64)), ("spec", &spec_line)],
-                ))
-                .size(12.0),
-            );
-            ui.add_space(6.0);
-
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tl!("Format")).size(11.0).color(t.text_muted));
-                for format in sortlens_engine::ExportFormat::ALL {
-                    if chip(ui, t, None, &export_format_name(format), state.export_spec.format == format).clicked() {
-                        state.export_spec.format = format;
-                    }
-                }
-            });
-            if state.export_spec.format == sortlens_engine::ExportFormat::Original {
-                hint(ui, t, tl!("A copy: same bytes, same name, no resize and no re-encode."));
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tl!("Longest edge")).size(11.0).color(t.text_muted));
-                    let mut edge = state.export_spec.max_edge.unwrap_or(0);
-                    if ui.add(egui::DragValue::new(&mut edge).range(0..=12_000).speed(16)).changed() {
-                        state.export_spec.max_edge = if edge == 0 { None } else { Some(edge.max(16)) };
-                    }
-                    ui.label(RichText::new(tl!("px · 0 keeps the original size")).size(10.0).color(t.text_muted));
-                });
-                if state.export_spec.format == sortlens_engine::ExportFormat::Jpeg {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tl!("Quality")).size(11.0).color(t.text_muted));
-                        let mut quality = u32::from(state.export_spec.quality);
-                        if ui.add(egui::Slider::new(&mut quality, 1..=100)).changed() {
-                            state.export_spec.quality = quality.min(100) as u8;
-                        }
-                    });
-                    if ui
-                        .checkbox(&mut state.export_spec.metadata, tl!("Keep EXIF and IPTC"))
-                        .on_hover_text(tl!("Carries the camera's metadata into the new file"))
-                        .changed()
-                    {}
-                } else {
-                    hint(ui, t, tl!("PNG is lossless: no quality to pick, and alpha is kept."));
-                }
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tl!("If the name is taken")).size(11.0).color(t.text_muted));
-                for policy in sortlens_engine::Collision::ALL {
-                    if chip(ui, t, None, export_collision_name(policy), state.export_spec.collision == policy).clicked() {
-                        state.export_spec.collision = policy;
-                    }
-                }
-            });
-
-            if let Some((done, total)) = progress {
-                ui.add_space(8.0);
-                let share = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-                ui.add(egui::ProgressBar::new(share).text(crate::i18n::fmt(
-                    "{done} of {total}",
-                    &[("done", &format_count(done as u64)), ("total", &format_count(total as u64))],
-                )));
-                if ui.button(tl!("Stop")).clicked() {
-                    engine.cancel_export();
-                }
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(progress.is_none() && count > 0, Button::new(tl!("Choose folder…")))
-                    .on_disabled_hover_text(tl!("An export is already running, or nothing is selected"))
-                    .clicked()
-                {
-                    start = true;
-                }
-                if ui.button(tl!("Cancel")).clicked() {
-                    state.export_open = false;
-                }
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(tl!("Your photos stay where they are; this writes copies into the folder you pick."))
-                    .size(10.5)
-                    .color(t.text_muted),
-            );
+    let mut cancelled = false;
+    // A phone gets the page for the same reason the receipt does: a window's own area is one leaf
+    // element, so every chip and answer inside it would be invisible to the tree.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Export"), "phone_export", &mut open, |ui| {
+            export_body(ui, state, t, engine, progress, &mut start, &mut cancelled);
         });
-    state.export_open = open;
+    } else {
+        dialog_window(tl!("Export"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(400.0)
+            .show(ui.ctx(), |ui| {
+                export_body(ui, state, t, engine, progress, &mut start, &mut cancelled);
+            });
+    }
+    state.export_open = open && !cancelled;
     if start {
         actions.push(Action::Export(state.export_ids.clone(), state.export_spec.clone()));
     }
+}
+
+/// A finished export's two sentences, on the desktop window and on the phone's page alike.
+fn export_receipt_body(ui: &mut Ui, t: &Tokens, receipt: &ExportReceipt) {
+    ui.label(RichText::new(export_receipt_line(receipt)).size(12.0));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(tl!("The originals are where they were; an export only writes copies."))
+            .size(10.5)
+            .color(t.text_muted),
+    );
+}
+
+/// What an export will write: its formats, size, quality, name policy, progress and the folder door,
+/// on the desktop window and the phone's page alike.
+fn export_body(
+    ui: &mut Ui,
+    state: &mut UiState,
+    t: &Tokens,
+    engine: &mut Engine,
+    progress: Option<(usize, usize)>,
+    start: &mut bool,
+    cancelled: &mut bool,
+) {
+    let count = state.export_ids.len();
+    let spec_line = export_spec_line(&state.export_spec);
+    ui.label(
+        RichText::new(crate::i18n::fmt(
+            "{n} photo(s) · {spec}",
+            &[("n", &format_count(count as u64)), ("spec", &spec_line)],
+        ))
+        .size(12.0),
+    );
+    ui.add_space(6.0);
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Format")).size(11.0).color(t.text_muted));
+        for format in sortlens_engine::ExportFormat::ALL {
+            if chip(ui, t, None, &export_format_name(format), state.export_spec.format == format).clicked() {
+                state.export_spec.format = format;
+            }
+        }
+    });
+    if state.export_spec.format == sortlens_engine::ExportFormat::Original {
+        hint(ui, t, tl!("A copy: same bytes, same name, no resize and no re-encode."));
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tl!("Longest edge")).size(11.0).color(t.text_muted));
+            let mut edge = state.export_spec.max_edge.unwrap_or(0);
+            if ui.add(egui::DragValue::new(&mut edge).range(0..=12_000).speed(16)).changed() {
+                state.export_spec.max_edge = if edge == 0 { None } else { Some(edge.max(16)) };
+            }
+            ui.label(RichText::new(tl!("px · 0 keeps the original size")).size(10.0).color(t.text_muted));
+        });
+        if state.export_spec.format == sortlens_engine::ExportFormat::Jpeg {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tl!("Quality")).size(11.0).color(t.text_muted));
+                let mut quality = u32::from(state.export_spec.quality);
+                if ui.add(egui::Slider::new(&mut quality, 1..=100)).changed() {
+                    state.export_spec.quality = quality.min(100) as u8;
+                }
+            });
+            if ui
+                .checkbox(&mut state.export_spec.metadata, tl!("Keep EXIF and IPTC"))
+                .on_hover_text(tl!("Carries the camera's metadata into the new file"))
+                .changed()
+            {}
+        } else {
+            hint(ui, t, tl!("PNG is lossless: no quality to pick, and alpha is kept."));
+        }
+    }
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("If the name is taken")).size(11.0).color(t.text_muted));
+        for policy in sortlens_engine::Collision::ALL {
+            if chip(ui, t, None, export_collision_name(policy), state.export_spec.collision == policy).clicked() {
+                state.export_spec.collision = policy;
+            }
+        }
+    });
+
+    if let Some((done, total)) = progress {
+        ui.add_space(8.0);
+        let share = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+        ui.add(egui::ProgressBar::new(share).text(crate::i18n::fmt(
+            "{done} of {total}",
+            &[("done", &format_count(done as u64)), ("total", &format_count(total as u64))],
+        )));
+        if ui.button(tl!("Stop")).clicked() {
+            engine.cancel_export();
+        }
+    }
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(progress.is_none() && count > 0, Button::new(tl!("Choose folder…")))
+            .on_disabled_hover_text(tl!("An export is already running, or nothing is selected"))
+            .clicked()
+        {
+            *start = true;
+        }
+        if ui.button(tl!("Cancel")).clicked() {
+            *cancelled = true;
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(tl!("Your photos stay where they are; this writes copies into the folder you pick."))
+            .size(10.5)
+            .color(t.text_muted),
+    );
 }
 
 fn empty_bin_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
@@ -11821,40 +11856,62 @@ fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engin
     // The buttons close the dialog themselves: `open` is the window's own X, and a click on Apply
     // or Cancel must not be undone by writing the captured flag back after the frame.
     let mut close = false;
-    dialog_window(tl!("Apply cull batch"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(380.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(apply_count_line(rejects, picks, bytes)).size(13.0).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(tl!("What happens to the rejects")).size(11.0).color(t.text_muted));
-            for mode in DeleteMode::ALL {
-                if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
-                    state.delete_mode = mode;
-                }
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(rejects + picks > 0, Button::new(RichText::new(tl!("Apply")).size(12.0)))
-                    .clicked()
-                {
-                    match engine.cull_apply(state.delete_mode.mode()) {
-                        Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                    close = true;
-                }
-                if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
-                    close = true;
-                }
-            });
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide the delete modes and both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Apply cull batch"), "phone_apply", &mut open, |ui| {
+            apply_body(ui, state, t, engine, rejects, picks, bytes, &mut close);
         });
+    } else {
+        dialog_window(tl!("Apply cull batch"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(380.0)
+            .show(ui.ctx(), |ui| {
+                apply_body(ui, state, t, engine, rejects, picks, bytes, &mut close);
+            });
+    }
     state.apply_open = open && !close;
+}
+
+/// What a cull batch's Apply would do, on the desktop window and the phone's page alike.
+fn apply_body(
+    ui: &mut Ui,
+    state: &mut UiState,
+    t: &Tokens,
+    engine: &mut Engine,
+    rejects: usize,
+    picks: usize,
+    bytes: u64,
+    close: &mut bool,
+) {
+    ui.label(RichText::new(apply_count_line(rejects, picks, bytes)).size(13.0).strong());
+    ui.add_space(6.0);
+    ui.label(RichText::new(tl!("What happens to the rejects")).size(11.0).color(t.text_muted));
+    for mode in DeleteMode::ALL {
+        if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
+            state.delete_mode = mode;
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(rejects + picks > 0, Button::new(RichText::new(tl!("Apply")).size(12.0)))
+            .clicked()
+        {
+            match engine.cull_apply(state.delete_mode.mode()) {
+                Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+            *close = true;
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            *close = true;
+        }
+    });
 }
 
 /// The size the picture would have at fit, which is what zoom is relative to.
@@ -30474,6 +30531,107 @@ mod tests {
             "the answer reaches the host: {actions:?}"
         );
         assert!(state.confirm_action.is_none(), "the answer closes the question");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Export, its finished receipt and Apply are pages too: a job's formats and answers are targets.
+    ///
+    /// All three were `egui::Window`s, and `accesskit_ios` publishes a window's area as one clickable
+    /// leaf named after its title: the format chips, the delete modes, `Choose folder…` and the two
+    /// answers were on the glass and unreachable to VoiceOver and to Maestro, which finds what the
+    /// tree names. Each is opened on the 402×874 phone here, its title required to be a `Heading`
+    /// rather than a window, its controls reached from the window root under iOS's leaf rule, and its
+    /// header's `Close` pressed to shut it.
+    #[test]
+    fn the_phones_export_and_apply_are_pages_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        struct Case {
+            title: &'static str,
+            controls: &'static [&'static str],
+            open: fn(&mut UiState, &std::path::Path),
+            is_open: fn(&UiState) -> bool,
+        }
+        let cases = [
+            Case {
+                title: "Export",
+                controls: &["Close", "Original", "JPEG", "Cancel"],
+                open: |state, _| {
+                    state.export_ids = vec![PhotoId(1)];
+                    state.export_open = true;
+                },
+                is_open: |state| state.export_open,
+            },
+            Case {
+                title: "Export finished",
+                controls: &["Close"],
+                open: |state, dir| {
+                    state.export_receipt = Some(ExportReceipt {
+                        written: 2,
+                        skipped: 0,
+                        failed: 0,
+                        bytes: 2048,
+                        dest: dir.join("out"),
+                    });
+                },
+                is_open: |state| state.export_receipt.is_some(),
+            },
+            Case {
+                title: "Apply cull batch",
+                controls: &["Close", "Move to the Trash", "Tag only, move nothing", "Cancel"],
+                open: |state, _| state.apply_open = true,
+                is_open: |state| state.apply_open,
+            },
+        ];
+
+        for case in cases {
+            (case.open)(&mut state, &dir);
+            let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+            let spoken = spoken_labels(&output);
+            for control in case.controls {
+                assert!(
+                    spoken.iter().any(|label| label == control),
+                    "{} names {control}: {spoken:?}",
+                    case.title
+                );
+            }
+            let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+            let roles: Vec<egui::accesskit::Role> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(case.title))
+                .map(|(_, node)| node.role())
+                .collect();
+            assert!(
+                roles.contains(&egui::accesskit::Role::Heading),
+                "{} is a page heading, not a window leaf: {roles:?}",
+                case.title
+            );
+            assert!(
+                !spoken.iter().any(|label| label == "Close window"),
+                "no desktop title strip on {}: {spoken:?}",
+                case.title
+            );
+            let close = spoken_node(&output, "Close")
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{} has a Close with bounds", case.title));
+            assert!(
+                close.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && close.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+                "{}'s Close is on the phone, not off its edge: {close:?}",
+                case.title
+            );
+            let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+            phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+            assert!(!(case.is_open)(&state), "Close shuts {} (at {at:?})", case.title);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
