@@ -813,8 +813,50 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `._RUSTSEC-…md` file in its local advisory cache. Neither is a finding about this slice.
     **Open:** there is no momentum or rubber-band at the pan edges, the first tap of
     a double tap still toggles the strips before the pair is known, zoom is presentation only, and a
-    real-device pinch and VoiceOver pass stay M10's. Next is swipe paging with drag-down and system-back
-    dismissal.
+    real-device pinch and VoiceOver pass stay M10's. Swipe paging with drag-down and system-back
+    dismissal is the next entry.
+  - **Progress (2026-11-29, M2): the viewer pages with a swipe and leaves on a back.** Slice six of
+    decision 6. `UiState` adds `photo_drag_from` (the press a finished drag is measured from) and
+    `system_back` (a back the host saw outside a frame). `phone_swipe` classifies the release: 64 points
+    sideways is the next or previous frame, 220 points down is the grid, down is the only closing
+    direction, and the axis that travelled further wins so a diagonal cannot do both. The 220 is the
+    handoff gallery's own dismissal threshold (`ios-app/node_modules/react-native-awesome-gallery/src/index.tsx`
+    lines 642–645: `destY` adds a fifth of the release velocity, then closes above 220); this shell reads
+    displacement only, which is the simpler reading of the same gesture. Paging is our threshold because
+    the handoff's `FlatList` snaps; `viewer.tsx` line 1563 enables swiping and line 1566 supplies
+    `onSwipeToClose`. `phone_zoom_gesture` records the press position because egui clears
+    `press_origin` on the release frame, and returns the classification; at 3× the same drag is a pan, so
+    a zoomed picture is not dismissed by moving it. `photo_page` pages through `Engine::neighbour`, fits
+    the new frame and extends the strips' deadline while they are up. Back, the downward drag and the
+    system back share `photo_close_to_grid`, which keeps the selection. `photo_system_back` consumes
+    `system_back` or Escape before the picture paints and closes the top layer first —
+    `dismiss_top_window` (Info, export, the rest), then the overflow card, then the viewer — because
+    `keyboard` is not painted while a photograph owns the screen, which is why Escape previously did
+    nothing there. iOS: `ios/main.m` installs a `UIScreenEdgePanGestureRecognizer` on the window's left
+    edge; an ended rightward pan calls `sortlens_mobile_system_back`, which
+    `apps/sortlens-mobile/src/back.rs` counts and wakes, and `App::poll_back` turns into
+    `UiState::system_back` on the next frame. `entry.rs` exports the symbol. Android's system back already
+    reaches the shell as Escape through the vendored winit keymap, so the same handler answers it. Tests:
+    `the_viewer_reads_a_drag_as_a_page_or_a_dismissal` pins the thresholds and the diagonal rule;
+    `the_phone_viewer_swipes_between_frames_and_drags_down_to_the_grid` opens `IMG_0001.jpg` on the
+    402×874 phone, swipes left to `IMG_0002.jpg` and right again, ignores a 40-point drag and a
+    120-point downward drag, leaves on 260 down and keeps the frame selected, proves a 3× drag pans
+    instead, closes the Info sheet with Escape before the viewer, and leaves on a `system_back` request;
+    `a_system_back_is_reported_once` pins the bridge's counter; xtask's
+    `a_system_back_gesture_dismisses_the_phone_viewer` requires the recognizer, the left edge, the Rust
+    export and that the window installs it before `sortlens_ios_main()`. Red first:
+    `a leftward swipe pages forward` failed with `Some(PhotoId(1))` against `Some(PhotoId(2))`; after the
+    swipe worked, the double tap failed at `the double tap zoomed` because the new press handler cleared
+    `photo_tap_at` before the click could compare the pair, and clearing it only once a drag begins
+    fixed it. Gates this tick: the full `cargo xtask ci` green (fmt, workspace clippy with `-D warnings`,
+    all workspace tests including 322 `sortlens-ui`, layers, roots, assets, fonts, a11y, docs, templates,
+    workflows); 73 `sortlens-mobile` tests and 74 xtask tests, `cargo xtask mobile ios` green, and
+    `cargo xtask ios sim` built, installed and launched the host on the booted iPhone 17 simulator (the
+    report's newest line was `foreground`). **Not verified this tick:** the edge pan by hand on the
+    simulator or a device (the build and launch prove the host compiles and starts, not that UIKit's edge
+    belongs to it), a real VoiceOver
+    pass, and momentum or rubber-band at the page seam; the gesture's velocity is not used, so a quick
+    short flick at 219 points does nothing where the handoff's projected `destY` would close.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -1038,16 +1080,20 @@ used to paint, reached from the viewer's overflow (the M2 progress above); **(4)
 swipe review's keep/reject/skip/undo row draws over the photo, with an in-row undo that takes back the last
 staged decision and returns to its frame, and the session's actions behind `More` (the M2 progress above);
 **(5) done 2026-11-29** — the photograph zooms to the handoff's 3× on a double tap and up to 6× under a pinch,
-pans only where it is larger than the field, and opens fitted on every frame change (the M2 progress above).
-**Next: (6)** swipe paging, with a drag-down and the system back gesture dismissing to the grid. The
-dialog-page polish — the shortcut editor, the open page's modality, the language radios — waits behind those
-slices; the dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
-slice is pinned. Nothing here changes the desktop window. The remaining slices are matched against the now-readable
+pans only where it is larger than the field, and opens fitted on every frame change (the M2 progress above);
+**(6) done 2026-11-29** — a horizontal swipe pages, a downward drag or the system back (iOS's left-edge pan,
+Android's back key as Escape) dismisses to the grid, the viewer's top layer closes before the photograph, and a
+zoomed picture pans instead (the M2 progress above). **Next: the phone's multi-photo selection gesture** — the
+viewer's one-tap opening leaves the grid without one, so a long-press or a Select control in the bar is the
+decision — then the dialog-page polish (the shortcut editor, the open page's modality, the language radios).
+The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
+slice is pinned. Nothing here changes the desktop window. The viewer's slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date
-title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and, for (4), against
-`ios-app/app/swipe.tsx`'s four-button row and undo, rather than against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
+title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and against the gallery's 220-point
+`destY` dismissal, and, for (4), against `ios-app/app/swipe.tsx`'s four-button row and undo, rather than
+against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
 desktop keeps select-then-double-click. That leaves the phone without a gesture that builds a multi-photo
-selection, which the slice after the viewer must decide — a long-press, or a Select control in the bar. The
+selection, which the next slice must decide — a long-press, or a Select control in the bar. The
 handoff folder now reads, so M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx` and
 `swipe.tsx` are in M0 above, and the grid, albums, search, For You, places, stats and the server client are
 the screens still to audit.

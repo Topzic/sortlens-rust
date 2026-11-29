@@ -687,6 +687,37 @@ mod tests {
         }
     }
 
+    /// The phone's system back is the left-edge pan, not a UINavigationController pop: this app
+    /// draws one egui surface. The host has to install the recognizer on the window it creates, and
+    /// hand the ended pan to Rust through the back bridge; otherwise the viewer's own Back is the
+    /// only way out and the platform gesture does nothing.
+    #[test]
+    fn a_system_back_gesture_dismisses_the_phone_viewer() {
+        let host = include_str!("../../apps/sortlens-mobile/ios/main.m");
+        for needle in [
+            "UIScreenEdgePanGestureRecognizer",
+            "edge.edges = UIRectEdgeLeft;",
+            "edge.cancelsTouchesInView = YES;",
+            "sortlens_mobile_system_back();",
+            "SortlensInstallBackGesture(window);",
+        ] {
+            assert!(host.contains(needle), "ios/main.m is missing {needle}");
+        }
+        let install = host
+            .find("SortlensInstallBackGesture((UIWindow *)window);")
+            .expect("the window installs the edge recognizer");
+        let run = host.find("sortlens_ios_main();").expect("the event loop starts");
+        assert!(install < run, "the recognizer exists before the event loop can show a window");
+
+        let entry = include_str!("../../apps/sortlens-mobile/src/entry.rs");
+        for needle in ["pub extern \"C\" fn sortlens_mobile_system_back()", "crate::back::request();"] {
+            assert!(entry.contains(needle), "entry.rs is missing {needle}");
+        }
+        let back = include_str!("../../apps/sortlens-mobile/src/back.rs");
+        assert!(back.contains("pub fn request()"), "back.rs records the request");
+        assert!(back.contains("pub fn poll(&mut self) -> bool"), "back.rs answers it once");
+    }
+
     /// The phone's controls reach UIAccessibility only when eframe compiles AccessKit into the
     /// host. The feature cannot be global: `accesskit_winit` refuses Android's native-activity
     /// backend (eframe's own `compile_error!`), so a workspace-wide enable would break the APK.

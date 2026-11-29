@@ -1019,6 +1019,13 @@ pub struct UiState {
     /// `double_clicked` cannot be used here: the tap that opened the viewer is still inside its
     /// triple-click window, so the first tap on the picture can be counted as the third of a triple.
     pub photo_tap_at: Option<(f64, Pos2)>,
+    /// Where the finger that is dragging a fitted picture first landed, so the release can be read
+    /// as a page or a dismissal. `None` while no drag is in flight; a zoomed picture pans instead.
+    pub photo_drag_from: Option<Pos2>,
+    /// A system back the host saw outside a frame — iOS's left-edge pan. The viewer answers it on
+    /// the next frame: the top layer closes first, then the photograph returns to the grid. Android's
+    /// back key arrives as Escape, which the same path reads.
+    pub system_back: bool,
     /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
     /// it; the phone's `More` menu offers the next page while it is true.
     pub photo_more: bool,
@@ -1308,6 +1315,8 @@ impl UiState {
             photo_pan: Vec2::ZERO,
             photo_zoom_for: None,
             photo_tap_at: None,
+            photo_drag_from: None,
+            system_back: false,
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
@@ -1796,6 +1805,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.photo_pan = Vec2::ZERO;
         state.photo_zoom_for = None;
         state.photo_tap_at = None;
+        state.photo_drag_from = None;
+        state.system_back = false;
     }
     if !review {
         state.cull_more_open = false;
@@ -4760,6 +4771,40 @@ const PHONE_DOUBLE_TAP_SECONDS: f64 = 0.3;
 /// The handoff's eight points of tap slop (`viewer.tsx`'s chrome guard), so a finger that shifts a
 /// little between the two taps still zooms.
 const PHONE_TAP_SLOP: f32 = 8.0;
+/// A horizontal drag long enough to ask for the next frame. The handoff's gallery snaps on the
+/// platform's own paging gesture; this shell reads the release, so the threshold is the distance a
+/// finger must travel before the drag is a page rather than a tap that wandered.
+const PHONE_SWIPE_PAGE: f32 = 64.0;
+/// A downward drag far enough to close the viewer. This is the handoff gallery's own dismissal
+/// threshold (`Math.abs(destY) > 220`), and it is deliberately much longer than a page: leaving is
+/// the gesture a thumb should have to mean.
+const PHONE_SWIPE_CLOSE: f32 = 220.0;
+
+/// What a finished drag on a fitted photograph asked for. A zoomed picture pans instead, so this is
+/// only ever classified at fit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PhoneSwipe {
+    /// The finger moved left: the next frame in the view's order.
+    Next,
+    /// The finger moved right: the previous frame.
+    Previous,
+    /// The finger moved down past the handoff's threshold: back to the grid.
+    Dismiss,
+}
+
+/// Read a drag's displacement as a page or a dismissal.
+///
+/// Down is the only closing direction: an upward drag is not the handoff's gesture, and a diagonal
+/// drag is whichever axis it travelled further on, so a thumb cannot page by accident while leaving.
+fn phone_swipe(delta: Vec2) -> Option<PhoneSwipe> {
+    if delta.y >= PHONE_SWIPE_CLOSE && delta.y >= delta.x.abs() {
+        return Some(PhoneSwipe::Dismiss);
+    }
+    if delta.x.abs() >= PHONE_SWIPE_PAGE && delta.x.abs() >= delta.y.abs() {
+        return Some(if delta.x < 0.0 { PhoneSwipe::Next } else { PhoneSwipe::Previous });
+    }
+    None
+}
 
 /// The viewer's magnification, kept between fit and the handoff's ceiling.
 fn phone_zoom_clamp(zoom: f32) -> f32 {
@@ -4783,6 +4828,68 @@ fn phone_zoom_rect(area: Rect, fitted: Rect, zoom: f32, pan: Vec2) -> Rect {
     Rect::from_center_size(area.center() + pan, fitted.size() * zoom)
 }
 
+/// Leave the viewer for the grid, dropping every layer and gesture that belonged to the photograph.
+///
+/// The selection is kept: Back lands on the frame that was being looked at, which is the detail
+/// view's promise too, and the same helper answers the strip's Back, a downward swipe and the
+/// system's back.
+fn photo_close_to_grid(state: &mut UiState) {
+    state.view = View::Library;
+    state.photo_more_open = false;
+    state.photo_info_open = false;
+    state.photo_chrome_until = None;
+    state.photo_zoom = 1.0;
+    state.photo_pan = Vec2::ZERO;
+    state.photo_zoom_for = None;
+    state.photo_tap_at = None;
+    state.photo_drag_from = None;
+    state.system_back = false;
+}
+
+/// Page the viewer by one frame and fit the new photograph.
+///
+/// Returns whether a neighbour existed, so a swipe at either end of the view changes nothing and
+/// the picture stays put instead of blanking. The strips keep their deadline when they are up.
+fn photo_page(state: &mut UiState, engine: &Engine, id: PhotoId, step: isize, now: f64) -> bool {
+    let Some(next) = engine.neighbour(&state.filter(), state.sort, id, step) else {
+        return false;
+    };
+    state.selection.replace(next);
+    state.photo_zoom = 1.0;
+    state.photo_pan = Vec2::ZERO;
+    state.photo_zoom_for = None;
+    state.photo_tap_at = None;
+    state.photo_drag_from = None;
+    state.photo_more_open = false;
+    if state.photo_chrome {
+        state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
+    }
+    true
+}
+
+/// Answer a back the viewer did not receive from one of its own controls.
+///
+/// The system gesture (iOS's left-edge pan, carried as `UiState::system_back`) and Android's back
+/// key (Escape in the vendored winit) both arrive here. The viewer's top layer closes first — an
+/// Info sheet, an export page, the overflow card — and only then the photograph returns to the grid.
+/// This is why the viewer cannot leave Escape to `keyboard`: that handler is not painted while a
+/// photograph owns the screen.
+fn photo_system_back(ui: &Ui, state: &mut UiState) -> bool {
+    let requested = std::mem::take(&mut state.system_back) || ui.input(|input| input.key_pressed(Key::Escape));
+    if !requested {
+        return false;
+    }
+    if dismiss_top_window(state) {
+        return true;
+    }
+    if state.photo_more_open {
+        state.photo_more_open = false;
+        return true;
+    }
+    photo_close_to_grid(state);
+    true
+}
+
 /// The phone's photograph: the picture on a black field, with strips a tap calls and time dismisses.
 ///
 /// Slice two of decision 6. The shell's bars are not painted at all (see `show`), and neither are
@@ -4795,6 +4902,12 @@ fn phone_zoom_rect(area: Rect, fitted: Rect, zoom: f32, pan: Vec2) -> Rect {
 fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, t.corner(), Color32::BLACK);
+    // A back is answered before the picture is drawn, so a dismissed layer does not flash for one
+    // frame after its key. If it closed the viewer itself, there is nothing left to paint.
+    photo_system_back(ui, state);
+    if state.view != View::Detail {
+        return;
+    }
     let Some(id) = state.selection.primary() else {
         state.view = View::Library;
         return;
@@ -4845,7 +4958,7 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         false,
     );
     let fitted = fit_rect(area, aspect_of(&photo));
-    phone_zoom_gesture(ui, &preview, area, fitted, state);
+    let swipe = phone_zoom_gesture(ui, &preview, area, fitted, state);
     let shown = phone_zoom_rect(area, fitted, state.photo_zoom, state.photo_pan);
     match thumbs.sharp_or_blur(ui.ctx(), &photo, 2000) {
         Some((texture, _tier)) => {
@@ -4908,8 +5021,28 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
             ui.ctx().request_repaint();
         }
     }
-    // The next frame in order is decoded before it is asked for, as the detail view does: the swipe
-    // that will page is a later slice, and the picture should not arrive grey when it lands.
+    // A finished drag is one of the viewer's two gestures: a page when it travelled sideways, or
+    // the way back to the grid when it travelled down. Paging leaves the frame at fit; dismissing
+    // drops the strips and the zoom with the viewer.
+    match swipe {
+        Some(PhoneSwipe::Next) => {
+            if photo_page(state, engine, id, 1, now) {
+                ui.ctx().request_repaint();
+            }
+        }
+        Some(PhoneSwipe::Previous) => {
+            if photo_page(state, engine, id, -1, now) {
+                ui.ctx().request_repaint();
+            }
+        }
+        Some(PhoneSwipe::Dismiss) => {
+            photo_close_to_grid(state);
+            return;
+        }
+        None => {}
+    }
+    // The next frame in order is decoded before it is asked for, as the detail view does, so a swipe
+    // lands on a sharp picture rather than a grey placeholder.
     if let Some(next) = engine.neighbour(&state.filter(), state.sort, id, 1)
         && let Some(next) = engine.photo(next)
         && next.key != photo.key
@@ -4923,9 +5056,11 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
 /// Both numbers come from the handoff's `Gallery` props (`doubleTapScale={3}`, `maxScale={6}`), and
 /// the pan is bounded by the picture's edges rather than left to expose the black field. A tap is
 /// not handled here: it must wait until the strips have had their chance to claim the pointer.
-fn phone_zoom_gesture(ui: &Ui, preview: &egui::Response, area: Rect, fitted: Rect, state: &mut UiState) {
+fn phone_zoom_gesture(ui: &Ui, preview: &egui::Response, area: Rect, fitted: Rect, state: &mut UiState) -> Option<PhoneSwipe> {
+    let mut swipe = None;
     if let Some(touch) = ui.input(|input| input.multi_touch()) {
         state.photo_tap_at = None;
+        state.photo_drag_from = None;
         let focus = touch.center_pos;
         let old = state.photo_zoom;
         let new = phone_zoom_clamp(old * touch.zoom_delta);
@@ -4938,12 +5073,35 @@ fn phone_zoom_gesture(ui: &Ui, preview: &egui::Response, area: Rect, fitted: Rec
         // Two fingers moving together carry the picture with them; the pointer drag below must not
         // add the first finger's emulated movement on top of the gesture's own translation.
         state.photo_pan += touch.translation_delta;
-    } else if state.photo_zoom > 1.0 && preview.dragged() {
-        state.photo_tap_at = None;
-        state.photo_pan += preview.drag_delta();
+    } else if state.photo_zoom > 1.0 {
+        // A zoomed picture pans; it has no page to turn and a downward drag is room to move.
+        state.photo_drag_from = None;
+        if preview.dragged() {
+            state.photo_tap_at = None;
+            state.photo_pan += preview.drag_delta();
+        }
+    } else {
+        // A fitted picture does not pan, so the same drag is the viewer's page or its way out. The
+        // press position is remembered because egui clears `press_origin` on the release frame.
+        if preview.is_pointer_button_down_on() && ui.input(|input| input.pointer.any_pressed()) {
+            state.photo_drag_from = preview.interact_pointer_pos();
+        }
+        // A drag is not the first half of a double tap; a press that becomes a click leaves the tap
+        // marker alone, because the click handler below is what compares the pair.
+        if preview.dragged() || preview.drag_started() {
+            state.photo_tap_at = None;
+        }
+        if preview.drag_stopped() {
+            if let (Some(from), Some(to)) = (state.photo_drag_from.take(), preview.interact_pointer_pos()) {
+                swipe = phone_swipe(to - from);
+            }
+        } else if preview.clicked() {
+            state.photo_drag_from = None;
+        }
     }
     state.photo_zoom = phone_zoom_clamp(state.photo_zoom);
     state.photo_pan = phone_pan_for(area, fitted, state.photo_zoom, state.photo_pan);
+    swipe
 }
 
 /// One double tap: magnify around the tapped point to the handoff's 3×, or return to fit and centre.
@@ -4989,14 +5147,7 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         .text(back_rect.center(), Align2::CENTER_CENTER, tl!("Back"), t.font(13.0), Color32::WHITE);
     crate::a11y::label_widget(ui, &back, egui::Role::Button, tl!("Back to the grid"), false);
     if back.clicked() {
-        state.view = View::Library;
-        state.photo_more_open = false;
-        state.photo_info_open = false;
-        state.photo_chrome_until = None;
-        state.photo_zoom = 1.0;
-        state.photo_pan = Vec2::ZERO;
-        state.photo_zoom_for = None;
-        state.photo_tap_at = None;
+        photo_close_to_grid(state);
         claimed = true;
     }
 
@@ -32881,6 +33032,182 @@ mod tests {
             spoken_labels(&start)
         );
         assert!(spoken_node(&start, "Back to the grid").is_some(), "and keeps a way back");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The thresholds behind the viewer's swipe, without a window: direction, distance and the
+    /// axis a diagonal drag belongs to.
+    #[test]
+    fn the_viewer_reads_a_drag_as_a_page_or_a_dismissal() {
+        assert_eq!(phone_swipe(vec2(-PHONE_SWIPE_PAGE, 0.0)), Some(PhoneSwipe::Next));
+        assert_eq!(phone_swipe(vec2(-PHONE_SWIPE_PAGE + 1.0, 0.0)), None, "a short drag is no page");
+        assert_eq!(phone_swipe(vec2(PHONE_SWIPE_PAGE, 0.0)), Some(PhoneSwipe::Previous));
+        assert_eq!(phone_swipe(vec2(0.0, PHONE_SWIPE_CLOSE)), Some(PhoneSwipe::Dismiss));
+        assert_eq!(phone_swipe(vec2(0.0, PHONE_SWIPE_CLOSE - 1.0)), None, "leaving takes the long drag");
+        assert_eq!(phone_swipe(vec2(0.0, -PHONE_SWIPE_CLOSE)), None, "only down leaves");
+        assert_eq!(
+            phone_swipe(vec2(200.0, PHONE_SWIPE_CLOSE)),
+            Some(PhoneSwipe::Dismiss),
+            "a diagonal that travelled further down is still the way out"
+        );
+        assert_eq!(
+            phone_swipe(vec2(-140.0, 100.0)),
+            Some(PhoneSwipe::Next),
+            "a diagonal that travelled further sideways is a page"
+        );
+        assert_eq!(phone_swipe(vec2(-100.0, 140.0)), None, "neither axis won, so neither gesture fires");
+    }
+
+    /// The phone viewer's third gesture: a horizontal swipe pages, a downward drag leaves.
+    ///
+    /// Slice six of decision 6. The handoff's `Gallery` (`ios-app/app/viewer.tsx`) passes
+    /// `onSwipeToClose`, and its library closes a drag that has travelled more than 220 points; that
+    /// number is `PHONE_SWIPE_CLOSE`. Paging is this shell's own threshold because the handoff's gallery
+    /// snaps on release; one frame either way is still one page.
+    #[test]
+    fn the_phone_viewer_swipes_between_frames_and_drags_down_to_the_grid() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-swipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-swipe");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        /// One finger from `from` to `to`, in the four frames the host reports: move, press, move,
+        /// release. The release frame is the one the shell reads for a swipe.
+        fn swipe(ctx: &egui::Context, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, from: egui::Pos2, to: egui::Pos2) {
+            let button = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            phone_frame(ctx, state, engine, thumbs, vec![egui::Event::PointerMoved(from)]);
+            phone_frame(ctx, state, engine, thumbs, vec![button(true, from)]);
+            phone_frame(ctx, state, engine, thumbs, vec![egui::Event::PointerMoved(to)]);
+            phone_frame(ctx, state, engine, thumbs, vec![button(false, to)]);
+        }
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+
+        // A leftward swipe is the next frame, a rightward one the previous: the picture follows the
+        // finger's direction, as the handoff's paged gallery did. Neither changes the zoom.
+        let picture = PHONE_CONTENT.center();
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(-140.0, 0.0));
+        assert_eq!(state.selection.primary(), Some(ids[1]), "a leftward swipe pages forward");
+        assert_eq!(state.view, View::Detail, "paging stays in the viewer");
+        assert_eq!(state.photo_zoom, 1.0, "a paged frame opens fitted");
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(140.0, 0.0));
+        assert_eq!(state.selection.primary(), Some(ids[0]), "a rightward swipe pages back");
+
+        // A drag shorter than a page's threshold is a drag that changed nothing, not a page.
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(-40.0, 0.0));
+        assert_eq!(state.selection.primary(), Some(ids[0]), "a short drag does not page");
+
+        // A downward drag past the handoff's 220-point threshold leaves the photograph, and the
+        // grid keeps the frame the person was looking at.
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(0.0, 260.0));
+        assert_eq!(state.view, View::Library, "a downward drag returns to the grid");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "and keeps the looked-at frame selected");
+
+        // Reopen for the rest: the selected frame is still the one a tap opens.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the reopened grid still names IMG_0001.jpg");
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail);
+
+        // A downward drag shorter than the threshold does not leave.
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(0.0, 120.0));
+        assert_eq!(state.view, View::Detail, "a short downward drag stays in the viewer");
+
+        // At 3× the same downward drag is a pan, not the way out: a zoomed picture has room to move.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        assert!((state.photo_zoom - 3.0).abs() < 0.001, "the double tap zoomed");
+        swipe(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(0.0, 260.0));
+        assert_eq!(state.view, View::Detail, "a zoomed drag pans instead of dismissing");
+
+        // Two taps fit it again, and Escape is the system back that leaves: the shell consumes it in
+        // the viewer instead of waiting for the grid's keyboard handler, which is not painted here.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        assert!((state.photo_zoom - 1.0).abs() < 0.001, "the second double tap fitted again");
+        let key = |key: Key, pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert_eq!(state.view, View::Library, "Escape leaves the viewer");
+
+        // The Info sheet is a layer above the photograph: Escape closes it first and the viewer stays.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the grid names IMG_0001.jpg for the Info pass");
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        state.photo_info_open = true;
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert_eq!(state.view, View::Detail, "Escape closes the sheet, not the photograph");
+        assert!(!state.photo_info_open, "the Info sheet is the first layer to go");
+
+        // iOS's edge back arrives as a request on the state rather than as a key. The next frame
+        // answers it exactly as Escape did, and clears it so a later frame does not close again.
+        state.system_back = true;
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.view, View::Library, "a host back request leaves the viewer");
+        assert!(!state.system_back, "the request is consumed once");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

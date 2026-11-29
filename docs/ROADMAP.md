@@ -3033,14 +3033,45 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     modifier glyph: `Ctrl+K` baselines, `⌘K` on this macOS host) and no baseline is adopted; Android's
     mobile check is blocked by a missing NDK clang. Open: no momentum or rubber-band at the pan edges,
     the first tap of a double tap still toggles the strips before the pair is known, and zoom is
-    presentation only; swipe paging and dismissal are next.
+    presentation only; swipe paging and dismissal follow in the next entry.
+  - **Shipped 2026-11-29 (the viewer pages and leaves):** slice 6 of decision 6. `UiState` carries
+    `photo_drag_from` (where the press that became a drag landed) and `system_back` (a back the host
+    saw outside a frame). `phone_swipe` reads a finished drag: 64 points sideways is the next or
+    previous frame, 220 points down is the grid (the handoff gallery's own `destY` threshold,
+    `react-native-awesome-gallery/src/index.tsx` lines 642–645), the axis that travelled further wins,
+    and down is the only closing direction. `phone_zoom_gesture` records the press position because
+    egui clears `press_origin` on the release frame, and returns the classification; at 3× the same
+    drag pans, so a zoomed picture is moved rather than dismissed. `photo_page` pages through
+    `Engine::neighbour`, fits the new frame and keeps the strips' deadline; `photo_close_to_grid`
+    keeps the selection and is shared by Back, the swipe and the system back. `photo_system_back`
+    consumes `system_back` or Escape before the picture paints and closes the top layer first —
+    `dismiss_top_window` (Info, export, the rest), then the overflow card, then the viewer — because
+    `keyboard` is not painted in photo mode, which is why Escape previously did nothing there. iOS's
+    `ios/main.m` installs a `UIScreenEdgePanGestureRecognizer` on the window's left edge and calls
+    `sortlens_mobile_system_back`; `apps/sortlens-mobile/src/back.rs` counts the request,
+    `App::poll_back` sets the shell flag, and `entry.rs` exports the symbol. Android's back key already
+    arrives as Escape through the vendored winit keymap. Tests:
+    `the_viewer_reads_a_drag_as_a_page_or_a_dismissal` pins the thresholds, the dominant axis and that
+    only down closes; `the_phone_viewer_swipes_between_frames_and_drags_down_to_the_grid` swipes left
+    and right through the fixture, ignores a 40-point drag and a 120-point downward drag, leaves on 260
+    down keeping the selection, proves a 3× drag pans, closes the Info sheet with Escape before the
+    viewer, and leaves on a `system_back` request; `a_system_back_is_reported_once` pins the bridge;
+    xtask's `a_system_back_gesture_dismisses_the_phone_viewer` requires the recognizer, the left edge,
+    the Rust export and installation before `sortlens_ios_main()`. Red first: the swipe failed at
+    `a leftward swipe pages forward` (`PhotoId(1)` against `PhotoId(2)`), then the double tap failed at
+    `the double tap zoomed` because the press handler cleared `photo_tap_at` before the click could
+    compare the pair. Gates: full `cargo xtask ci` green (fmt, workspace clippy `-D warnings`, all
+    workspace tests including 322 `sortlens-ui`), 73 `sortlens-mobile` tests, 74 xtask tests,
+    `cargo xtask mobile ios` green, and `cargo xtask ios sim` built, installed and launched the host on
+    the booted iPhone 17 simulator. Open: no momentum or rubber-band at the page seam, the close threshold
+    ignores release velocity (the handoff's `destY` adds a fifth of it), and the edge pan has not been
+    driven by hand on the simulator or a device.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the
     seventeen above have now had; the open page
     still needs to become modal in the tree, and the
-    language radios need to wrap instead of running off the phone's right edge; the viewer's swipe
-    paging and drag-down/system-back dismissal; running the targets on a device (a machine with the
+    language radios need to wrap instead of running off the phone's right edge; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play

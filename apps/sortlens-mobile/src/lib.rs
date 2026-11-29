@@ -11,6 +11,7 @@
 
 pub mod activation;
 pub mod appearance;
+pub mod back;
 pub mod entry;
 pub mod launch;
 pub mod photos;
@@ -160,6 +161,9 @@ pub struct App {
     /// The phone's light/dark appearance as the last frame painted it. Only a launch that follows
     /// the phone reads it; a preset the person chose is never re-themed by the OS.
     appearance: appearance::Watch,
+    /// The system backs the host has recorded since the last frame. iOS's left-edge pan has no
+    /// navigation stack to pop here, so the viewer answers it like Back; the flag reaches the shell.
+    back: back::Watch,
 }
 
 impl App {
@@ -183,8 +187,9 @@ impl App {
         ui.system_appearance = appearance::available();
         store.get().apply(&mut ui);
         // The trait handler runs outside a frame, so the context it should wake is kept where the
-        // host's call can find it.
+        // host's call can find it. The edge-back recognizer needs the same kind of door.
         appearance::remember(&cc.egui_ctx);
+        back::remember(&cc.egui_ctx);
         if let Some(text) = prefs::notice(&report) {
             ui.notice(text);
         }
@@ -233,6 +238,7 @@ impl App {
             activation: activation::Generation::new(0),
             own_folders,
             appearance: appearance::Watch::new(style),
+            back: back::Watch::new(),
         }
     }
 
@@ -378,6 +384,17 @@ impl App {
         let kind = appearance::resolve(&self.store.get().appearance.theme, style);
         if kind != self.ui.theme {
             self.ui.apply_theme(ctx, kind);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Carry a system back the host saw outside a frame into the shell's next pass.
+    ///
+    /// The recognizer only records the request; reading it here keeps every shell change on the
+    /// frame path, so the viewer's layers close in the same order as a tap on Back.
+    fn poll_back(&mut self, ctx: &egui::Context) {
+        if self.back.poll() {
+            self.ui.system_back = true;
             ctx.request_repaint();
         }
     }
@@ -761,6 +778,7 @@ impl eframe::App for App {
         self.poll_access(&ctx);
         // Before the frame paints, so a light/dark change lands on the first pass that sees it.
         self.poll_appearance(&ctx);
+        self.poll_back(&ctx);
         self.poll_activation(&ctx);
         self.poll_import(&ctx);
         // After the page is collected, so a change heard while it ran is reported once the page that

@@ -22,6 +22,7 @@ void sortlens_photos_install(void);
 void sortlens_mobile_register_activation(uint64_t (*generation)(void));
 void sortlens_mobile_register_appearance(int (*style)(void));
 void sortlens_mobile_appearance_changed(void);
+void sortlens_mobile_system_back(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
 
@@ -110,12 +111,59 @@ static void SortlensWatchAppearance(UIWindow *window) {
     }
 }
 
+// The system's back gesture is a left-edge pan. This app draws an egui surface, so there is no
+// UINavigationController for UIKit to pop; the recognizer only tells Rust, whose viewer closes its
+// top layer first and then itself. The target is retained for the process because a recognizer
+// does not retain its target.
+@interface SortlensBackGesture : NSObject
+@end
+
+@implementation SortlensBackGesture
+- (void)edgePan:(UIScreenEdgePanGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateEnded) {
+        return;
+    }
+    // Only a pan that ended to the right is a back. A cancelled drag can still report a negative
+    // translation, and that must not close anything.
+    if ([recognizer translationInView:recognizer.view].x <= 0) {
+        return;
+    }
+    sortlens_mobile_system_back();
+}
+@end
+
+static SortlensBackGesture *sortlens_back_gesture;
+
+static void SortlensInstallBackGesture(UIWindow *window) {
+    if (window == nil) {
+        return;
+    }
+    for (UIGestureRecognizer *gesture in window.gestureRecognizers) {
+        if ([gesture isKindOfClass:[UIScreenEdgePanGestureRecognizer class]]) {
+            return;
+        }
+    }
+    if (sortlens_back_gesture == nil) {
+        sortlens_back_gesture = [[SortlensBackGesture alloc] init];
+    }
+    UIScreenEdgePanGestureRecognizer *edge =
+        [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:sortlens_back_gesture
+                                                          action:@selector(edgePan:)];
+    edge.edges = UIRectEdgeLeft;
+    // The edge belongs to the system, not the picture: a left-edge drag is a back and must not also
+    // become a page. Beginning without delay keeps a quick flick from being read as a tap.
+    edge.cancelsTouchesInView = YES;
+    edge.delaysTouchesBegan = NO;
+    [window addGestureRecognizer:edge];
+}
+
 static IMP sortlens_window_init_with_frame;
 
 static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     id window = ((id (*)(id, SEL, CGRect))sortlens_window_init_with_frame)(self, _cmd, frame);
     SortlensAttachForegroundScene(window);
     SortlensWatchAppearance((UIWindow *)window);
+    SortlensInstallBackGesture((UIWindow *)window);
     return window;
 }
 
@@ -139,8 +187,9 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     UIWindow *window = ((UIWindowScene *)scene).keyWindow;
     [window makeKeyAndVisible];
     // A window created before this scene was connected has no registration yet; this is the
-    // moment it has a style to watch.
+    // moment it has a style to watch, and a back gesture to carry.
     SortlensWatchAppearance(window);
+    SortlensInstallBackGesture(window);
 }
 
 // The other half of a resume. The app may not run a frame while it is away, so the departure is

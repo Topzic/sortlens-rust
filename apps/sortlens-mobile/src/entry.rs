@@ -46,7 +46,7 @@ pub extern "C" fn sortlens_ios_main() {
 /// Recording here rather than in the delegate keeps the capped, atomic report in one owner; a
 /// build that has not chosen its directory yet drops the event instead of guessing a path.
 ///
-/// The three functions below are the host's only other entry points besides `sortlens_ios_main`.
+/// The four functions below are the host's only other entry points besides `sortlens_ios_main`.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_mobile_scene_foreground(generation: u64) {
@@ -74,6 +74,15 @@ pub extern "C" fn sortlens_mobile_scene_background(generation: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_mobile_appearance_changed() {
     crate::appearance::wake();
+}
+
+/// iOS: the window's left-edge recognizer calls this when a back pan ends. This app is not a
+/// `UINavigationController`, so there is no stack to pop; the request is remembered and the viewer
+/// closes its top layer, then itself, on the next frame. A no-op before the app remembers a context.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sortlens_mobile_system_back() {
+    crate::back::request();
 }
 
 /// eframe's default asks the GPU for wgpu's default limits, and the iOS Simulator's Metal adapter
