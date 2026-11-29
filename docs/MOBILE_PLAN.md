@@ -195,6 +195,41 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     handoff's separate `Search for “…”` row and its chevron strip have nothing to do; and the
     handoff's error string is the shell's engine notice instead. The page's evolution is under M5
     below.
+  - **The For You tab audited (2026-11-29): `for-you.tsx` is a server-backed card feed, and its two
+    sections are the Mac's tags and faces.** `ios-app/app/(tabs)/for-you.tsx` (527 lines) loads
+    `api.getMemories()`, `api.listTags({ limit: 80 })` and `api.listFaceGroups()` together (179–186);
+    a failed face call only raises an error line, and `tagged_moment` memories are dropped so a
+    low-count tag card cannot appear twice (187–191). `featuredPeople` is every face group with at
+    least `MIN_PERSON_PHOTOS` (10) photos, most photos first then by label, cut at `TOP_PEOPLE` (6)
+    (98–108); tag albums are every tag used on at least `MIN_TAG_USAGE` (20) photos, sorted the same
+    way and cut at `TOP_TAG_ALBUMS` (8) (195–198). Each tag cover costs its own `api.browseImages`
+    page: a random page of a 40-photo pool (`COVER_CANDIDATE_POOL`), `exif_date`, a random
+    direction, then `pickDistinctCovers` keeps the cards' covers different (200–223). The feed is
+    `on_this_day` memories, then `places` memories, then everything else — the other memories and
+    the tag albums — shuffled (110–136). The header is a 28-pt `For You` over a 13-pt subtitle that
+    joins `1 Album`/`{n} Albums`, `1 Person`/`{n} People` and `1 Memory`/`{n} Memories` with
+    ` · ` and falls back to `Personal picks` (138–154); the list pads 16, gaps 16 and insets 120 at
+    the bottom, and its `refreshControl` re-runs the load (336–358). People is a horizontal 96-pt
+    round-tile row behind a `See All` → `/people` link, each a `{name}, {count} photos` button
+    (282–330). Every card is `CARD_WIDTH` (the screen less 32) wide, radius 14, `overflow: hidden`,
+    a 0.55-aspect cover and a 14-padded body with a 20/700 title and a 14 subtitle (502–527); a
+    missing cover is the border colour with a 36-pt `pricetag` glyph, or a flat rect for a memory. A
+    tag card opens `/grid` with its `tags_filter`; a memory card starts a viewer session over
+    `image_ids` and opens the first (260–270, 397–430). Empty means no feed items *and* no featured
+    people: one centred sentence naming the 20-photo floor, people and memories (334, 359–368).
+    **Mapped here:** the phone's For You (`phone_for_you` in `crates/ui/src/shell.rs`) is now a card
+    feed carrying the reference's floors, words and order where the local engine can answer them:
+    `engine.tag_vocabulary()` supplies the keyword albums (`{n} photos`), `engine.memories(None)`
+    the cards, and a card opens the grid scoped to its keyword or the viewer on its first
+    photograph. **Gaps, explicit:** there is no People section, because the audit's own finding is
+    that `listFaceGroups` is the server's face clustering and this engine has none, so the subtitle
+    counts albums and memories only and the empty sentence drops the handoff's "named people"; a tag
+    album's cover is the keyword's first photograph rather than a random page of a 40-photo pool,
+    because every cover there costs its own catalogue query and the phone decides per frame; the feed
+    is not shuffled — memories in the crate's order, then albums by use — so a screenshot and a test
+    can name what comes next; and a memory opens the phone's own filtered viewer instead of a
+    per-card session, which is this phone's already-audited viewer behavior.
+
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -1320,9 +1355,38 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   sentence again; `a_recent_search_moves_to_the_front_and_stops_at_twelve` pins trimming, the
   case-insensitive move and the twelve-row cap, and `the_recent_searches_survive_a_relaunch` pins the
   file round trip including the empty list. The four new literals have rows in all six catalogues.
-  **Still M5's:** For You's memory cards; the handoff's server-only sections; search thumbnails,
-  semantic search and server-page paging, which wait on M8/M9 or on a local index the phone does not
-  have yet. Next: the For You tab's audit.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
+  **Progress (2026-11-29): the phone's For You is the handoff's card feed, at the reference's floors
+  and words.** The audit above (`(tabs)/for-you.tsx`) is the reference. On a narrow screen
+  `crates/ui/src/shell.rs` now paints a page of its own (`phone_for_you`, called from `for_you_view`
+  when `state.narrow`): a 28-pt `For You` over a 13-pt subtitle that joins `{n} Album`/`{n} Albums` and
+  `{n} Memory`/`{n} Memories` with ` · ` and falls back to `Personal picks`, then one vertically
+  scrolling feed of cards — memories first, in `engine.memories(None)`'s display order (On This Day,
+  this week, forgotten), then the keyword albums — each a 0.55-aspect cover over a 20-pt title and a
+  14-pt detail. The albums are `for_you_albums()`: `engine.tag_vocabulary()` filtered at the
+  handoff's `MIN_TAG_USAGE` (20, `FOR_YOU_MIN_TAG`), sorted by use then lower-case name and cut at
+  `FOR_YOU_TOP_TAGS` (8); each cover is `for_you_album_cover()`, the first photograph the keyword's
+  filter returns; and a tag's title is `title_case()`, this repo's `toTitleCase`. The empty state is
+  `Nothing to resurface yet` over the handoff's sentence adapted to what this phone has:
+  `For You shows keywords used on at least 20 photos, and memories when available.` A card is one
+  control the way the handoff's `Pressable` is: a memory's card selects its first photograph and
+  opens the viewer, a keyword's card scopes the grid to that tag (folder, collection, selection and
+  both searches cleared) and lands on `View::Library`. The card's two lines are painted rather than
+  labels, because a label is a widget and would take the card's own hover and click — `nav_row`'s
+  lesson.
+  The red test `the_phones_for_you_feed_opens_an_album_and_a_memory` first failed to find
+  `Personal picks` while the phone still painted the desktop table; it now builds twenty tagged JPEGs
+  and one 400-day-old capture in a disposable temp folder, reads the empty fallback, adds a `beach`
+  tag to all twenty, reads `1 Album · 1 Memory`, taps the memory's title and finds `View::Detail` on
+  that photograph, returns to the feed, wheels it 400 pt (two cards are taller than the content area,
+  so the album card starts under the fold), taps `Beach, 20 photos` and reads `View::Library`,
+  `tag_filters == ["beach"]`, an empty root and collection, and twenty grid cells. The six new
+  literals (`{n} Album`, `{n} Albums`, `{n} Memory`, `{n} Memories`, `Personal picks`, and the
+  empty sentence) have rows in all six catalogues.
+  **Still M5's:** the handoff's People row (no face groups in this engine, per the M0 audit); its
+  server-only sections; search thumbnails, semantic search and server-page paging, which wait on M8/M9
+  or on a local index the phone does not have yet. Next: the places page's audit (`places.tsx`; the
+  phone's `More` has no page for it yet), then stats, the album page's server-only sections and the
+  server client.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -1352,8 +1416,11 @@ itself, so nothing behind it is reachable (the M2 progress above). **The album h
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
 collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
-and results count (M0 and M5 above). **Next: the For You tab's audit**, then the album hierarchy's
-server-only sections (people, places, media types, keywords), places, stats and the server client.
+and results count (M0 and M5 above). **The For You tab's audit landed 2026-11-29** —
+`for-you.tsx` is a server-backed card feed over the Mac's tags and faces, and the phone now ships the
+feed's cards, floors, subtitle and empty sentence (M0 and M5 above). **Next: the places page's audit**,
+then the album hierarchy's server-only sections (people, places, media types, keywords), stats and the
+server client.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer

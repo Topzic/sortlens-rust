@@ -1191,3 +1191,10 @@
 	Recents	最近項目
 	Searches you run will appear here	您執行的搜尋會顯示在這裡
 	{n} results for “{query}”	「{query}」的 {n} 個結果
+
+	{n} Album	{n} 相簿
+	{n} Albums	{n} 相簿
+	{n} Memory	{n} 回憶
+	{n} Memories	{n} 回憶
+	Personal picks	為你精選
+	For You shows keywords used on at least {n} photos, and memories when available.	顯示用於至少 {n} 張相片的關鍵字，以及可用的回憶。

@@ -1192,3 +1192,10 @@
 	Recents	最近
 	Searches you run will appear here	検索した内容がここに表示されます
 	{n} results for “{query}”	「{query}」の結果 {n} 件
+
+	{n} Album	{n} アルバム
+	{n} Albums	{n} アルバム
+	{n} Memory	{n} 思い出
+	{n} Memories	{n} 思い出
+	Personal picks	あなたへのピック
+	For You shows keywords used on at least {n} photos, and memories when available.	{n} 枚以上の写真で使われたキーワードと、思い出を表示します。

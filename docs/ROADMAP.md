@@ -2252,9 +2252,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
-    (`(tabs)/albums.tsx`) and the Search tab (`(tabs)/search.tsx`), while the albums page's server-only
-    sections, For You, places, stats and the server client remain; the phone's search screen now ships
-    that tab's local half (Recents, clear, and the results count). The screenshots are visual evidence,
+    (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`) and the For You tab
+    (`(tabs)/for-you.tsx`), while the albums page's server-only sections, places, stats and the server
+    client remain; the phone's search screen now ships that tab's local half (Recents, clear, and the
+    results count), and its For You now ships the card feed's keyword albums and memories. The screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
@@ -3177,8 +3178,25 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     rows in all six catalogues. Gates: 331 `sortlens-ui` and 74 `sortlens-mobile` tests, clippy `-D
     warnings`, fmt and the full `cargo xtask ci`. Open: thumbnails, semantic/visual search and
     server-page paging (M8/M9 or a phone-local index), and a real-device VoiceOver pass (M10).
+  - **Shipped 2026-11-29 (the phone's For You; M0 For You tab):** `(tabs)/for-you.tsx` is now audited
+    in `MOBILE_PLAN.md`: a server-backed card feed over the Mac's tags and face groups, with a 20-photo
+    keyword floor (`MIN_TAG_USAGE`), an eight-album cap, a ten-photo/six-person People row, a per-card
+    random 40-photo cover pool, a feed of `on_this_day` then `places` memories then the rest shuffled,
+    a `1 Album · {n} Memories` subtitle falling back to `Personal picks`, and a 0.55-aspect card with a
+    14-padded body. The phone's shell now paints its own For You page (`phone_for_you`) when `state.narrow`:
+    a 28-pt `For You` over the same joined subtitle, then one scrolling card feed — memory cards in
+    `engine.memories(None)`'s display order first, then keyword albums from `engine.tag_vocabulary()` at
+    the same 20-photo floor and eight-album cap, Title-Cased and counted `{n} photos` — each card one
+    control that opens the viewer on the memory's first photograph or scopes the grid to the album's
+    `tags_filter`. The empty state is `Nothing to resurface yet` over the handoff's sentence adapted to
+    the keywords this engine has. Tests:
+    `the_phones_for_you_feed_opens_an_album_and_a_memory` (red first: no `Personal picks`; now reads the
+    fallback, tags twenty JPEGs, reads `1 Album · 1 Memory`, opens the memory's photograph in `View::Detail`,
+    wheels the feed and opens `Beach, 20 photos` to a twenty-cell filtered grid). Six new literals have
+    rows in all six catalogues. Open: the People row (no face groups in this engine), a shuffled feed and
+    per-card viewer sessions (both recorded as divergences), and a real-device VoiceOver pass (M10).
   - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
-    Keywords), its create/upload/auto-upload menu and the server client; For You, places and stats; running the targets on a device (a machine with the
+    Keywords), its create/upload/auto-upload menu and the server client; places and stats; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

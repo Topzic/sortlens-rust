@@ -12019,8 +12019,254 @@ fn memory_headline(memories: &sortlens_memories::Memories) -> String {
     )
 }
 
+/// The handoff's floor for a keyword album (`MIN_TAG_USAGE` in `for-you.tsx`): a keyword used on
+/// fewer photographs than this is not worth a card.
+const FOR_YOU_MIN_TAG: usize = 20;
+
+/// How many of the most used keywords become albums (`TOP_TAG_ALBUMS` in the handoff).
+const FOR_YOU_TOP_TAGS: usize = 8;
+
+/// A card's cover height as a share of its width, from the handoff's `cover` style.
+const FOR_YOU_COVER_SHARE: f32 = 0.55;
+
+/// The tier a card's cover asks the thumbnail service for. The handoff asks its server for a
+/// 512-point thumbnail for the same full-width card, and the grid's own 128 tier would stretch
+/// across a phone's whole width.
+const FOR_YOU_COVER_SIZE: u32 = 512;
+
+/// What a For You card opens: the photograph a memory leads with, or the keyword an album names.
+#[derive(Clone)]
+enum ForYouTarget {
+    Photo(PhotoId),
+    Album(String),
+}
+
+/// One card of the phone's For You feed, worded and given its picture before the feed is painted,
+/// so the scroll area's closure borrows no catalogue while it draws.
+struct ForYouCard {
+    cover: Option<PhotoId>,
+    title: String,
+    detail: String,
+    target: Option<ForYouTarget>,
+}
+
+/// The keyword albums of the phone's For You: the most used keywords that clear the handoff's
+/// floor, most used first and then by the name a person reads, at most `TOP_TAG_ALBUMS` of them.
+fn for_you_albums(engine: &Engine) -> Vec<(String, usize)> {
+    let mut albums: Vec<(String, usize)> = engine
+        .tag_vocabulary()
+        .into_iter()
+        .filter(|(_, count)| *count >= FOR_YOU_MIN_TAG)
+        .collect();
+    albums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    albums.truncate(FOR_YOU_TOP_TAGS);
+    albums
+}
+
+/// The picture an album card leads with: the first photograph carrying its keyword.
+fn for_you_album_cover(engine: &Engine, tag: &str) -> Option<PhotoId> {
+    let filter = Filter {
+        tags: vec![tag.to_owned()],
+        ..Filter::default()
+    };
+    engine.page(&filter, Sort::Natural, 0, 1).photos.first().map(|photo| photo.id)
+}
+
+/// The handoff's `toTitleCase`: a keyword reads as an album name, so `bird in flight` becomes
+/// `Bird In Flight`. Whitespace, `-` and `/` separate words and are kept as they are; every other
+/// run is a word whose first letter is upper and whose rest is lower.
+fn title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut first = true;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() || ch == '-' || ch == '/' {
+            out.push(ch);
+            first = true;
+        } else if first {
+            out.extend(ch.to_uppercase());
+            first = false;
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
+}
+
+/// The header's line under `For You`: what the page has to show, worded as the handoff words it —
+/// the counts it has joined with ` · `, and `Personal picks` when there is nothing to count. The
+/// handoff also counts named people here; this engine holds no face groups, so the phone counts the
+/// two kinds it has (see the M0 audit in `docs/MOBILE_PLAN.md`).
+fn for_you_subtitle(albums: usize, memories: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if albums == 1 {
+        parts.push(crate::i18n::fmt("{n} Album", &[("n", &format_count(1))]));
+    } else if albums > 1 {
+        parts.push(crate::i18n::fmt("{n} Albums", &[("n", &format_count(albums as u64))]));
+    }
+    if memories == 1 {
+        parts.push(crate::i18n::fmt("{n} Memory", &[("n", &format_count(1))]));
+    } else if memories > 1 {
+        parts.push(crate::i18n::fmt("{n} Memories", &[("n", &format_count(memories as u64))]));
+    }
+    if parts.is_empty() {
+        return tl!("Personal picks").to_string();
+    }
+    parts.join(" · ")
+}
+
+/// The phone's For You: the handoff's feed of cards rather than the desktop's resurfacing table.
+///
+/// `for-you.tsx` paints a large `For You` title over a count line, then a scrolling feed of
+/// full-width cards — one per keyword album and one per memory — each opening what it names, and a
+/// sentence instead when there is nothing to show. The phone keeps the reference's floors and words
+/// and paints its own card: the shell has no server to page for a random cover, so the cover is the
+/// first photograph the card names and the body is the card's own title and detail.
+fn phone_for_you(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
+    let albums = for_you_albums(engine);
+    let memories = engine.memories(None);
+    let mut cards: Vec<ForYouCard> = Vec::new();
+    for card in &memories.cards {
+        cards.push(ForYouCard {
+            cover: card.photos.first().copied(),
+            title: memory_card_title(card),
+            detail: memory_card_detail(card),
+            target: card.photos.first().copied().map(ForYouTarget::Photo),
+        });
+    }
+    for (tag, count) in &albums {
+        cards.push(ForYouCard {
+            cover: for_you_album_cover(engine, tag),
+            title: title_case(tag),
+            detail: crate::i18n::fmt("{n} photos", &[("n", &format_count(*count as u64))]),
+            target: Some(ForYouTarget::Album(tag.clone())),
+        });
+    }
+
+    ui.label(RichText::new(tl!("For You")).size(28.0).strong().color(t.text));
+    ui.label(
+        RichText::new(for_you_subtitle(albums.len(), memories.cards.len()))
+            .size(13.0)
+            .color(t.text_muted),
+    );
+    ui.add_space(12.0);
+    if cards.is_empty() {
+        ui.add_space(36.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(tl!("Nothing to resurface yet")).size(14.0).color(t.text_muted));
+            ui.add_space(6.0);
+            hint(
+                ui,
+                t,
+                &crate::i18n::fmt(
+                    "For You shows keywords used on at least {n} photos, and memories when available.",
+                    &[("n", &format_count(FOR_YOU_MIN_TAG as u64))],
+                ),
+            );
+        });
+        return;
+    }
+
+    let mut chosen: Option<ForYouTarget> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("phone-for-you")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for card in &cards {
+                let cover = card.cover.and_then(|id| engine.photo(id));
+                if for_you_card(ui, t, thumbs, cover, &card.title, &card.detail).clicked() {
+                    chosen = card.target.clone();
+                }
+                ui.add_space(14.0);
+            }
+        });
+    match chosen {
+        Some(ForYouTarget::Photo(id)) => {
+            state.selection.replace(id);
+            open_detail(state);
+        }
+        Some(ForYouTarget::Album(tag)) => {
+            // An album is a question about the whole library, so the folder, the collection and a
+            // typed search all stand down: the card is the only thing narrowing the grid it opens.
+            state.root = None;
+            state.folder.clear();
+            state.collection_filter = None;
+            state.all_photos_selected = false;
+            state.search.clear();
+            state.library_search.clear();
+            state.tag_filters = vec![tag];
+            state.view = View::Library;
+        }
+        None => {}
+    }
+}
+
+/// One card of the phone's For You feed, painted the way the handoff's `styles.card` reads: a
+/// full-width cover over a 20-point title and a 14-point detail line, the whole card one control.
+///
+/// The cover takes the card's two upper corners and the body its two lower ones, because the
+/// handoff clips its cover to the card's `borderRadius`. The two lines are painted rather than
+/// added as labels: a label is a widget, and a widget on top of the card would take the pointer's
+/// hover — and with it the card's click — for itself. Painted text does not wrap, so each line is
+/// `truncate`d to the card's width the way the shell's own rows cut long names.
+fn for_you_card(ui: &mut Ui, t: &Tokens, thumbs: &mut Thumbnails, cover: Option<&Photo>, title: &str, detail: &str) -> egui::Response {
+    let width = ui.available_width();
+    let picture = vec2(width, (width * FOR_YOU_COVER_SHARE).round());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, picture.y + 78.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, &format!("{title}, {detail}"), false);
+    // The cover takes the card's two upper corners and the body its two lower ones, because the
+    // handoff clips its cover to the card's `borderRadius`.
+    let corners = egui::CornerRadius {
+        nw: t.corner().nw,
+        ne: t.corner().ne,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(rect, t.corner(), t.card);
+    let picture_rect = Rect::from_min_size(rect.min, picture);
+    match cover.and_then(|photo| thumbs.get(ui.ctx(), photo, FOR_YOU_COVER_SIZE)) {
+        Some(texture) => {
+            egui::Image::new(texture)
+                .fit_to_exact_size(picture)
+                .corner_radius(corners)
+                .paint_at(ui, picture_rect);
+        }
+        None => {
+            ui.painter().rect_filled(picture_rect, corners, t.thumb_bg);
+        }
+    }
+    // The words are painted rather than labels: a label is a widget, and a widget on top of the card
+    // takes the pointer's hover — and with it the card's click — for itself. `nav_row` paints its
+    // rows for the same reason, and the card's own name still carries both lines for a reader.
+    let painter = ui.painter();
+    let title_y = picture_rect.bottom() + 14.0;
+    let inset = start_x(ui, rect) + forward(ui) * 14.0;
+    painter.text(
+        pos2(inset, title_y),
+        align2(ui, Align2::LEFT_TOP),
+        truncate(title, ((rect.width() - 28.0) / 10.0) as usize),
+        t.font(20.0),
+        t.text,
+    );
+    painter.text(
+        pos2(inset, title_y + 28.0),
+        align2(ui, Align2::LEFT_TOP),
+        truncate(detail, ((rect.width() - 28.0) / 7.2) as usize),
+        t.font(14.0),
+        t.text_muted,
+    );
+    response
+}
+
 /// Memories: what happened on this day, this week in past years, and what was never looked at.
+///
+/// A phone paints `phone_for_you` instead: the desktop's table of years and 96-point cells is the
+/// shell this replacement is leaving behind, and the handoff's card feed is the phone's own page.
 fn for_you_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
+    if state.narrow {
+        phone_for_you(ui, t, state, engine, thumbs);
+        return;
+    }
     let memories = engine.memories(None);
     ui.horizontal(|ui| {
         ui.label(RichText::new(tl!("For You")).size(15.0).strong().color(t.text));
@@ -17763,6 +18009,130 @@ mod tests {
             ],
         );
         assert!(!state.phone_albums, "Escape puts the page away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's For You is the handoff's card feed, not the desktop's resurfacing table.
+    ///
+    /// `for-you.tsx` is the reference: a large `For You` over a count line (`{n} Albums` · `{n} Memories`,
+    /// else `Personal picks`), a keyword album only once its `MIN_TAG_USAGE` (20) is met, and a feed of
+    /// full-width cards — a title over a detail line, over a cover — each one opening what it names. The
+    /// album scopes the grid to its keyword; the memory opens its first photograph. The keyword is
+    /// Title-Cased the way the handoff's `toTitleCase` words an album (`beach` → `Beach`).
+    #[test]
+    fn the_phones_for_you_feed_opens_an_album_and_a_memory() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-for-you-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-for-you");
+        for index in 1..=20u8 {
+            let name = format!("IMG_{index:04}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [20 + index, 60, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.all_photos().len(), 20, "the fixture's twenty photographs");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // No keyword is used twenty times and no photograph is a year old, so the page is the
+        // reference's empty state under its fallback subtitle.
+        state.view = View::ForYou;
+        let (empty, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let empty_texts = painted_texts(&empty);
+        assert!(
+            empty_texts.iter().any(|text| text == "Personal picks"),
+            "an empty feed falls back to the handoff's subtitle: {empty_texts:?}"
+        );
+        assert!(
+            empty_texts.iter().any(|text| text == "Nothing to resurface yet"),
+            "and says what it is waiting for: {empty_texts:?}"
+        );
+
+        // Twenty photographs under one keyword are an album; the one taken over a year ago and never
+        // judged is a memory. The subtitle counts both, albums first as the handoff's line does.
+        let ids: Vec<PhotoId> = engine.all_photos().iter().map(|photo| photo.id).collect();
+        assert_eq!(engine.set_tag(&ids, "beach", true).expect("tag"), 20);
+        let old = sortlens_engine::now_epoch() - 400 * 86_400;
+        engine.set_captured(&[(ids[0], Some(old))]).expect("captured");
+        let (feed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let texts = painted_texts(&feed);
+        assert!(
+            texts.iter().any(|text| text == "1 Album · 1 Memory"),
+            "the subtitle counts the feed: {texts:?}"
+        );
+        // The memory is the first card, as the handoff puts `On This Day` first: it opens its first
+        // photograph in the viewer.
+        let card = word_rects(&feed, "Never looked at")
+            .into_iter()
+            .next()
+            .expect("the memory card's title")
+            .center();
+        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, card);
+        assert_eq!(state.view, View::Detail, "the memory card opens its photograph");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "the card's first photograph");
+
+        // Two cards are taller than the content area, so the album card starts under the fold: a wheel
+        // over the feed is what a thumb does, and the test reads the page after it settles rather than
+        // pretending the card was on screen.
+        state.view = View::ForYou;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                egui::Event::PointerMoved(pos2(201.0, 500.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        let mut scrolled = feed;
+        for _ in 0..12 {
+            scrolled = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new()).0;
+        }
+        let texts = painted_texts(&scrolled);
+        assert!(
+            !word_rects(&scrolled, "Beach").is_empty(),
+            "the card paints the keyword Title-Cased, not the lower-case tag: {texts:?}"
+        );
+        assert!(
+            says(&scrolled, "Beach, 20 photos"),
+            "the album card is one element, its keyword Title-Cased: {:?}",
+            spoken_labels(&scrolled)
+        );
+
+        // The album card scopes the grid to its keyword, leaving the folder and collection behind.
+        let album = middle(&scrolled, "Beach, 20 photos");
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, album);
+        assert_eq!(state.view, View::Library, "the album card opens the grid");
+        assert_eq!(state.tag_filters, vec!["beach".to_string()], "scoped to the album's keyword");
+        assert_eq!(state.root, None);
+        assert_eq!(state.collection_filter, None);
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 30).photos.len(), 20);
+        assert!(
+            spoken_labels(&grid).iter().any(|label| label.contains("IMG_0001.jpg")),
+            "the grid holds the album's photographs: {:?}",
+            spoken_labels(&grid)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
