@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use sortlens_engine::Sort;
 use sortlens_ui::{Action, Density, GridMode, Motion, ThemeKind, UiState, i18n};
 
+use crate::appearance;
+
 /// The whole settings document: the desktop's two sections, cut down to the phone's own choices.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,11 +32,14 @@ pub struct PhonePrefs {
     pub desktop: DesktopPrefs,
 }
 
-/// Look and feel: the same four ids the desktop stores, with the same defaults.
+/// Look and feel: the same four ids the desktop stores. The theme's default is the phone's own
+/// one: `system` follows the light/dark setting iOS reports, and a preset is a choice that outranks
+/// it. The other three keep the desktop's defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
-    /// Theme preset id: `charcoal`, `midnight`, `silver`, `paper` or `high-contrast`.
+    /// Theme id: `charcoal`, `midnight`, `silver`, `paper`, `high-contrast`, or `system` to follow
+    /// the phone's own light/dark setting.
     pub theme: String,
     /// Grid density id: `compact`, `comfortable` or `roomy`.
     pub density: String,
@@ -47,7 +52,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            theme: "charcoal".into(),
+            theme: appearance::FOLLOW_PHONE.into(),
             density: "comfortable".into(),
             grid: "justified".into(),
             motion: "full".into(),
@@ -115,15 +120,23 @@ pub fn notice(report: &LoadReport) -> Option<&'static str> {
 }
 
 impl PhonePrefs {
-    /// The theme the file names; an unknown id reads as the default.
+    /// The theme the file names under the phone's appearance `style`; an unknown id reads as the
+    /// default. `system` asks the module which preset this phone's light or dark setting wants.
     #[must_use]
-    pub fn theme(&self) -> ThemeKind {
-        ThemeKind::from_id(&self.appearance.theme)
+    pub fn theme(&self, style: appearance::Style) -> ThemeKind {
+        appearance::resolve(&self.appearance.theme, style)
+    }
+
+    /// Whether this file asks the phone to follow its own light/dark setting rather than a preset.
+    #[must_use]
+    pub fn follows_system(&self) -> bool {
+        self.appearance.theme == appearance::FOLLOW_PHONE
     }
 
     /// Apply the saved choices to a fresh shell. Every id is parsed the way the desktop parses it,
     /// so an unknown one falls back to its default rather than refusing to open.
     pub fn apply(&self, ui: &mut UiState) {
+        ui.theme_follows_system = self.follows_system();
         ui.density = Density::from_id(&self.appearance.density);
         ui.grid_mode = GridMode::from_id(&self.appearance.grid);
         ui.motion = Motion::from_id(&self.appearance.motion);
@@ -140,6 +153,9 @@ impl PhonePrefs {
 /// file back.
 pub(crate) fn record(store: &mut SettingsStore<PhonePrefs>, action: &Action) -> bool {
     match action {
+        Action::FollowSystemAppearance => {
+            store.update(|prefs| prefs.appearance.theme = appearance::FOLLOW_PHONE.to_owned());
+        }
         Action::SetTheme(kind) => {
             store.update(|prefs| prefs.appearance.theme = kind.id().to_owned());
         }
@@ -177,27 +193,57 @@ mod tests {
 
     /// The shell as a launch would build it from the file.
     fn applied(store: &SettingsStore<PhonePrefs>) -> UiState {
-        let mut ui = UiState::new(store.get().theme(), 0.0);
+        let mut ui = UiState::new(store.get().theme(appearance::Style::Unspecified), 0.0);
         store.get().apply(&mut ui);
         ui
     }
 
     #[test]
-    fn defaults_are_the_desktops_own() {
+    fn a_fresh_phone_follows_its_own_appearance_and_keeps_the_desktops_other_choices() {
         let prefs = PhonePrefs::default();
-        assert_eq!(prefs.appearance.theme, ThemeKind::Charcoal.id());
+        assert_eq!(prefs.appearance.theme, appearance::FOLLOW_PHONE);
+        assert!(prefs.follows_system(), "a fresh phone follows the OS, not a preset");
         assert_eq!(prefs.appearance.density, Density::default().id());
         assert_eq!(prefs.appearance.grid, GridMode::default().id());
         assert_eq!(prefs.appearance.motion, Motion::default().id());
         assert_eq!(prefs.library.sort, Sort::Natural.id());
-        // And the defaults really are what an empty shell opens with, not an id that reads as some
-        // other value: a phone with no file behaves exactly like a desktop with no file.
-        let mut ui = UiState::new(prefs.theme(), 0.0);
+        // And the defaults really are what an empty shell opens with: a phone with no file follows
+        // its own appearance and the shell knows it does, so Settings ticks the right row.
+        let mut ui = UiState::new(prefs.theme(appearance::Style::Dark), 0.0);
         prefs.apply(&mut ui);
+        assert!(ui.theme_follows_system);
+        assert_eq!(ui.theme, ThemeKind::Charcoal, "a default phone at night is the neutral dark preset");
         assert_eq!(ui.density, Density::default());
         assert_eq!(ui.grid_mode, GridMode::default());
         assert_eq!(ui.motion, Motion::default());
         assert_eq!(ui.sort, Sort::Natural);
+    }
+
+    /// The saved `system` id is resolved against the phone's appearance on every launch, and a
+    /// preset written by a tap is the person's own answer until the Settings row asks again.
+    #[test]
+    fn a_preset_ends_the_phone_following_and_the_row_brings_it_back() {
+        let fixture = Fixture::new("phone-settings-system");
+        let (mut store, _) = open(fixture.root());
+        assert!(store.get().follows_system(), "a fresh phone follows the OS");
+        assert_eq!(store.get().theme(appearance::Style::Light), ThemeKind::Paper);
+
+        assert!(record(&mut store, &Action::SetTheme(ThemeKind::Silver)));
+        assert!(!store.get().follows_system(), "a preset is an explicit choice");
+        assert_eq!(
+            store.get().theme(appearance::Style::Dark),
+            ThemeKind::Silver,
+            "and the OS must not override it"
+        );
+
+        assert!(record(&mut store, &Action::FollowSystemAppearance));
+        assert!(store.get().follows_system());
+        assert_eq!(store.get().theme(appearance::Style::Dark), ThemeKind::Charcoal);
+        store.flush().expect("the settings file is writable");
+
+        let (store, report) = open(fixture.root());
+        assert!(!report.has_problems());
+        assert!(store.get().follows_system(), "the row's answer survives a restart");
     }
 
     /// Every id the shell can offer comes back as itself. A document that stored a theme and read a
@@ -213,7 +259,12 @@ mod tests {
                 },
                 ..PhonePrefs::default()
             };
-            assert_eq!(round_trip(&fixture, &prefs).get().theme(), theme, "theme {}", theme.id());
+            assert_eq!(
+                round_trip(&fixture, &prefs).get().theme(appearance::Style::Unspecified),
+                theme,
+                "theme {}",
+                theme.id()
+            );
         }
         for density in Density::ALL {
             let prefs = PhonePrefs {
@@ -278,7 +329,8 @@ mod tests {
 
         let (store, report) = open(fixture.root());
         assert!(!report.has_problems());
-        assert_eq!(store.get().theme(), ThemeKind::Paper);
+        assert_eq!(store.get().theme(appearance::Style::Unspecified), ThemeKind::Paper);
+        assert!(!store.get().follows_system(), "a tapped preset stops the phone following the OS");
         let ui = applied(&store);
         assert_eq!(ui.density, Density::Compact);
         assert_eq!(ui.grid_mode, GridMode::Square);
@@ -295,7 +347,11 @@ mod tests {
 
         let (store, report) = open(fixture.root());
         assert!(!report.has_problems(), "an unknown value is not a damaged file");
-        assert_eq!(store.get().theme(), ThemeKind::Paper, "a known id still decides");
+        assert_eq!(
+            store.get().theme(appearance::Style::Unspecified),
+            ThemeKind::Paper,
+            "a known id still decides"
+        );
         let ui = applied(&store);
         assert_eq!(ui.density, Density::default(), "an unknown density reads as the default");
         assert_eq!(ui.grid_mode, GridMode::default(), "an unknown layout reads as the default");

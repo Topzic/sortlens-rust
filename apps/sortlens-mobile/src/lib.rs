@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 pub mod activation;
+pub mod appearance;
 pub mod entry;
 pub mod launch;
 pub mod photos;
@@ -156,6 +157,9 @@ pub struct App {
     /// The app's own folders as the last look found them. A photo dropped in through Files changes
     /// the folder's stamp, and the resume after that copy scans only that folder.
     own_folders: places::FolderWatch,
+    /// The phone's light/dark appearance as the last frame painted it. Only a launch that follows
+    /// the phone reads it; a preset the person chose is never re-themed by the OS.
+    appearance: appearance::Watch,
 }
 
 impl App {
@@ -167,11 +171,20 @@ impl App {
         // grid opens in the order they left it. A file that could not be read in full is reported
         // before anything else, because its defaults are what is on screen.
         let (store, report) = prefs::open(&data_dir);
-        let kind = store.get().theme();
+        // The phone's own light/dark answer, read once here so the first frame is already the right
+        // preset; a change while the app runs is read by `poll_appearance`.
+        let style = appearance::style();
+        let kind = store.get().theme(style);
         sortlens_ui::fonts::install(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, kind);
         let mut ui = UiState::new(kind, 0.0);
+        // Settings offers "Match phone appearance" only where the host can answer; a desktop or
+        // Android build leaves the row out rather than promising a setting it cannot read.
+        ui.system_appearance = appearance::available();
         store.get().apply(&mut ui);
+        // The trait handler runs outside a frame, so the context it should wake is kept where the
+        // host's call can find it.
+        appearance::remember(&cc.egui_ctx);
         if let Some(text) = prefs::notice(&report) {
             ui.notice(text);
         }
@@ -219,6 +232,7 @@ impl App {
             // its own launch, so a folder that changed while it was not running is compared once.
             activation: activation::Generation::new(0),
             own_folders,
+            appearance: appearance::Watch::new(style),
         }
     }
 
@@ -347,6 +361,24 @@ impl App {
                     .notice(i18n::tr("Photo access is off. Turn on Photos in Settings to use your library."));
             }
             photos::Access::Unavailable => self.awaiting_access = false,
+        }
+    }
+
+    /// Follow the phone's own light/dark setting, but only for a launch that asked to.
+    ///
+    /// The host wakes this frame from the window's trait handler; reading the style here rather than
+    /// in the handler keeps the change on the same path as the launch, and a preset the person chose
+    /// explicitly is left alone. The phone's own answer is read on every frame because the call is
+    /// one property read; nothing repaints for it unless the host asked.
+    fn poll_appearance(&mut self, ctx: &egui::Context) {
+        let Some(style) = self.appearance.poll() else { return };
+        if !self.ui.theme_follows_system {
+            return;
+        }
+        let kind = appearance::resolve(&self.store.get().appearance.theme, style);
+        if kind != self.ui.theme {
+            self.ui.apply_theme(ctx, kind);
+            ctx.request_repaint();
         }
     }
 
@@ -601,8 +633,21 @@ impl App {
         prefs::record(&mut self.store, &action);
         match action {
             Action::SetTheme(kind) => {
+                // A tapped preset is the person's own choice, so the phone's light/dark setting
+                // stops overriding it until the Settings row asks for it again.
+                self.ui.theme_follows_system = false;
                 // The panels paint from the shell's copy of the preset, not from the context's
                 // visuals: without this the phone keeps the old colours until it is relaunched.
+                if kind != self.ui.theme {
+                    self.ui.apply_theme(ctx, kind);
+                    ctx.request_repaint();
+                }
+            }
+            Action::FollowSystemAppearance => {
+                // `record` has already written `theme = "system"`, so the resolve below reads the
+                // file rather than a value this arm guessed.
+                self.ui.theme_follows_system = true;
+                let kind = appearance::resolve(&self.store.get().appearance.theme, appearance::style());
                 if kind != self.ui.theme {
                     self.ui.apply_theme(ctx, kind);
                     ctx.request_repaint();
@@ -714,6 +759,8 @@ impl eframe::App for App {
         // shell only paints and polls the engine's scan result.
         #[cfg(target_os = "ios")]
         self.poll_access(&ctx);
+        // Before the frame paints, so a light/dark change lands on the first pass that sees it.
+        self.poll_appearance(&ctx);
         self.poll_activation(&ctx);
         self.poll_import(&ctx);
         // After the page is collected, so a change heard while it ran is reported once the page that

@@ -827,6 +827,57 @@ mod tests {
         );
     }
 
+    /// A phone is told to be light or dark by the OS, and the app is expected to follow it: an
+    /// appearance chosen at night and kept at noon is a desktop habit. The host reads the window's
+    /// user interface style, hands the reader to Rust before the app runs, and wakes the app when
+    /// the style changes, so the next frame opens the matching preset without a relaunch.
+    #[test]
+    fn the_phones_own_appearance_is_read_and_a_change_wakes_the_app() {
+        let main =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/ios/main.m")).expect("ios/main.m exists");
+        assert!(
+            main.contains("static int SortlensSystemStyle(void)"),
+            "the host never reads the window's user interface style"
+        );
+        assert!(
+            main.contains("UIUserInterfaceStyleLight") && main.contains("UIUserInterfaceStyleDark"),
+            "the style must map both answers this build paints; anything else is no answer"
+        );
+        assert!(
+            main.contains("sortlens_mobile_register_appearance(SortlensSystemStyle);"),
+            "the style reader is not handed to Rust"
+        );
+        assert!(
+            main.find("sortlens_mobile_register_appearance(SortlensSystemStyle);").unwrap() < main.find("sortlens_ios_main();").unwrap(),
+            "the reader must be registered before the first frame asks for it"
+        );
+        assert!(
+            main.contains("registerForTraitChanges:")
+                && main.contains("UITraitUserInterfaceStyle.class")
+                && main.contains("sortlens_mobile_appearance_changed();"),
+            "a light/dark change while the app runs must wake it; polling every frame would cost a \
+             wake-up a second on a phone that is doing nothing"
+        );
+        assert!(
+            main.contains("SortlensWatchAppearance(window)") && main.contains("SortlensWatchAppearance("),
+            "the window the style is read from is the one the trait handler is registered on"
+        );
+        let entry = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/src/entry.rs"))
+            .expect("apps/sortlens-mobile/src/entry.rs exists");
+        assert!(
+            entry.contains("pub extern \"C\" fn sortlens_mobile_appearance_changed()") && entry.contains("appearance::wake()"),
+            "the host's trait handler calls a Rust symbol that asks for a frame"
+        );
+        let appearance = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/src/appearance.rs"))
+            .expect("apps/sortlens-mobile/src/appearance.rs exists");
+        assert!(
+            appearance.contains("sortlens_mobile_register_appearance")
+                && appearance.contains("ThemeKind::Paper")
+                && appearance.contains("ThemeKind::Charcoal"),
+            "the reader's answers must reach the light and dark presets by name"
+        );
+    }
+
     /// A video is not a gap in the grid: the page fetches images and videos as one ordered
     /// library, and PhotoKit's image request hands back a video's poster frame, written as the
     /// same bounded JPEG derivative. There is no separate video count to explain away, and the

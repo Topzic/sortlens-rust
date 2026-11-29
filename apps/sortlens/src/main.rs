@@ -281,6 +281,9 @@ impl App {
             Action::SetLanguage(code) => {
                 self.store.update(|prefs| prefs.appearance.language = code);
             }
+            // The phone's Settings offers this row; a desktop window has no OS appearance to
+            // follow here, so there is nothing for a host to do with it.
+            Action::FollowSystemAppearance => {}
             Action::SetTheme(kind) => {
                 // The shell paints from its own copy of the preset, so the swap has to land there
                 // as well as in the context's visuals: otherwise every panel keeps the colours it

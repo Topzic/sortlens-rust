@@ -267,6 +267,10 @@ fn suggestion_hover(tag: &str, source: sortlens_engine::SuggestionSource, percen
 pub enum Action {
     /// Apply and persist a theme.
     SetTheme(ThemeKind),
+    /// Stop overriding the phone's own light/dark setting: follow it again, as the phone's
+    /// Settings offers. The host reads the style and persists `theme = "system"`; a desktop,
+    /// which has no such row, never sends it.
+    FollowSystemAppearance,
     /// Close the window, flushing settings first.
     Quit,
     /// The bar was dragged, so the window should move with the pointer from here. The app-drawn frame
@@ -941,6 +945,14 @@ impl Default for SidebarSections {
 pub struct UiState {
     /// Active theme, mirrored from settings.
     pub theme: ThemeKind,
+    /// Whether the phone follows the OS's light/dark setting instead of `theme` being a choice of
+    /// the person's own. Only the iOS host sets it, from a saved `theme = "system"`; the desktop
+    /// and Android leave it false, where a preset is always what the file names.
+    pub theme_follows_system: bool,
+    /// Whether this host can report the phone's light/dark setting at all. Settings offers
+    /// `Match phone appearance` only where this is true, so no build promises a reading it cannot
+    /// take.
+    pub system_appearance: bool,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1239,6 +1251,8 @@ impl UiState {
         let t = theme.tokens();
         Self {
             theme,
+            theme_follows_system: false,
+            system_appearance: false,
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -12204,8 +12218,18 @@ fn settings_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
 /// can scroll it.
 fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     ui.label(RichText::new(tl!("Appearance")).size(11.0).color(t.text_muted));
+    // A phone's OS says whether it is light or dark, and a phone-first app follows it until the
+    // person picks a preset. Only a host that can read that answer offers the row; the row and the
+    // presets are one choice, so no preset is ticked while the phone is being followed.
+    if state.system_appearance
+        && ui.radio(state.theme_follows_system, tl!("Match phone appearance")).clicked()
+        && !state.theme_follows_system
+    {
+        actions.push(Action::FollowSystemAppearance);
+    }
     for kind in ThemeKind::ALL {
-        if ui.radio(state.theme == kind, theme_word(kind)).clicked() && state.theme != kind {
+        let chosen = state.theme == kind && !state.theme_follows_system;
+        if ui.radio(chosen, theme_word(kind)).clicked() && !chosen {
             actions.push(Action::SetTheme(kind));
         }
     }
@@ -25522,6 +25546,92 @@ mod tests {
             state.theme,
             ThemeKind::Charcoal,
             "the shell waits for the host, as every SetTheme does"
+        );
+    }
+
+    /// A phone's Settings offers following the phone's own light/dark setting, and the row asks the
+    /// host for it. The row exists only where the host can read that setting: a build that cannot
+    /// must not paint a promise it cannot keep.
+    #[test]
+    fn the_phones_settings_offer_matching_the_phone_only_where_the_host_can_read_it() {
+        let engine_cell = std::cell::RefCell::new(Engine::open(std::env::temp_dir().join("sortlens-ui-phone-appearance")).expect("open"));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.settings_open = true;
+        state.narrow = true;
+        state.system_appearance = true;
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let frame = |state: &mut UiState, mut input: egui::RawInput| {
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0)));
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_dialog(ui, state, &tokens, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+
+        // A capped window takes a frame to learn its ceiling; read the claims once it has settled.
+        for _ in 0..4 {
+            let _ = frame(&mut state, egui::RawInput::default());
+        }
+        let output = frame(&mut state, egui::RawInput::default());
+        let row = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Match phone appearance" => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .expect("the phone's Settings paints the row that follows the phone");
+        assert!(
+            !state.theme_follows_system,
+            "a preset the person chose is the state this frame painted from"
+        );
+
+        let at = row.center();
+        let click = |at: egui::Pos2, pressed: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0))),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        frame(&mut state, click(at, true));
+        frame(&mut state, click(at, false));
+        assert!(
+            actions_cell.borrow().contains(&Action::FollowSystemAppearance),
+            "the tap asks the host to follow the phone and persist `theme = \"system\"`"
+        );
+        assert!(
+            !actions_cell.borrow().iter().any(|action| matches!(action, Action::SetTheme(_))),
+            "following the phone is not a preset choice, so no preset was sent"
+        );
+
+        // And a host with no reader offers no row: the presets are the only appearance it has.
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.settings_open = true;
+        state.narrow = true;
+        state.system_appearance = false;
+        actions_cell.borrow_mut().clear();
+        for _ in 0..4 {
+            let _ = frame(&mut state, egui::RawInput::default());
+        }
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Match phone appearance")),
+            "a build that cannot read the phone's appearance must not offer to follow it"
         );
     }
 

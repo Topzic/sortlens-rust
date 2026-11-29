@@ -46,7 +46,7 @@ pub extern "C" fn sortlens_ios_main() {
 /// Recording here rather than in the delegate keeps the capped, atomic report in one owner; a
 /// build that has not chosen its directory yet drops the event instead of guessing a path.
 ///
-/// The two functions below are the host's only other entry points besides `sortlens_ios_main`.
+/// The three functions below are the host's only other entry points besides `sortlens_ios_main`.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_mobile_scene_foreground(generation: u64) {
@@ -64,6 +64,16 @@ pub extern "C" fn sortlens_mobile_scene_background(generation: u64) {
     if let Some(directory) = crate::launch::remembered_dir() {
         crate::launch::record_scene(directory, generation, crate::launch::ScenePhase::Background);
     }
+}
+
+/// iOS: the window's trait handler calls this when the phone switches between light and dark. The
+/// integer is not trusted here to be a theme — the next frame reads it through the bridge and
+/// maps it — so this only asks for that frame, and a change made while the app is frontmost never
+/// waits for a tap. Before the first context is remembered, the call is dropped rather than guessed.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sortlens_mobile_appearance_changed() {
+    crate::appearance::wake();
 }
 
 /// eframe's default asks the GPU for wgpu's default limits, and the iOS Simulator's Metal adapter

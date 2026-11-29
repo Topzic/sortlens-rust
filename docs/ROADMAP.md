@@ -2782,8 +2782,33 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `a_generation_is_one_return_to_the_front`, and xtask's
     `returning_from_files_is_a_counted_activation`. **Open:** a real device; a copy made by the Files UI itself
     (the folder and guide were driven by eye; the writes were host copies into the same folder).
+  - **The phone follows the OS's light/dark appearance (2026-11-29).** A phone-first app should not open charcoal
+    at noon or paper at midnight, so a new `apps/sortlens-mobile/src/appearance.rs` reads the host's
+    `UIUserInterfaceStyle` through `sortlens_mobile_register_appearance` (a C function pointer handed in at launch
+    like the PhotoKit ones, so the static library still resolves no platform symbol itself), maps light to Paper
+    and dark to Charcoal, and answers a change once. A new saved id, `theme = "system"` (now `prefs.rs`'s
+    default), resolves through the phone's answer while every preset still wins — a choice made on purpose outranks
+    the OS. `ios/main.m` reads the foreground scene's trait collection and registers a guarded
+    `registerForTraitChanges:` handler for `UITraitUserInterfaceStyle` (iOS 17+; 15–16 read the style at launch and
+    on the first frame after a resume) that calls `sortlens_mobile_appearance_changed`, and Rust asks for a repaint
+    from the context it remembered at launch. Settings paints `Match phone appearance` above the presets only where
+    the host can read the style, ticks it instead of a preset while following, and the row persists `system` and
+    applies the current preset at once; a preset tap stops the OS overriding it. All six catalogues carry the row.
+    Tests: `appearance::tests`, prefs' system-default and preset-vs-OS cases, shell's
+    `the_phones_settings_offer_matching_the_phone_only_where_the_host_can_read_it`, and xtask's
+    `the_phones_own_appearance_is_read_and_a_change_wakes_the_app` (failed on the old host at
+    `static int SortlensSystemStyle(void)`); 72 mobile, 308 shell, 73 xtask, clippy `-D warnings`, fmt, both clang
+    syntax checks and `cargo xtask mobile` for both targets pass. Verified on the booted iPhone 17 simulator
+    (iOS 27.0, Xcode 27.2): a fresh container opened Paper under a light phone, `simctl ui booted appearance dark`
+    re-themed the running app to Charcoal with no relaunch (`light` brought it back), a relaunch under a dark phone
+    opened Charcoal, and with `theme = "silver"` saved the app opened Silver under a dark phone and stayed Silver
+    when the phone turned light. **Open:** the dialog's rows are not in the iOS accessibility tree — it is an egui
+    `Window`, which `accesskit_ios` publishes as one leaf, so Maestro cannot tap `Match phone appearance` and
+    VoiceOver cannot walk any of its rows; iOS 15–16's live change; a real device and a VoiceOver pass (M10).
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; running the targets on a device (a machine with the
+    once M5's albums exist; the Settings dialog's rows are one leaf in the iOS accessibility tree (the appearance
+    row included), so they need an anchored area like the bell's history before a screen reader can reach them;
+    running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play

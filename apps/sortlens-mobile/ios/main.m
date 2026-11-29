@@ -20,6 +20,8 @@
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);
 void sortlens_mobile_register_activation(uint64_t (*generation)(void));
+void sortlens_mobile_register_appearance(int (*style)(void));
+void sortlens_mobile_appearance_changed(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
 
@@ -33,12 +35,9 @@ static uint64_t SortlensActivationGeneration(void) {
     return atomic_load(&sortlens_activation_generation);
 }
 
-// Attach the first foreground window scene, if one is connected. Returns whether the window has a
-// scene afterwards.
-static BOOL SortlensAttachForegroundScene(UIWindow *window) {
-    if (window.windowScene != nil) {
-        return YES;
-    }
+// The connected foreground scene, if there is one. The window is attached to it and the phone's
+// appearance is read from it, so one lookup answers both questions.
+static UIWindowScene *SortlensForegroundScene(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) {
             continue;
@@ -46,11 +45,69 @@ static BOOL SortlensAttachForegroundScene(UIWindow *window) {
         UISceneActivationState state = scene.activationState;
         if (state == UISceneActivationStateForegroundActive ||
             state == UISceneActivationStateForegroundInactive) {
-            window.windowScene = (UIWindowScene *)scene;
-            return YES;
+            return (UIWindowScene *)scene;
         }
     }
-    return NO;
+    return nil;
+}
+
+// Attach the first foreground window scene, if one is connected. Returns whether the window has a
+// scene afterwards.
+static BOOL SortlensAttachForegroundScene(UIWindow *window) {
+    if (window.windowScene != nil) {
+        return YES;
+    }
+    UIWindowScene *scene = SortlensForegroundScene();
+    if (scene == nil) {
+        return NO;
+    }
+    window.windowScene = scene;
+    return YES;
+}
+
+// The phone's own light/dark setting, as the integers UIUserInterfaceStyle defines: 1 is light, 2
+// is dark, and anything else is no answer rather than a guess. The scene's traits are the live
+// ones; before a scene is connected the current trait collection is the only answer there is.
+static int SortlensSystemStyle(void) {
+    UITraitCollection *traits = nil;
+    UIWindowScene *scene = SortlensForegroundScene();
+    if (scene != nil) {
+        traits = scene.traitCollection;
+    }
+    if (traits == nil) {
+        traits = UITraitCollection.currentTraitCollection;
+    }
+    switch (traits.userInterfaceStyle) {
+        case UIUserInterfaceStyleLight:
+            return 1;
+        case UIUserInterfaceStyleDark:
+            return 2;
+        default:
+            return 0;
+    }
+}
+
+// The token is kept only to know the handler was registered; its protocol arrived in iOS 17, so
+// naming that type here would make this line unavailable on the deployment target.
+static id sortlens_style_registration;
+
+// A light/dark change is not an input event, so nothing would ask the app for a frame: the handler
+// wakes Rust, whose next frame reads the style and swaps the preset. Registered once per process
+// on the window the app draws into. The trait-change API arrived in iOS 17; an older system still
+// reads the style at launch and on the first frame after a resume, rather than polling for it.
+static void SortlensWatchAppearance(UIWindow *window) {
+    if (window == nil || sortlens_style_registration != nil) {
+        return;
+    }
+    if (@available(iOS 17.0, *)) {
+        sortlens_style_registration =
+            [window registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                                  withHandler:^(id<UITraitEnvironment> environment, UITraitCollection *previousTraitCollection) {
+                                      (void)environment;
+                                      (void)previousTraitCollection;
+                                      sortlens_mobile_appearance_changed();
+                                  }];
+    }
 }
 
 static IMP sortlens_window_init_with_frame;
@@ -58,6 +115,7 @@ static IMP sortlens_window_init_with_frame;
 static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     id window = ((id (*)(id, SEL, CGRect))sortlens_window_init_with_frame)(self, _cmd, frame);
     SortlensAttachForegroundScene(window);
+    SortlensWatchAppearance((UIWindow *)window);
     return window;
 }
 
@@ -78,7 +136,11 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     atomic_fetch_add(&sortlens_activation_generation, 1);
     uint64_t generation = SortlensActivationGeneration();
     sortlens_mobile_scene_foreground(generation);
-    [((UIWindowScene *)scene).keyWindow makeKeyAndVisible];
+    UIWindow *window = ((UIWindowScene *)scene).keyWindow;
+    [window makeKeyAndVisible];
+    // A window created before this scene was connected has no registration yet; this is the
+    // moment it has a style to watch.
+    SortlensWatchAppearance(window);
 }
 
 // The other half of a resume. The app may not run a frame while it is away, so the departure is
@@ -89,6 +151,9 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
 @end
 
 int main(int argc, char *argv[]) {
+    // The app's arguments belong to UIApplicationMain, which the Rust entry point calls.
+    (void)argc;
+    (void)argv;
     // Naming the class here keeps the linker from dropping a class only the plist refers to.
     (void)[SortlensSceneDelegate class];
     Method init = class_getInstanceMethod(UIWindow.class, @selector(initWithFrame:));
@@ -99,6 +164,9 @@ int main(int argc, char *argv[]) {
     // The activation counter, like the PhotoKit functions, is handed to Rust rather than linked into
     // it. This runs before the first scene becomes active, so no activation is missed.
     sortlens_mobile_register_activation(SortlensActivationGeneration);
+    // The appearance reader, for the same reason: the first frame asks for the phone's style, and
+    // a registration after it would leave that frame with no answer.
+    sortlens_mobile_register_appearance(SortlensSystemStyle);
     sortlens_ios_main();
     return 0;
 }
