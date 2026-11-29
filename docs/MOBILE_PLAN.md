@@ -615,19 +615,56 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     did, while a desktop keeps click-to-select and double-click-to-open; the tap still sets the selection, so
     `Back` lands on the photo that was being looked at. Test: `the_phones_photograph_is_the_whole_screen`
     frames the 402×874 phone with `safe_bottom = 34` and nothing open, taps the grid cell the tree names
-    `IMG_0001.jpg`, requires `View::Detail` with that photo selected, requires `More` and `Previous`/`Next`
-    to be absent from the tree, requires `Back to the grid` to have bounds on the phone, and presses it to
-    prove the view returns to `View::Library`. Red first: it panicked at `the detail footer is gone while a
+    `IMG_0001.jpg`, requires `View::Detail` with that photo selected, requires the tab bar's destinations
+    and `Previous`/`Next` to be absent from the tree, requires `Back to the grid` to have bounds on the
+    phone, and presses it to prove the view returns to `View::Library`. Red first: it panicked at `the detail footer is gone while a
     photo is looked at: ["Jump to IMG_0003.jpg", …, "Next", "Previous", … "More, now Detail", …]`.
     Verified on the booted iPhone 17 simulator (iOS 27.0, `cargo xtask ios sim`, 1206×2622 screenshots): one
     Maestro tap on the first tile showed the black field with the glass `Back` and a white clock,
     `assertVisible: "Back to the grid"` passed, and tapping that name returned to the Library.
-    **Open:** the strip fades in on a tap only (slice 2); the footer's facts, keywords, suggestions and
-    histogram have no Info sheet yet (slice 3); swipe paging, the swipe-review row over the photo (slice 4)
-    and zoom (slice 5) are not built; `View::Compare` keeps the desktop detail layout on purpose, two panes
-    needing their own slice; tapping now opens, so building a multi-photo selection with a thumb has no
-    gesture yet (⌘- and ⇧-click are desktop-only), and the next slice after the viewer must decide it —
-    long-press, or a Select control in the bar; a real device and a VoiceOver pass stay M10's.
+    **Open:** the footer's facts, keywords, suggestions and histogram have no Info sheet yet (slice 3);
+    swipe paging, the swipe-review row over the photo (slice 4) and zoom (slice 5) are not built;
+    `View::Compare` keeps the desktop detail layout on purpose, two panes needing their own slice; tapping
+    now opens, so building a multi-photo selection with a thumb has no gesture yet (⌘- and ⇧-click are
+    desktop-only), and the next slice after the viewer must decide it — long-press, or a Select control in
+    the bar; a real device and a VoiceOver pass stay M10's.
+  - **Progress (2026-11-29, M2): the viewer's strips come and go, and the filmstrip pages.**
+    Decision 6's second slice is in `crates/ui/src/shell.rs`: `UiState` carries `photo_chrome`,
+    `photo_chrome_until` and `photo_more_open`; `photo_view` stamps an egui-time deadline on the first
+    visible frame (three seconds), asks the host for that deadline, and hides both strips when it passes.
+    The top strip is translucent black: a glass `Back` named `Back to the grid`, the frame's place from
+    `Engine::position` (`1 of 3`, through the catalogue's `{position} of {total}` and `fmt`), and one
+    `More` circle. The bottom strip is a five-slot filmstrip around the selected frame, 52-point active and
+    42-point neighbours, each thumb named by its file and paging the selection. The handoff's `viewer.tsx`
+    starts `chromeVisible` true, toggles on a single tap after `CHROME_TAP_DELAY` (260 ms, 8 points of slop)
+    and draws its filmstrip at 54/40 points; the owner's paragraph adds the timeout and the position label.
+    A tap on the picture toggles the strips and keeps the selection; Back returns to the grid with that
+    frame still selected. The one overflow row is `Export…`, which opens the real export page with this
+    frame in `export_ids`; the facts, keywords, suggestions and histogram wait for the Info sheet. The card
+    is not on the strip's clock: an open overflow survives the deadline, closing it starts a fresh three
+    seconds, and a thumb closes it. Test `the_phones_viewer_strips_fade_and_a_thumb_pages` opens
+    `IMG_0001.jpg` on a 402×874 phone, finds `1 of 3`, `More` and the `IMG_0002.jpg` thumb, hides the
+    strips on a tap and requires the preview to
+    remain, reveals them on another, taps the thumb and requires `2 of 3` and the second selection, runs a
+    frame at `time = 4.0` and requires the strips absent, opens `More` and runs a frame at `time = 5.0` to
+    require `Back to the grid` and `Export…` still present, taps `Export…` and requires `export_open`, then
+    presses `Back to the grid` and requires `View::Library` with the second frame still selected. Red first:
+    `the top strip names the position: ["Back to the grid", "Preview of IMG_0001.jpg"]`. The slice-one
+    test's literal "More is absent" assertion now checks the tab bar's own names (`Library`, `For You`,
+    `Cull`, `Places`, `Insights`) instead, because the viewer's overflow is a
+    real `More`. Verified on the booted iPhone 17 simulator (iOS 27.0, `cargo xtask ios sim`): the viewer
+    opened with `Back`, `1 of 6` and the five-thumb filmstrip; a tap on the picture revealed them after they
+    had hidden, tapping `final-white.jpg` in the filmstrip moved to `2 of 6` with the white frame active, a
+    four-second wait left the clean picture, `More` stayed open past five seconds and closing it restarted
+    the three-second clock, `More` → `Export…` opened the real Export page (`1 photo(s)`, `Original`), and
+    `Back to the grid` returned to the Library with `final-white.jpg` selected. Gates this
+    tick: 316 `sortlens-ui` tests, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`,
+    `cargo fmt --all -- --check`, `cargo xtask ci`, `cargo xtask snapshot` (every published output
+    unchanged), `cargo xtask mobile ios`, `cargo xtask mobile android` (with the installed NDK 26.3) and
+    `cargo xtask ios sim` on the
+    booted iPhone 17. **Open:** the hide is immediate, not yet a cross-fade; the strip carries no date or
+    place chip yet (the old app's `viewerChromeLabels`), the filmstrip is five frames rather than a
+    scrollable strip, and the Info sheet, swipe paging, the review row and zoom remain slices 3–5.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -843,10 +880,11 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
 Decision 6 above is the direction: keep the browsing shell, replace the viewing surface. Take the viewer in
 slices that each land with a test — **(1) done 2026-11-29** — opening a photo on a phone stands the shell's bars down and
-fits the photograph inside the safe area on a black field (the M2 progress above); (2) one tap reveals a translucent top strip (back,
-`3 of 412`, overflow) and a bottom strip, both auto-hiding, with back/dismiss returning to the grid and the
-selection kept; (3) the Info sheet carries the facts, keywords, suggestions and histogram the footer used to
-paint; (4) swipe review's keep/reject/skip/undo row draws over the photo; (5) zoom (double-tap and pinch). The
+fits the photograph inside the safe area on a black field (the M2 progress above); **(2) done 2026-11-29** —
+one tap reveals a translucent top strip (back, `3 of 412`, overflow) and a bottom filmstrip, both auto-hiding
+after three seconds, with back/dismiss returning to the grid and the selection kept (the M2 progress above);
+(3) the Info sheet carries the facts, keywords, suggestions and histogram the footer used to paint; (4) swipe
+review's keep/reject/skip/undo row draws over the photo; (5) zoom (double-tap and pinch). The
 dialog-page polish — the shortcut editor, the open page's modality, the language radios — waits behind those
 slices; the dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The remaining slices are matched against the now-readable

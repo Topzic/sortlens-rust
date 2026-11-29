@@ -990,6 +990,16 @@ pub struct UiState {
     /// bottom edge (the notice toast) clears the same strip or lands inside the bar. Zero on a
     /// desktop, where the window is the whole screen.
     pub safe_bottom: f32,
+    /// Whether the phone viewer's translucent strips are showing. They start up when a photograph
+    /// opens, leave on their own after a few seconds, and a tap on the picture brings them back or
+    /// sends them away (decision 6 in `docs/MOBILE_PLAN.md`).
+    pub photo_chrome: bool,
+    /// The egui time at which those strips hide themselves, or `None` while they are not on a clock
+    /// (hidden, or the first frame that has not stamped one yet).
+    pub photo_chrome_until: Option<f64>,
+    /// Whether the viewer's one overflow menu is open. Kept apart from the strips so a menu can be
+    /// dismissed without taking the strip that opened it away too.
+    pub photo_more_open: bool,
     /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
     /// it; the phone's `More` menu offers the next page while it is true.
     pub photo_more: bool,
@@ -1269,6 +1279,9 @@ impl UiState {
             title_inset,
             title_bar_h: None,
             safe_bottom: 0.0,
+            photo_chrome: true,
+            photo_chrome_until: None,
+            photo_more_open: false,
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
@@ -4667,13 +4680,23 @@ impl UiState {
     }
 }
 
-/// The phone's photograph: the picture on a black field, and the one control that leaves it.
+/// How long the phone viewer's strips stay before they hide themselves. The old app's chrome did
+/// not time out; the owner's paragraph in decision 6 does, so this is the product's addition.
+const PHONE_CHROME_SECONDS: f64 = 3.0;
+/// The top strip's height, and the bottom filmstrip's; both are chrome over the picture, not bars
+/// that take room from it.
+const PHONE_TOP_STRIP_H: f32 = 64.0;
+const PHONE_FILM_H: f32 = 66.0;
+
+/// The phone's photograph: the picture on a black field, with strips a tap calls and time dismisses.
 ///
-/// Slice one of decision 6. The shell's bars are not painted at all (see `show`), and neither are
+/// Slice two of decision 6. The shell's bars are not painted at all (see `show`), and neither are
 /// the detail footer's facts, Previous/Next, keywords, suggestions and histogram: the frame is
 /// fitted inside the safe area the host carved out, on black rather than the canvas colour, so a
-/// portrait frame's letterbox reads as the viewer's margin. `Back` is the beginning of the fading
-/// strip the next slice adds; until it fades, it stays where a thumb reaches.
+/// portrait frame's letterbox reads as the viewer's margin. The top strip carries the way back, the
+/// frame's place in the view, and one overflow; the bottom strip is the old app's filmstrip, which
+/// is also a way to page. Both start visible, hide after [`PHONE_CHROME_SECONDS`], and a tap on the
+/// picture toggles them.
 fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, t.corner(), Color32::BLACK);
@@ -4685,9 +4708,33 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         state.view = View::Library;
         return;
     };
+    // The strips are on a clock while they are showing. The first frame that sees them stamps the
+    // deadline; every later frame asks the host for the one that hides them, so an idle phone still
+    // gets the clean picture instead of waiting for the next touch.
+    let now = ui.input(|input| input.time);
+    // An open overflow is a menu, not part of the strip's timer: a card that vanished while someone
+    // read it would be a trap. The deadline resumes when the card is dismissed.
+    if state.photo_chrome && !state.photo_more_open {
+        match state.photo_chrome_until {
+            Some(until) if now >= until => {
+                state.photo_chrome = false;
+                state.photo_chrome_until = None;
+                state.photo_more_open = false;
+            }
+            Some(until) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+            }
+            None => {
+                state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_CHROME_SECONDS));
+            }
+        }
+    }
     // The picture is a control's worth of tree even though it has no controls: a viewer whose only
     // element said "Back to the grid" would read as an empty screen to VoiceOver.
-    let preview = ui.allocate_rect(area, Sense::hover());
+    let preview = ui.allocate_rect(area, Sense::click());
     crate::a11y::label_widget(
         ui,
         &preview,
@@ -4713,31 +4760,201 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
             );
         }
     }
-    // The way out: a glass chip in the corner a thumb reaches, drawn over the picture rather than
-    // beside it — there are no bars left for it to sit under, and a white button on a photograph of
-    // a white wall is a hole. Named for the place it goes, not the word on it: read aloud, "Back"
-    // alone is a direction with no destination.
-    let back = Rect::from_min_size(area.min + vec2(12.0, 12.0), vec2(78.0, 36.0));
-    let response = ui.allocate_rect(back, Sense::click());
-    let veil = if response.is_pointer_button_down_on() { 200 } else { 150 };
-    let radius = back.height() / 2.0;
-    ui.painter().rect_filled(back, radius, Color32::from_black_alpha(veil));
-    ui.painter()
-        .rect_stroke(back, radius, Stroke::new(1.0, Color32::from_white_alpha(48)), StrokeKind::Inside);
-    ui.painter()
-        .text(back.center(), Align2::CENTER_CENTER, tl!("Back"), t.font(13.0), Color32::WHITE);
-    crate::a11y::label_widget(ui, &response, egui::Role::Button, tl!("Back to the grid"), false);
-    if response.clicked() {
-        state.view = View::Library;
+    // The strips are painted after the picture, so they sit on it. A control inside them claims its
+    // click; a tap on the picture between them toggles the whole layer.
+    let mut on_chrome = false;
+    if state.photo_chrome {
+        on_chrome |= photo_top_strip(ui, t, state, engine, id, area);
+        if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area) {
+            state.selection.replace(next);
+            state.photo_more_open = false;
+            state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_CHROME_SECONDS));
+            on_chrome = true;
+        }
+    }
+    if preview.clicked() && !on_chrome {
+        state.photo_chrome = !state.photo_chrome;
+        state.photo_more_open = false;
+        state.photo_chrome_until = state.photo_chrome.then_some(now + PHONE_CHROME_SECONDS);
+        ui.ctx().request_repaint();
     }
     // The next frame in order is decoded before it is asked for, as the detail view does: the swipe
-    // that will page is the next slice, and the picture should not arrive grey when it lands.
+    // that will page is a later slice, and the picture should not arrive grey when it lands.
     if let Some(next) = engine.neighbour(&state.filter(), state.sort, id, 1)
         && let Some(next) = engine.photo(next)
         && next.key != photo.key
     {
         thumbs.prefetch(next, 1600);
     }
+}
+
+/// The viewer's top strip: back, the frame's position, and one overflow.
+///
+/// Returns whether a control in the strip claimed the pointer, so the picture's own tap-to-toggle
+/// does not fire underneath a thumb that meant Back or More.
+fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, id: PhotoId, area: Rect) -> bool {
+    let filter = state.filter();
+    let position = engine.position(&filter, state.sort, id);
+    let strip = Rect::from_min_max(
+        pos2(area.left(), area.top()),
+        pos2(area.right(), (area.top() + PHONE_TOP_STRIP_H).min(area.bottom())),
+    );
+    ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(135));
+    let mut claimed = false;
+
+    let back_rect = Rect::from_center_size(pos2(strip.left() + 12.0 + 32.0, strip.center().y), vec2(64.0, 36.0));
+    let back = ui.allocate_rect(back_rect, Sense::click());
+    let veil = if back.is_pointer_button_down_on() { 200 } else { 145 };
+    let radius = back_rect.height() / 2.0;
+    ui.painter().rect_filled(back_rect, radius, Color32::from_black_alpha(veil));
+    ui.painter().rect_stroke(
+        back_rect,
+        radius,
+        Stroke::new(1.0, Color32::from_white_alpha(48)),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .text(back_rect.center(), Align2::CENTER_CENTER, tl!("Back"), t.font(13.0), Color32::WHITE);
+    crate::a11y::label_widget(ui, &back, egui::Role::Button, tl!("Back to the grid"), false);
+    if back.clicked() {
+        state.view = View::Library;
+        state.photo_more_open = false;
+        state.photo_chrome_until = None;
+        claimed = true;
+    }
+
+    let more_rect = Rect::from_center_size(pos2(strip.right() - 32.0, strip.center().y), vec2(40.0, 40.0));
+    let more = ui.allocate_rect(more_rect, Sense::click());
+    let veil = if more.is_pointer_button_down_on() { 180 } else { 120 };
+    ui.painter()
+        .circle_filled(more_rect.center(), more_rect.width() / 2.0, Color32::from_black_alpha(veil));
+    ui.painter().circle_stroke(
+        more_rect.center(),
+        more_rect.width() / 2.0,
+        Stroke::new(1.0, Color32::from_white_alpha(48)),
+    );
+    for dx in [-5.0, 0.0, 5.0] {
+        ui.painter().circle_filled(more_rect.center() + vec2(dx, 0.0), 1.6, Color32::WHITE);
+    }
+    crate::a11y::label_widget(ui, &more, egui::Role::Button, tl!("More"), false);
+    if more.clicked() {
+        state.photo_more_open = !state.photo_more_open;
+        if state.photo_chrome {
+            state.photo_chrome_until = Some(ui.input(|input| input.time) + PHONE_CHROME_SECONDS);
+        }
+        claimed = true;
+    }
+
+    // The position sits between the two controls, measured so it never paints under either.
+    if let Some((index, total)) = position {
+        let text = crate::i18n::fmt(
+            "{position} of {total}",
+            &[("position", &format_count(index as u64)), ("total", &format_count(total as u64))],
+        );
+        let label = Rect::from_min_max(
+            pos2(back_rect.right() + 8.0, strip.center().y - 18.0),
+            pos2(more_rect.left() - 8.0, strip.center().y + 18.0),
+        );
+        let response = ui.allocate_rect(label, Sense::hover());
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        ui.painter().text(
+            label.center(),
+            Align2::CENTER_CENTER,
+            text,
+            t.font(12.0),
+            Color32::from_white_alpha(235),
+        );
+    }
+
+    // One overflow, and one real row behind it: Export writes a copy and leaves the original alone.
+    // The facts, keywords, suggestions and histogram wait for the Info sheet in the next slice.
+    if state.photo_more_open {
+        let width = 180.0;
+        let card = Rect::from_min_size(pos2(more_rect.right() - width, more_rect.bottom() + 6.0), vec2(width, 48.0));
+        ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(235));
+        ui.painter()
+            .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+        let row_rect = card.shrink(5.0);
+        let row = ui.allocate_rect(row_rect, Sense::click());
+        if row.hovered() {
+            ui.painter().rect_filled(row_rect, 7.0, Color32::from_white_alpha(20));
+        }
+        ui.painter().text(
+            pos2(row_rect.left() + 12.0, row_rect.center().y),
+            Align2::LEFT_CENTER,
+            tl!("Export…"),
+            t.font(13.0),
+            Color32::WHITE,
+        );
+        crate::a11y::label_widget(ui, &row, egui::Role::Button, tl!("Export…"), false);
+        if row.clicked() {
+            state.export_ids = vec![id];
+            state.export_open = true;
+            state.photo_more_open = false;
+            claimed = true;
+        }
+    }
+    claimed
+}
+
+/// The viewer's bottom strip: the old app's filmstrip, around the frame being looked at.
+///
+/// The handoff's `FilmThumb` draws the active frame larger and brighter and the neighbours dimmer, and
+/// tapping one moves the gallery. Five slots fit a 402-point phone without turning the strip into a
+/// second grid. Returns the photograph a thumb asked for, if any.
+fn photo_filmstrip(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, thumbs: &mut Thumbnails, area: Rect) -> Option<PhotoId> {
+    let id = state.selection.primary()?;
+    let filter = state.filter();
+    let (index, total) = engine.position(&filter, state.sort, id)?;
+    let count = total.min(5);
+    let first = index.saturating_sub(1).saturating_sub(count / 2).min(total.saturating_sub(count));
+    let page = engine.page(&filter, state.sort, first, count);
+    if page.photos.is_empty() {
+        return None;
+    }
+    let strip = Rect::from_min_max(pos2(area.left(), area.bottom() - PHONE_FILM_H), area.right_bottom());
+    ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(125));
+    let active = 52.0;
+    let inactive = 42.0;
+    let slot = 58.0;
+    let gap = 6.0;
+    let row_width = count as f32 * slot + (count.saturating_sub(1)) as f32 * gap;
+    let mut x = strip.center().x - row_width / 2.0;
+    let mut chosen = None;
+    for photo in &page.photos {
+        let current = photo.id == id;
+        let size = if current { active } else { inactive };
+        let rect = Rect::from_center_size(pos2(x + slot / 2.0, strip.center().y), vec2(size, size));
+        let response = ui.allocate_rect(rect, Sense::click());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 6.0, Color32::from_black_alpha(120));
+        match thumbs.sharp_or_blur(ui.ctx(), photo, 256) {
+            Some((texture, _tier)) => {
+                let uv = cover_uv(texture.size_vec2(), rect.size());
+                painter.image(texture.id(), rect, uv, Color32::WHITE);
+            }
+            None => {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    truncate(&photo.name, 9),
+                    t.font(7.5),
+                    Color32::from_white_alpha(180),
+                );
+            }
+        }
+        if current {
+            painter.rect_stroke(rect.expand(1.0), 7.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+        }
+        crate::a11y::label_widget(ui, &response, egui::Role::Button, &photo.name, current);
+        if response.clicked() {
+            chosen = Some(photo.id);
+        }
+        x += slot + gap;
+    }
+    chosen
 }
 
 fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
@@ -6811,6 +7028,13 @@ fn open_detail(state: &mut UiState) {
     state.compare = None;
     state.view = View::Detail;
     state.right_tab = RightTab::Details;
+    // A phone opens the viewer with its chrome showing, as the old app did; the first frame stamps
+    // the deadline, so this does not need the frame's clock.
+    if on_phone(state) {
+        state.photo_chrome = true;
+        state.photo_chrome_until = None;
+        state.photo_more_open = false;
+    }
 }
 
 /// The photograph a compare should put beside the primary.
@@ -15559,10 +15783,24 @@ mod tests {
         thumbs: &mut Thumbnails,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Vec<Action>) {
+        phone_frame_at(ctx, state, engine, thumbs, None, events)
+    }
+
+    /// One frame at a chosen egui time, so a viewer strip that hides itself can be tested without
+    /// sleeping: the deadline is in egui seconds, and a frame four seconds later is a real lapse.
+    fn phone_frame_at(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        time: Option<f64>,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
         let mut actions = Vec::new();
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(PHONE_SCREEN),
+                time,
                 events,
                 ..egui::RawInput::default()
             },
@@ -15892,8 +16130,16 @@ mod tests {
             let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) else {
                 continue;
             };
-            if let Some(label) = node.label() {
-                reached.push(label.to_owned());
+            // A static label is named by its value in AccessKit, not its label; the frame's own
+            // position text ("3 of 412") is exactly that kind of node.
+            let spoken = node.label().map(str::to_owned).or_else(|| {
+                (node.role() == egui::accesskit::Role::Label)
+                    .then(|| node.value())
+                    .flatten()
+                    .map(str::to_owned)
+            });
+            if let Some(label) = spoken {
+                reached.push(label);
             }
             if action_leaf(node) {
                 continue;
@@ -31116,7 +31362,11 @@ mod tests {
         let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let spoken = spoken_labels(&output);
         assert!(
-            !spoken.iter().any(|label| label == "More"),
+            !spoken.iter().any(|label| label == "Library"
+                || label == "For You"
+                || label == "Cull"
+                || label == "Places"
+                || label == "Insights"),
             "the phone's tab bar is gone while a photo is looked at: {spoken:?}"
         );
         assert!(
@@ -31134,6 +31384,161 @@ mod tests {
         let at = pos2(((back.x0 + back.x1) / 2.0) as f32, ((back.y0 + back.y1) / 2.0) as f32);
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert_eq!(state.view, View::Library, "Back returns to the grid (at {at:?})");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A viewer's chrome is the picture's guest: tap to call it, tap to send it away, and it leaves
+    /// on its own after a few seconds; the filmstrip it brings is where the next photograph is chosen.
+    ///
+    /// Slice two of decision 6. The handoff source's viewer.tsx starts its chrome visible, toggles it
+    /// on a tap of the picture (one finger, 8 points of slop) after CHROME_TAP_DELAY, and keeps the
+    /// filmstrip in the bottom chrome. The owner's paragraph adds the timeout and the position label;
+    /// the strips are removed, not yet cross-faded, which is the polish this slice leaves open.
+    #[test]
+    fn the_phones_viewer_strips_fade_and_a_thumb_pages() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-strips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-strips");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        // Position text goes through `fmt`, which isolates a value that must hold its direction
+        // inside right-to-left text; compare the words without those marks.
+        let plain = |text: &str| -> String { text.chars().filter(|ch| !matches!(ch, '\u{2068}' | '\u{2069}')).collect() };
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+
+        // Opening a photograph shows its strips for the first few seconds, as the old app did.
+        let (first, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first_spoken: Vec<String> = spoken_labels(&first).iter().map(|label| plain(label)).collect();
+        assert!(
+            first_spoken.iter().any(|label| label == "1 of 3"),
+            "the top strip names the position: {first_spoken:?}"
+        );
+        assert!(
+            first_spoken.iter().any(|label| label == "More"),
+            "the top strip carries one overflow: {first_spoken:?}"
+        );
+        assert!(
+            first_spoken.iter().any(|label| label == "IMG_0002.jpg"),
+            "the bottom strip is a filmstrip: {first_spoken:?}"
+        );
+
+        // One tap on the photograph itself stands the strips down; the picture and its name remain.
+        let picture = pos2(PHONE_CONTENT.center().x, 420.0);
+        let (hidden, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        let hidden_spoken: Vec<String> = spoken_labels(&hidden).iter().map(|label| plain(label)).collect();
+        for gone in ["Back to the grid", "1 of 3", "More", "IMG_0002.jpg"] {
+            assert!(
+                !hidden_spoken.iter().any(|label| label == gone),
+                "{gone} is not painted once the strips fade: {hidden_spoken:?}"
+            );
+        }
+        assert!(
+            hidden_spoken.iter().any(|label| label.contains("Preview of IMG_0001.jpg")),
+            "the photograph stays, and stays named: {hidden_spoken:?}"
+        );
+
+        // Another tap calls them back.
+        let (shown, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        let shown_spoken: Vec<String> = spoken_labels(&shown).iter().map(|label| plain(label)).collect();
+        assert!(
+            shown_spoken.iter().any(|label| label == "Back to the grid")
+                && shown_spoken.iter().any(|label| label == "1 of 3")
+                && shown_spoken.iter().any(|label| label == "More"),
+            "a second tap reveals the strips again: {shown_spoken:?}"
+        );
+
+        // The filmstrip is a way to the next frame, not decoration.
+        let thumb = spoken_node(&shown, "IMG_0002.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the filmstrip names its frames: {shown_spoken:?}"));
+        let thumb_at = pos2(((thumb.x0 + thumb.x1) / 2.0) as f32, ((thumb.y0 + thumb.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, thumb_at);
+        assert_eq!(state.selection.primary(), Some(ids[1]), "the thumb pages the viewer");
+        let (second, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let second_spoken: Vec<String> = spoken_labels(&second).iter().map(|label| plain(label)).collect();
+        assert!(
+            second_spoken.iter().any(|label| label == "2 of 3"),
+            "the top strip follows the frame: {second_spoken:?}"
+        );
+
+        // No tap for four seconds is the fade.
+        let (faded, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(4.0), Vec::new());
+        let faded_spoken: Vec<String> = spoken_labels(&faded).iter().map(|label| plain(label)).collect();
+        assert!(
+            !faded_spoken.iter().any(|label| label == "Back to the grid" || label == "2 of 3"),
+            "the strips leave on their own: {faded_spoken:?}"
+        );
+
+        // The overflow is one control with real work behind it: Export writes a copy and leaves the
+        // original alone. It is reached after a tap that calls the chrome back.
+        let (again, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        let again_spoken: Vec<String> = spoken_labels(&again).iter().map(|label| plain(label)).collect();
+        let more = spoken_node(&again, "More")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the overflow is named: {again_spoken:?}"));
+        let more_at = pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more_at);
+        // The card is a menu, not another strip: it stays until it is used, even past the strip's
+        // three seconds. The deadline resumes when it closes.
+        let (linger, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(5.0), Vec::new());
+        let linger_spoken: Vec<String> = spoken_labels(&linger).iter().map(|label| plain(label)).collect();
+        assert!(
+            linger_spoken.iter().any(|label| label == "Back to the grid") && linger_spoken.iter().any(|label| label == "Export…"),
+            "an open overflow does not time out: {linger_spoken:?}"
+        );
+        let export = spoken_node(&linger, "Export…")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the overflow names its row: {linger_spoken:?}"));
+        let export_at = pos2(((export.x0 + export.x1) / 2.0) as f32, ((export.y0 + export.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, export_at);
+        assert!(state.export_open, "the overflow's Export row opens the export page");
+        state.export_open = false;
+
+        // Back still leaves, and the frame the person had chosen is still selected behind the grid.
+        let (leaving, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        let leaving_spoken: Vec<String> = spoken_labels(&leaving).iter().map(|label| plain(label)).collect();
+        let back = spoken_node(&leaving, "Back to the grid")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the way out is back: {leaving_spoken:?}"));
+        let back_at = pos2(((back.x0 + back.x1) / 2.0) as f32, ((back.y0 + back.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, back_at);
+        assert_eq!(state.view, View::Library, "Back returns to the grid");
+        assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

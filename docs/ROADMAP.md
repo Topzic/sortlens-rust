@@ -2250,9 +2250,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
-    servers. Its reference-app source audit is pending macOS access; the screenshots are visual evidence,
-    not a complete feature inventory. The entries below record the existing implementation, not completion
-    of the replacement. Current remote transport is plaintext and must not be exposed to the Internet.
+    servers. Its reference-app source is readable as of 2026-11-29 and the M0 audit is underway; the
+    screenshots are visual evidence, not a complete feature inventory. The entries below record the existing
+    implementation, not completion of the replacement. Current remote transport is plaintext and must not be
+    exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.
@@ -2921,8 +2922,35 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     Detail", …]`; it now taps the cell named `IMG_0001.jpg`, finds `More` and `Previous`/`Next` absent,
     `Back to the grid` on the phone, and the view back at `View::Library` after pressing it. Verified on the
     booted iPhone 17 simulator: a Maestro tap opened the viewer and a tap on `Back to the grid` returned to
-    the Library. Still open: the fading strip, the Info sheet, paging and zoom, and a thumb's multi-select
-    gesture now that a tap opens.
+    the Library.
+  - **Shipped 2026-11-29 (the viewer's strips and filmstrip):** `UiState` now carries `photo_chrome`,
+    `photo_chrome_until` and `photo_more_open`. The first visible frame stamps a three-second egui-time
+    deadline, the host is asked for that frame, and both strips hide when it passes. The translucent top
+    strip holds a glass `Back` named `Back to the grid`, the frame's position from `Engine::position`
+    (`1 of 3`, through the catalogue's `{position} of {total}`), and one `More` circle. The bottom strip is
+    a five-slot filmstrip around the selected frame — 52-point active, 42-point neighbours, each named by
+    its file — and tapping a thumb pages the selection. A tap on the picture toggles the strips and keeps
+    the selection; `More` → `Export…` opens the real export page with that frame in `export_ids`. An open
+    overflow is exempt from the deadline, and closing it starts a fresh three seconds. The
+    handoff's `viewer.tsx` starts its chrome visible, toggles it after `CHROME_TAP_DELAY` (260 ms, 8 points
+    of slop) and draws 54/40-point filmstrip thumbs; the three-second timeout and the position label are
+    the owner's additions. Red first: `the top strip names the position: ["Back to the grid", "Preview of
+    IMG_0001.jpg"]`; `the_phones_viewer_strips_fade_and_a_thumb_pages` now hides and reveals the strips on
+    taps, pages to `IMG_0002.jpg` with `2 of 3`, hides them at `time = 4.0`, opens `More` and at `time = 5.0`
+    still finds `Back` and `Export…`, taps `Export…`, and presses `Back to the grid` to find `View::Library`
+    with the second frame still selected. The slice-one
+    test now proves the tab bar absent by its own names (`Library`, `For You`, `Cull`, `Places`, `Insights`)
+    rather than the literal `More`, which the viewer legitimately carries. Verified on the booted iPhone 17
+    simulator (iOS 27.0): the viewer opened with `Back`, `1 of 6` and five thumbs; a tap on the picture
+    revealed the strips after they hid; `final-white.jpg` paged to `2 of 6` with the white frame active; a
+    four-second wait left the clean picture; `More` stayed open past five seconds and closing it restarted
+    the three-second clock; `More` → `Export…` opened the real Export page (`1 photo(s)`, `Original`); `Back
+    to the grid` returned with `final-white.jpg` selected. Gates: 316 `sortlens-ui` tests,
+    clippy `-D warnings`, the fmt check, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask mobile ios`,
+    `cargo xtask mobile android` (NDK 26.3) and `cargo xtask ios sim`. Still open: the hide is not yet a
+    cross-fade; there is no date/place chip; the
+    filmstrip is five frames rather than scrollable; the Info sheet, swipe paging, the review row and zoom are
+    slices 3–5; a thumb's multi-select gesture still needs deciding.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the
