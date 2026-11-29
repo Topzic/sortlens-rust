@@ -1267,6 +1267,10 @@ pub struct UiState {
     /// beside its glyphs, so the glyph opens this instead: one field the width of the phone, with
     /// `Cancel` to put it away and clear what it typed.
     pub phone_search: bool,
+    /// Whether the phone's Albums page is up: the folders and collections the library holds, which
+    /// the reference app's own tab leads with. The phone keeps four destinations in its bar, so
+    /// `More` opens this page and the page stands the shell down like every other phone page.
+    pub phone_albums: bool,
     /// Where the search field was drawn last frame, so the palette hangs under it.
     pub palette_anchor: Option<egui::Rect>,
     /// The user's shortcut sets; the active one is what the runtime keymap loads.
@@ -1409,6 +1413,7 @@ impl UiState {
             palette_focus: false,
             focus_search: false,
             phone_search: false,
+            phone_albums: false,
             palette_anchor: None,
             profiles: Profiles::default(),
             keys: keymap::build(Overrides::new()),
@@ -1763,6 +1768,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         // A window that grows past the phone has the bar's own field again, so the screen it needed
         // goes away rather than hiding a desktop behind a phone-only sheet.
         state.phone_search = false;
+        state.phone_albums = false;
     }
     // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
     // opening search, growing past the phone, or a back gesture puts the mode away. The run itself
@@ -2015,6 +2021,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.photo_info_open && photo_mode(state) {
         photo_info_page(ui, state, t, engine, thumbs, actions);
     }
+    // The Albums browser is a phone page, so it paints nothing on a desktop window even if the
+    // flag outlived the phone's width; `show` clears it on the frame the window grows.
+    if state.phone_albums {
+        phone_albums_page(ui, state, t, engine);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -2093,6 +2104,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || receipt
         || moved
         || (state.photo_info_open && photo_mode(state))
+        || state.phone_albums
         || state.tag_edit.is_some()
         || state.quit_open
         || state.settings_open
@@ -2175,6 +2187,10 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.about_open {
         state.about_open = false;
+        return true;
+    }
+    if state.phone_albums {
+        state.phone_albums = false;
         return true;
     }
     if state.settings_open {
@@ -3561,6 +3577,25 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
                 chosen = Some(view);
                 ui.close();
             }
+        }
+        // Albums is a page rather than a `View`: its rows open a folder or a collection in the
+        // grid, while the bar's four destinations stay the destinations they were.
+        ui.add_space(4.0);
+        ui.separator();
+        let albums = ui.add(
+            Button::image_and_text(
+                crate::icons::image(crate::icons::Icon::Layers, 13.0),
+                RichText::new(tl!("Albums")).size(12.0),
+            )
+            .image_tint_follows_text_color(true)
+            .min_size(vec2(width.max(170.0) - 8.0, 40.0))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE),
+        );
+        a11y::label_widget(ui, &albums, egui::Role::Button, tl!("Albums"), false);
+        if albums.clicked() {
+            state.phone_albums = true;
+            ui.close();
         }
         // The library is a page at a time, so the end of what the phone holds is a request, not a
         // dead end. A page in flight replaces the page rows with the one that stops it; a library
@@ -13997,6 +14032,114 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
         });
 }
 
+/// What the Albums page opens: a folder the library indexes, or a named collection over it.
+///
+/// The choice is read after the page has painted, because a page cannot close itself from inside
+/// its own body: [`dialog_page`] owns the flag for the frame.
+enum AlbumScope {
+    Folder(String, sortlens_engine::FolderMark),
+    Collection(sortlens_engine::Collection),
+}
+
+/// The phone's Albums browser: the folders and collections the library already holds.
+///
+/// The handoff's `(tabs)/albums.tsx` is the reference: a screen whose own sections lead with the
+/// folders that hold the photographs and the collections named over them, each row carrying its
+/// count and opening the grid scoped to it. The server-only sections the audit also found — people,
+/// places, media types and keywords — wait for the remote client and their own audits; these two are
+/// the local half the phone can open today. The page is reached from `More` because the bar keeps
+/// four destinations, and it stands the shell down like every other phone page.
+fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.phone_albums;
+    let mut chosen = None;
+    dialog_page(ui, t, tl!("Albums"), "phone_albums", &mut open, |ui| {
+        albums_page_body(ui, t, state, engine, &mut chosen);
+    });
+    state.phone_albums = open;
+    match chosen {
+        Some(AlbumScope::Folder(root, mark)) => {
+            state.collection_filter = None;
+            state.folder.clear();
+            state.root = Some(root);
+            state.all_photos_selected = false;
+            // A folder returns to how it was being browsed — the same rule the sidebar row follows.
+            let (sort, search) = folder_scope(&mark, state.library_sort);
+            state.sort = sort;
+            state.search = search;
+            state.view = View::Library;
+            state.phone_albums = false;
+        }
+        Some(AlbumScope::Collection(collection)) => {
+            state.root = None;
+            state.folder.clear();
+            state.collection_filter = Some(collection.id);
+            state.sort = collection.sort.as_deref().map(Sort::parse).unwrap_or(Sort::Natural);
+            state.search = collection.search.clone().unwrap_or_default();
+            state.view = View::Library;
+            state.phone_albums = false;
+        }
+        None => {}
+    }
+}
+
+/// The two lists the Albums page shows, each headed with how much it holds.
+fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, chosen: &mut Option<AlbumScope>) {
+    let marks = engine.folder_marks();
+    // The handoff's `sortedFolders` puts favourites first, then the name a person reads, so a pinned
+    // shoot is at the top of the page rather than wherever the index happens to hold it.
+    let favourite = |root: &str| marks.get(&sortlens_engine::folder_key(root)).is_some_and(|mark| mark.favourite);
+    let mut volumes = engine.root_volumes();
+    volumes.sort_by(|a, b| {
+        favourite(&b.root)
+            .cmp(&favourite(&a.root))
+            .then_with(|| folder_name(&a.root).to_lowercase().cmp(&folder_name(&b.root).to_lowercase()))
+    });
+    albums_heading(ui, t, tl!("Folders"), volumes.len());
+    if volumes.is_empty() {
+        hint(ui, t, tl!("No folders yet. Add one to index a shoot."));
+    }
+    for volume in &volumes {
+        let root = volume.root.clone();
+        let (count, _) = folder_row_count(volume.mounted, volume.photos);
+        let key = sortlens_engine::folder_key(&root);
+        let mark = marks.get(&key).cloned().unwrap_or_default();
+        let name = format!("{}{}", if mark.favourite { "★ " } else { "" }, folder_name(&root));
+        let selected = state.root.as_deref() == Some(root.as_str());
+        if nav_row(ui, t, crate::icons::Icon::Folder, &name, &count, selected).clicked() {
+            *chosen = Some(AlbumScope::Folder(root, mark));
+        }
+    }
+    ui.add_space(14.0);
+    let collections = engine.collections();
+    albums_heading(ui, t, tl!("Collections"), collections.len());
+    if collections.is_empty() {
+        hint(ui, t, tl!("Collect photos into named sets without moving them."));
+    }
+    for collection in collections {
+        let selected = state.collection_filter == Some(collection.id);
+        let name = format!("{}{}", if collection.favourite { "★ " } else { "" }, collection.name);
+        let count = format_count(collection.len() as u64);
+        if nav_row(ui, t, crate::icons::Icon::Layers, &name, &count, selected).clicked() {
+            *chosen = Some(AlbumScope::Collection(collection));
+        }
+    }
+}
+
+/// One section's heading with its count at the far end, so the page says how much it holds before
+/// the rows do.
+fn albums_heading(ui: &mut Ui, t: &Tokens, title: &str, count: usize) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(12.5).strong().color(t.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format_count(count as u64)).size(11.0).color(t.text_faint));
+        });
+    });
+    ui.add_space(2.0);
+}
+
 /// The viewer's Info sheet: the facts, keywords, suggestions and histogram the desktop footer
 /// paints under the photograph, on a page of the phone's own.
 ///
@@ -17313,7 +17456,7 @@ mod tests {
             .center();
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
         let (after, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus"] {
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Albums"] {
             assert!(label_at(&after, word).is_some(), "the menu behind More still holds {word}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -17397,9 +17540,111 @@ mod tests {
             .filter(|(id, _)| seen.contains(id))
             .filter_map(|(_, node)| node.label().map(str::to_owned))
             .collect();
-        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus"] {
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Albums"] {
             assert!(labels.iter().any(|label| label == word), "the menu names {word}: {labels:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page lists the folders and collections the library holds, and a tap
+    /// opens the grid scoped to one.
+    ///
+    /// The handoff's `(tabs)/albums.tsx` leads with Folders and Collections, each row carrying its
+    /// count and opening the grid scoped to it. This is the phone's local half of that screen:
+    /// `More` carries the page, the page stands the shell down, and the row a person taps becomes
+    /// the library's scope. The server-only sections wait for the remote client's audit.
+    #[test]
+    fn the_phones_albums_page_lists_scopes_and_opens_one() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-albums");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        let collection = engine.create_collection("Field notes").expect("collection");
+        assert_eq!(engine.add_to_collection(&ids[..1], collection).expect("add"), 1);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(state.phone_albums, "the row opens the page");
+        for word in ["Albums", "Folders", "Collections"] {
+            assert!(says(&page, word), "the page names {word}: {:?}", spoken_labels(&page));
+        }
+        assert!(
+            says(&page, "Field notes, 1"),
+            "the collection carries its count: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(says(&page, "photos, 3"), "the folder carries its count: {:?}", spoken_labels(&page));
+        assert!(
+            !says(&page, "Library"),
+            "the page stands the bar and grid down: {:?}",
+            spoken_labels(&page)
+        );
+
+        // A tap on the collection opens it in the grid, with the folder scope left behind.
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Field notes, 1"));
+        assert!(!state.phone_albums, "opening the scope puts the page away");
+        assert_eq!(state.collection_filter, Some(collection));
+        assert_eq!(state.root, None, "a collection is the whole library's, not one folder's");
+        assert_eq!(state.view, View::Library);
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(says(&grid, "IMG_0001.jpg"), "the grid holds the collection's one photo");
+        assert!(!says(&grid, "IMG_0002.jpg"), "and not the rest: {:?}", spoken_labels(&grid));
+
+        // Reopening and choosing the folder scopes the grid to all three and drops the collection.
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let albums = label_at(&menu, "Albums").expect("More still offers Albums").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(state.phone_albums);
+        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "photos, 3"));
+        assert!(!state.phone_albums);
+        assert_eq!(state.collection_filter, None, "the folder scope replaces the collection's");
+        assert_eq!(state.root.as_deref(), Some(dir.join("photos").to_string_lossy().as_ref()));
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 3);
+
+        // The system back key closes the page rather than reaching the grid behind it.
+        state.phone_albums = true;
+        let (_, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!state.phone_albums, "Escape puts the page away");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

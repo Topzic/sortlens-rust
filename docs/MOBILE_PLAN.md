@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc, but the album hierarchy, search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited (the Library tab's `TimelineGallery` joined the audited set on 2026-11-29). Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, but search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -66,8 +66,9 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   unbuilt here, and the Rust sheet prints facts the handoff card does not (kind, folder, rating, flag,
   label, status). The grid's selection semantics are audited under decision 6's (7) entry below. The
   album/folder grid route's filter and source behavior and the Library tab's `TimelineGallery` date
-  sections are audited in the next two bullets; the album hierarchy, search ranking, For You, places,
-  stats, the data model, the backend protocol, settings and migration are still unaudited. This screen is what decision 6's viewer is
+  sections are audited in the next two bullets; the album hierarchy is audited in the one after them, and
+  search ranking, For You, places, stats, the data model, the backend protocol, settings and migration are
+  still unaudited. This screen is what decision 6's viewer is
   matched against.
   - **The album/folder grid route audited (2026-11-29).** `ios-app/app/grid.tsx` is the
     folder/album/recycle-bin grid (`/grid`), separate from the Library tab. Its data is the
@@ -130,6 +131,38 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     banner (partial); the four zoom levels → the phone has none of them (gap, M4). Because this screen's
     source is its server, its audit says nothing about how the local library pages; that is the phone's own
     `photos_page` cursor, recorded under M3 above.
+  - **The album hierarchy audited (2026-11-29): `albums.tsx` is a server-backed directory, and its album
+    detail is the grid.** `ios-app/app/(tabs)/albums.tsx` (766 lines) is the Albums tab. Its data is the
+    handoff server: `load()` awaits `api.listCollections()`, `api.listFolders()`, `api.listTags({limit: 40})`
+    and `api.listPhoneAlbums()` — the last caught to `{configured: false}` when the Mac has no iPhone-album
+    folder — plus `getAutoUploadMode()` and `getAutoUploadAlbumId()` from device storage; a failure paints
+    its message and pull-to-refresh re-runs `load()`. The header is a 28 pt `Albums` title over
+    `albumSubtitle` ("1 Folder · 1 Collection", pluralised, `·` only when collections exist), with the
+    ellipsis as its only control. **Folders:** `sortedFolders` puts `is_favorite` first, then `label || path`
+    case-insensitive; a row titles `label || path's last segment`, subtitles `"{count} items · {path}"`,
+    badges `Offline` when `is_accessible === false` and greys its tint, and opens `/grid` with
+    `folder_ids`, `count`, `title` and `back_title: 'Albums'`; empty reads `No folders yet`. **Collections:**
+    server order, `"{count} items"`, opening `/grid` with `collection_id`. **People & Places:** `People`
+    ("Review face groups and add names") pushes `/people`; `Places` ("Photos with GPS") pushes `/places`.
+    **Media Types:** `Photos` (`image`), `RAW` (`raw`) and `Videos` (`video`) open `/grid` with `media_type`.
+    **Utilities:** `Stats` (`/stats`), `Swipe` (`/swipe`), `Favorites` (`rating_min: 1`), `Recents`
+    (`sort: exif_date`, `order: desc`), `Picks` (`flag: pick`) and `Recycling Bin` (`flag: reject`).
+    **Keywords:** one chip per tag from the first 40, with `usage_count`, opening `/grid` with
+    `tags_filter`; empty reads `No tags yet`. There is no `album/[id]` route: every album row is the
+    already-audited `grid.tsx`, so the album detail is the grid scoped by `folder_ids`/`collection_id`.
+    The ellipsis opens `AlbumsOverflowMenu.tsx`: Create Album, Create Collection, Upload Photos, then
+    `Auto Upload` (Off / Upload and Keep / Upload and Remove) as checkmarked rows. Creating an album first
+    asks the Mac (`listPhoneAlbums().configured`) and otherwise explains where to add the folder; naming
+    is iOS `Alert.prompt` (`promptName`); `createPhoneAlbum` creates a **folder on the Mac**, not a
+    collection. Uploads use PHPicker (50 at a time) into a chosen folder, optionally deleting the originals;
+    auto-upload persists a mode and album and registers a background task. **Mapped here:** the phone's
+    `Albums` page (`phone_albums_page`, reached from `More`) carries the local half — Folders and
+    Collections, counts, favourites first and the grid scope each row opens — because those are what the
+    shared engine holds; it honours a collection's saved sort/search. **Gaps, explicit:** no People &
+    Places, Media Types, Utilities or Keywords rows; no create/upload/auto-upload menu; local roots and
+    collections rather than the server's `RegisteredFolder`/`Collection`; Favourites, Picks, Recents and
+    the Recycling Bin have no row of their own (their filters exist in the sidebar); media-type rows and
+    tag chips are unported. The page's evolution is tracked under M5 below.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -1216,6 +1249,22 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     permitted`, so M0 stays blocked; do not write its parity matrix from screenshots.
 - [ ] **M4 — Library and viewing.** Date-aware Years/Months/Days/All Photos and virtualized grid, counts, selection/filter and photo detail, matching the audited reference semantics. Define sort, time zone, missing dates, edits and media badges. Test pagination, 30k+ assets, bounded memory, fast scrolling, restoration and source switching; exercise representative taps and VoiceOver on device.
 - [ ] **M5 — Albums, Search and For You.** Implement reference-backed album hierarchy/counts, navigation and local/remote semantics; indexed, debounced search, recents/clear and useful empty/error states; memory and highlight cards with reproducible grouping and privacy-safe local processing. Test counts and results against known fixtures, permission changes and offline states, then verify the flows on device. Do not invent smart-album or search behavior before M0.
+  **Progress (2026-11-29): the first local rung of the album hierarchy is a phone page, not a squeezed
+  sidebar.** The audit above (`albums.tsx`) is the reference, and the phone's `More` now carries an `Albums`
+  page (`phone_albums_page` in `crates/ui/src/shell.rs`) that lists the engine's roots as **Folders** —
+  each row's count, with `· away` when the volume is not mounted, and a favourite star — and
+  `engine.collections()` as **Collections** with their counts, favourites first as that call returns them.
+  Tapping a row scopes the grid exactly as the sidebar does: a folder clears the collection, sets `root` and
+  restores its saved sort/search through `folder_scope`; a collection clears the root, sets
+  `collection_filter` and its saved `sort`/`search`; both land on `View::Library`. The page is a
+  `dialog_page` on the same terms as the viewer's, so it covers the shell and is modal in the tree; `Close`
+  and the system back close it, and `show()` clears the flag when the window widens so the desktop is
+  untouched. The red test `the_phones_albums_page_lists_scopes_and_opens_one` first failed to find `Albums`
+  in `More` and now reads the page's `Folders`, `Collections`, `Field notes, 1` and `photos, 3`, opens the
+  collection to one grid cell and the folder back to three, and closes on Escape. Still M5's: search, For
+  You, the handoff's server-only sections (People & Places, Media Types, Utilities, Keywords), the
+  create/upload/auto-upload menu and the server semantics, each after its own audit; the phone's people
+  and places pages remain M7/M5 work.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1242,8 +1291,11 @@ zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** —
 `Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
 system back drops it; drag-to-extend remains (the M2 progress above). **(8) done 2026-11-29** — an open
 page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back
-itself, so nothing behind it is reachable (the M2 progress above). **Next: the album hierarchy's audit** —
-`(tabs)/albums.tsx` and the album detail route — then search, For You, places, stats and the server client.
+itself, so nothing behind it is reachable (the M2 progress above). **The album hierarchy's audit landed
+2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
+collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **Next: the search
+tab's audit**, then For You, the album hierarchy's server-only sections (people, places, media types,
+keywords), places, stats and the server client.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1256,7 +1308,8 @@ desktop keeps select-then-double-click. (7) now starts a multi-photo run from a 
 `Select`, and dragging after that press to paint a range is what remains. The handoff folder now reads, so
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
-`TimelineGallery`, albums, search, For You, places, stats and the server client are the screens still to audit.
+`TimelineGallery` and `(tabs)/albums.tsx` are now audited there too; search, For You, places, stats, the
+server client and the albums page's server-only sections are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.
@@ -1386,6 +1439,27 @@ M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.ts
    screenshots` was not run (the known font-gap failure). Next: M0's
    album hierarchy audit (`(tabs)/albums.tsx` and the album detail route), then search, For You, places,
    stats and the server client; a real-device VoiceOver pass stays M10's.
+   **2026-11-29 (M0 album hierarchy; M5's Albums page):** the handoff folder reads, so the album
+   hierarchy is audited rather than inferred: `(tabs)/albums.tsx` is a server-backed directory (its
+   `load()` calls four list endpoints plus the stored auto-upload mode and album), with Folders and
+   Collections rows that open the already-audited `/grid` by `folder_ids`/`collection_id`, then People &
+   Places, Media Types, Utilities and Keywords sections, an ellipsis menu (create album/collection, upload,
+   auto-upload keep/remove) and no album route of its own — the details, and the gaps, are in M0 above.
+   The local half of that screen now ships as the phone's `Albums` page (`phone_albums_page`): Folders from
+   `engine.root_volumes()` (count, `· away` when unmounted, favourite star) and Collections from
+   `engine.collections()` (favourites first), each row selecting the same scope the sidebar selects and
+   landing on `View::Library`, reached from `More` and painted by `dialog_page` so it is modal in the tree.
+   The red test `the_phones_albums_page_lists_scopes_and_opens_one` could not find `Albums` in `More`; it
+   now reads the page's `Folders`/`Collections` and their counts, opens the collection to one grid cell and
+   the folder back to three, and closes on Escape. Gates this tick: 329 `sortlens-ui` tests, the full
+   `cargo xtask ci` exit 0 (fmt, workspace clippy `-D warnings`, workspace tests, and the layers/roots/
+   assets/fonts/version/attribution/a11y/docs/templates/workflows checks), `cargo xtask mobile ios` exit 0,
+   and `cargo fmt --all -- --check`. Not run: `cargo xtask mobile android` (this Mac's NDK still lacks
+   `aarch64-linux-android-clang`, as the previous tick found) and `cargo xtask screenshots` (the known
+   font-gap failure, and no committed baseline paints this page). The page is verified in the
+   `accesskit_update` the iOS host consumes, not in a simulator or device pass — the paired iPhone 15 is
+   still `unavailable`. Next: the search tab's audit, then For You, places, stats, the album page's
+   server-only sections and the server client; a real-device VoiceOver pass stays M10's.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

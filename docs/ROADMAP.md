@@ -2251,9 +2251,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
-    review, the Info sheet, the album/folder grid route and the Library tab's timeline, while albums, search,
-    For You, places, stats and the server client remain; the screenshots are visual evidence, not a complete
-    feature inventory. The entries below record the existing implementation, not completion of the replacement.
+    review, the Info sheet, the album/folder grid route, the Library tab's timeline and the Albums tab
+    (`(tabs)/albums.tsx`), while the albums page's server-only sections, search, For You, places, stats and
+    the server client remain; the screenshots are visual evidence, not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
@@ -3140,9 +3140,23 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     (328 passed), clippy `-D warnings`, fmt, the full `cargo xtask ci`, `cargo xtask snapshot` and
     `cargo xtask mobile ios`. Open: the page is modal by absence rather than a `Role::Dialog` container,
     and a real-device VoiceOver pass stays M10's.
-  - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the album hierarchy's audit (`(tabs)/albums.tsx` and the album detail route)
-    and then search, For You, places, stats and the server client; running the targets on a device (a machine with the
+  - **Shipped 2026-11-29 (the phone's Albums page; M0 album hierarchy):** `(tabs)/albums.tsx` is now
+    audited in `MOBILE_PLAN.md`: a server-backed directory whose Folders and Collections rows open
+    `/grid` with `folder_ids`/`collection_id` (there is no separate album route), and whose People &
+    Places, Media Types, Utilities and Keywords sections, create/upload menu and auto-upload settings are
+    recorded as gaps rather than copied. The local half ships: `UiState::phone_albums` and
+    `phone_albums_page` paint a `dialog_page` listing `engine.root_volumes()` (count, `· away` when the
+    volume is unmounted, favourite star) and `engine.collections()` (favourites first), and a row selects
+    the same scope the sidebar does — a folder restores `folder_scope`'s sort/search, a collection its
+    saved `sort`/`search`, both on `View::Library` — with the page reached from `More`. The test
+    `the_phones_albums_page_lists_scopes_and_opens_one` reads the page from the tree, opens the collection
+    to one cell and the folder back to three, and closes on Escape; red first, it could not find `Albums`
+    in `More`. Gates: `cargo test -p sortlens-ui --lib` (329), clippy `-D warnings`, fmt and the full
+    `cargo xtask ci`. Open: the server-only sections, media-type and tag rows, the create/upload/auto-upload
+    menu, and a real-device VoiceOver pass (M10).
+  - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
+    Keywords), its create/upload/auto-upload menu and the server client; the search tab's audit and then
+    For You, places and stats; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
