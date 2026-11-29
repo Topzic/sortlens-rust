@@ -2891,12 +2891,19 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `Save`, `Cancel`, `Rename`, `Apply…`, `Keep culling`, `Discard`, `Put them back`, `Recently
     Deleted` and `Done` from the window root, presses `Close` to shut each, and proves the receipt's Close
     clears the engine's receipt. Red first: `Rename collection names Close: ["IMG_0003.jpg", …, "Sortlens"]`.
-    **Open:** the shortcut editor and the suggest sheet are still windows (the editor is owned by its own widget and
-    the sheet hosts a results viewport, so both need a considered split); the page is not modal in the tree; the
+    **Open:** the shortcut editor is still a window (it is owned by its own widget, so it needs a considered
+    body split); the page is not modal in the tree; the
     language radios run off the right edge; a real device and a VoiceOver pass stay M10's.
+  - **Shipped 2026-11-29 (the phone's suggest sheet):** `suggest_dialog` in `crates/ui/src/shell.rs` now splits
+    into `suggest_body` and two hosts: the desktop's resizable 420-point window keeps its 320-point results
+    viewport, and a narrow screen paints the same body through the shared `dialog_page` (`phone_suggest`),
+    where the page's scroll is the results list and no nested viewport fights the thumb. `Suggest for the whole
+    library`, `Clear`, `Stop` and the header's `Close` are elements the iOS tree reaches. Red first:
+    `the_phones_suggest_sheet_is_a_page_the_tree_can_read` failed with `Suggested keywords names Close: [...]`;
+    it now walks the rows from the root and presses `Close` at its bounds.
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the two remaining phone dialogs' rows are one leaf each in the iOS accessibility
-    tree (the shortcut editor and the suggest sheet), so they need the page treatment Settings and the
+    once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
+    tree, so it needs the page treatment Settings, the suggest sheet and the
     seventeen above have now had; the open page
     still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge;

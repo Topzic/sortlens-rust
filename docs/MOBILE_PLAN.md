@@ -258,6 +258,24 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `cargo xtask mobile ios` and `cargo xtask mobile android` pass. **Not verified on the simulator:** the budget is 256 MiB, so watching a real
     eviction needs more than 256 MiB of disposable derivatives; that would test the filesystem, not the policy the
     unit tests pin. Real-device cache behaviour stays M10's acceptance work.
+  - **The phone's suggested-keywords sheet is a page (2026-11-29, M2 progress).** It was the last small
+    `egui::Window` on the phone besides the shortcut editor: `accesskit_ios` publishes a window's area as one
+    clickable leaf named after its title, so `Suggest for the whole library`, `Clear` and `Stop` were painted
+    and unreachable to VoiceOver and to Maestro, which finds what the tree names. `crates/ui/src/shell.rs` now
+    splits `suggest_dialog` into `suggest_body` plus two hosts: the desktop keeps the resizable 420-point
+    window and its 320-point results viewport, while a narrow screen paints the same body through the shared
+    `dialog_page` (salt `phone_suggest`), whose own scroll viewport is the results list — a nested bounded
+    scroll area would give a thumb two targets that fight and push the header's `Close` above a second
+    scrollbar. Red first: `the_phones_suggest_sheet_is_a_page_the_tree_can_read` failed with
+    `Suggested keywords names Close: ["Not now", "Add photos", …]` (the window leaf exposes no row); it passes
+    with the page, walks the pass button and `Close` from the root under iOS's leaf rule, and presses `Close`
+    at its bounds. Gates this tick: 314 `sortlens-ui` tests, the full `cargo xtask ci` (fmt, workspace clippy `-D warnings`, workspace tests,
+    and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks),
+    `cargo xtask snapshot` (every published output unchanged), and `cargo xtask mobile` for both the iOS
+    and Android targets (the NDK was found under the local Android SDK). Not run: `cargo xtask screenshots`
+    (the known font-gap failure, and no committed baseline paints a phone dialog). Xcode 27.2 and the booted
+    iPhone 17 simulator (iOS 27.0) are present; the paired iPhone 15 is `unavailable`, so the page is verified
+    in the tree `accesskit_winit` hands to iOS, not in a device pass.
 - [ ] **M3 — Local Photos source.** Bridge PhotoKit through a minimal, auditable platform layer; request read permission only on user action; handle denied, limited, granted and revoked access and changes from Settings. Page assets and albums, maintain stable local identifiers, preserve metadata and avoid copying originals by default. Add a bounded, cancelable thumbnail cache and detail loader; handle iCloud-only assets, videos, RAW/HEIC, permission changes and limited-selection updates honestly. Tests include simulator fixtures and a real device with a small user-approved test library; no deleting the user's assets.
   **Progress (2026-11-28): the page a relaunch resumes is the page paging stopped on.**
   `apps/sortlens-mobile/src/photos_page.rs` keeps the cursor — how many assets the pages attempted and the
@@ -853,6 +871,22 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    phone dialog). Xcode 27.2 (27B52) and the booted iPhone 17 simulator (iOS 27.0) are present; the paired
    iPhone 15 is `unavailable` and one Apple Development identity exists, so the pages are verified in the tree
    `accesskit_winit` hands to iOS, not in a device pass.
+   **2026-11-29 (M2, the suggest sheet):** the handoff folder still answers `ls:
+   ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM; Python's
+   `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays
+   unwritten; this tick did not invent one. The suggested-keywords sheet is now a page: its `Suggest for the whole
+   library`, `Clear`, `Stop` and header `Close` are elements the iOS tree reaches, and the page's own scroll
+   replaces the window's nested 320-point results box (M2 progress above). The next tickets in order: (i) the
+   shortcut editor is the last `egui::Window` on the phone; (ii) make the open page modal in the tree so the bar
+   and the grid behind it stop being reachable; (iii) wrap the language radios, which still run off the page's
+   right edge on one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay M10's.
+   Anything M0 needs still waits on access to the handoff folder. Gates this tick: 314 `sortlens-ui` tests, the full `cargo xtask ci` (fmt, workspace clippy `-D warnings`, workspace tests,
+    and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks),
+    `cargo xtask snapshot` (every published output unchanged), and `cargo xtask mobile` for both the iOS
+    and Android targets (the NDK was found under the local Android SDK). Not run: `cargo xtask screenshots`
+    (the known font-gap failure, and no committed baseline paints a phone dialog). Xcode 27.2 and the booted
+    iPhone 17 simulator (iOS 27.0) are present; the paired iPhone 15 is `unavailable`, so the page is verified
+    in the tree `accesskit_winit` hands to iOS, not in a device pass.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

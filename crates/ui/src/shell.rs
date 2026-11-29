@@ -13159,89 +13159,109 @@ fn keyword_packs(ui: &mut Ui, t: &Tokens, engine: &Engine, actions: &mut Vec<Act
 /// reviewed is the thing this panel exists to avoid.
 fn suggest_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let mut open = state.suggest_open;
-    dialog_window(tl!("Suggested keywords"))
-        .open(&mut open)
-        .resizable(true)
-        .collapsible(false)
-        .default_width(420.0)
-        .show(ui.ctx(), |ui| {
-            match engine.batch_progress() {
-                Some((done, total)) => {
-                    let share = if total == 0 { 1.0 } else { done as f32 / total as f32 };
-                    ui.add(
-                        egui::ProgressBar::new(share)
-                            .text(crate::i18n::fmt(
-                                "{done} of {total}",
-                                &[("done", &format_count(done as u64)), ("total", &format_count(total as u64))],
-                            ))
-                            .desired_width(300.0),
-                    );
-                    if ui.button(RichText::new(tl!("Stop")).size(12.0)).clicked() {
-                        actions.push(Action::CancelSuggest);
-                    }
-                    ui.label(
-                        RichText::new(tl!("Nothing is written while this runs."))
-                            .size(10.5)
-                            .color(t.text_faint),
-                    );
-                }
-                None => {
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new(tl!("Suggest for the whole library")).size(12.0)).clicked() {
-                            actions.push(Action::StartSuggest);
-                        }
-                        if !engine.batch_results().is_empty() && ui.button(RichText::new(tl!("Clear")).size(12.0)).clicked() {
-                            actions.push(Action::ClearSuggest);
-                        }
-                    });
-                    ui.label(
-                        RichText::new(tl!("Uses what each file says about itself and any keyword packs you switched on."))
-                            .size(10.5)
-                            .color(t.text_faint),
-                    );
-                }
-            }
-            ui.add_space(6.0);
-            ui.separator();
+    if state.narrow {
+        // A phone has no room for a floating window, and on iOS a window's own area is one leaf
+        // element that hides every row inside it (see `dialog_page`).
+        dialog_page(ui, t, tl!("Suggested keywords"), "phone_suggest", &mut open, |ui| {
+            suggest_body(ui, t, engine, actions, true);
+        });
+    } else {
+        dialog_window(tl!("Suggested keywords"))
+            .open(&mut open)
+            .resizable(true)
+            .collapsible(false)
+            .default_width(420.0)
+            .show(ui.ctx(), |ui| suggest_body(ui, t, engine, actions, false));
+    }
+    state.suggest_open = open;
+}
 
-            let results = engine.batch_results().to_vec();
-            if results.is_empty() {
-                ui.label(RichText::new(tl!("No proposals yet.")).size(11.0).color(t.text_faint));
-                return;
+/// The suggested-keywords rows, painted by the desktop window and by the phone's page.
+///
+/// `page_scrolls` is the phone's page, which takes over the results viewport: the page is already a
+/// scroll viewport, so nesting the window's bounded one would give a thumb two targets that fight
+/// and put the page's own `Close` above a second scrollbar. The desktop keeps its 320-point box.
+fn suggest_body(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>, page_scrolls: bool) {
+    match engine.batch_progress() {
+        Some((done, total)) => {
+            let share = if total == 0 { 1.0 } else { done as f32 / total as f32 };
+            ui.add(
+                egui::ProgressBar::new(share)
+                    .text(crate::i18n::fmt(
+                        "{done} of {total}",
+                        &[("done", &format_count(done as u64)), ("total", &format_count(total as u64))],
+                    ))
+                    .desired_width(300.0),
+            );
+            if ui.button(RichText::new(tl!("Stop")).size(12.0)).clicked() {
+                actions.push(Action::CancelSuggest);
             }
             ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "{n} photo(s) with something to suggest",
-                    &[("n", &format_count(results.len() as u64))],
-                ))
-                .size(11.0)
-                .color(t.text_muted),
+                RichText::new(tl!("Nothing is written while this runs."))
+                    .size(10.5)
+                    .color(t.text_faint),
             );
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (id, suggestions) in results {
-                    let name = engine
-                        .photo(id)
-                        .map(|photo| truncate(&photo.name, 32))
-                        .unwrap_or_else(|| format!("#{}", id.0));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(name).size(11.0).color(t.text_muted));
-                        for suggestion in suggestions {
-                            let line = suggestion.line_kind();
-                            let response = ui
-                                .add(Button::new(RichText::new(format!("+ {}", suggestion.tag)).size(10.5)).frame(false))
-                                .on_hover_text(crate::i18n::fmt(
-                                    "{percent} from {source} — clicking adds it",
-                                    &[("percent", &suggestion_percent(line.percent)), ("source", source_word(line.source))],
-                                ));
-                            if response.clicked() {
-                                actions.push(Action::AcceptSuggestion(id, suggestion.tag.clone()));
-                            }
-                        }
-                    });
+        }
+        None => {
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new(tl!("Suggest for the whole library")).size(12.0)).clicked() {
+                    actions.push(Action::StartSuggest);
+                }
+                if !engine.batch_results().is_empty() && ui.button(RichText::new(tl!("Clear")).size(12.0)).clicked() {
+                    actions.push(Action::ClearSuggest);
                 }
             });
-        });
-    state.suggest_open = open;
+            ui.label(
+                RichText::new(tl!("Uses what each file says about itself and any keyword packs you switched on."))
+                    .size(10.5)
+                    .color(t.text_faint),
+            );
+        }
+    }
+    ui.add_space(6.0);
+    ui.separator();
+
+    let results = engine.batch_results().to_vec();
+    if results.is_empty() {
+        ui.label(RichText::new(tl!("No proposals yet.")).size(11.0).color(t.text_faint));
+        return;
+    }
+    ui.label(
+        RichText::new(crate::i18n::fmt(
+            "{n} photo(s) with something to suggest",
+            &[("n", &format_count(results.len() as u64))],
+        ))
+        .size(11.0)
+        .color(t.text_muted),
+    );
+    let rows = |ui: &mut Ui| {
+        for (id, suggestions) in results {
+            let name = engine
+                .photo(id)
+                .map(|photo| truncate(&photo.name, 32))
+                .unwrap_or_else(|| format!("#{}", id.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(name).size(11.0).color(t.text_muted));
+                for suggestion in suggestions {
+                    let line = suggestion.line_kind();
+                    let response = ui
+                        .add(Button::new(RichText::new(format!("+ {}", suggestion.tag)).size(10.5)).frame(false))
+                        .on_hover_text(crate::i18n::fmt(
+                            "{percent} from {source} — clicking adds it",
+                            &[("percent", &suggestion_percent(line.percent)), ("source", source_word(line.source))],
+                        ));
+                    if response.clicked() {
+                        actions.push(Action::AcceptSuggestion(id, suggestion.tag.clone()));
+                    }
+                }
+            });
+        }
+    };
+    if page_scrolls {
+        rows(ui);
+    } else {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, rows);
+    }
 }
 
 /// A dialog opens in the middle of the window.
@@ -30760,6 +30780,38 @@ mod tests {
         let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
         phone_click(ctx, state, engine, thumbs, at);
         assert!(!is_open(state), "Close shuts {title} (at {at:?})");
+    }
+
+    /// The phone's suggested-keywords sheet is a page too.
+    ///
+    /// It was the last small `egui::Window` on the phone besides the shortcut editor:
+    /// `accesskit_ios` publishes a window's area as one clickable leaf named after its title, so
+    /// `Suggest for the whole library` was painted and unreachable to VoiceOver and to Maestro,
+    /// which finds what the tree names. Opening the sheet on the 402×874 phone must reach the pass
+    /// button and the header's Close from the root.
+    #[test]
+    fn the_phones_suggest_sheet_is_a_page_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-suggest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.suggest_open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            "Suggested keywords",
+            &["Close", "Suggest for the whole library"],
+            |state| state.suggest_open,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The phone's rename, keyword rename, cull summary and both receipts are pages too.
