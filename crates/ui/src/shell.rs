@@ -2020,7 +2020,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
         shortcuts_dialog(ui, state, t);
     }
     if state.shortcut_editor.is_some() {
-        shortcut_editor_dialog(ui, state, actions);
+        shortcut_editor_dialog(ui, state, t, actions);
     }
     if state.apply_open {
         apply_dialog(ui, state, t, engine);
@@ -14960,7 +14960,7 @@ fn localized_fixed_row(row: FixedRow) -> FixedRow {
 /// detection, named sets, and craft-keymap JSON import and export. It owns the keyboard while it
 /// is open, which is why `keyboard` and the palette's ⌘K step aside for it; a rebind applies to
 /// the runtime keymap the same frame, and OK hands the sets to the host to persist.
-fn shortcut_editor_dialog(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<Action>) {
+fn shortcut_editor_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
     let mut editor = state.shortcut_editor.take().unwrap_or_default();
     // One adapter for the frame, so the review and the dialog paint the same words.
     let text = CatalogText::new();
@@ -14977,10 +14977,32 @@ fn shortcut_editor_dialog(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<Ac
         }
     }
     let options = shortcut_editor_options();
-    let outcome = ShortcutsDialog::new(&mut state.keys, &text)
-        .sets(&mut state.profiles, keymap::BUILTINS)
-        .options(&options)
-        .show(ui.ctx(), &mut editor);
+    let mut outcome = None;
+    if state.narrow {
+        // A phone has no room for the editor's 640-point window, and `accesskit_ios` publishes a
+        // window's area as one clickable leaf, which hid the search and the footer's answers from
+        // VoiceOver and Maestro. The page's header is the title and the way out; the body is the
+        // same editor the desktop window hosts.
+        let mut open = true;
+        dialog_page(ui, t, tl!("Keyboard shortcuts"), "phone_shortcuts", &mut open, |ui| {
+            outcome = ShortcutsDialog::new(&mut state.keys, &text)
+                .sets(&mut state.profiles, keymap::BUILTINS)
+                .options(&options)
+                .ui(ui, &mut editor);
+        });
+        if !open {
+            ShortcutsDialog::new(&mut state.keys, &text)
+                .sets(&mut state.profiles, keymap::BUILTINS)
+                .options(&options)
+                .cancel(&mut editor);
+            outcome = Some(ShortcutOutcome::Cancel);
+        }
+    } else {
+        outcome = ShortcutsDialog::new(&mut state.keys, &text)
+            .sets(&mut state.profiles, keymap::BUILTINS)
+            .options(&options)
+            .show(ui.ctx(), &mut editor);
+    }
     match outcome {
         // Still open: keep the dialog state for the next frame.
         None | Some(ShortcutOutcome::Changed) => state.shortcut_editor = Some(editor),
@@ -32398,6 +32420,38 @@ mod tests {
             "Suggested keywords",
             &["Close", "Suggest for the whole library"],
             |state| state.suggest_open,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's shortcut editor is a page, so its search and answers are targets.
+    ///
+    /// It was the last `egui::Window` on a phone: `accesskit_ios`
+    /// publishes a window's area as one clickable leaf named after its title, so `Filter:`,
+    /// `Search:` and the footer's `OK`/`Cancel` were on the glass and unreachable to VoiceOver and
+    /// to Maestro, which finds what the tree names. Opening it on the 402×874 phone must put the
+    /// editor's own controls under a heading and let the header's `Close` shut the page.
+    #[test]
+    fn the_phones_shortcut_editor_is_a_page_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-shortcuts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.shortcut_editor = Some(DialogState::new());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            tl!("Keyboard shortcuts"),
+            &["Close", "Filter:", "Search:", "OK", "Cancel"],
+            |state| state.shortcut_editor.is_some(),
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

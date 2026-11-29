@@ -2250,10 +2250,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
-    servers. Its reference-app source is readable as of 2026-11-29 and the M0 audit is underway; the
-    screenshots are visual evidence, not a complete feature inventory. The entries below record the existing
-    implementation, not completion of the replacement. Current remote transport is plaintext and must not be
-    exposed to the Internet.
+    servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
+    review, the Info sheet and the album/folder grid route, while the Library tab's timeline, albums, search,
+    For You, places, stats and the server client remain; the screenshots are visual evidence, not a complete
+    feature inventory. The entries below record the existing implementation, not completion of the replacement.
+    Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.
@@ -3090,10 +3091,24 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     ticked one and left again. Open: a drag after
     the press does not paint a range (the handoff's `idsInGlobalRange` in `TimelineGallery.tsx`), and the
     selection's overflow menu is not built.
+  - **Shipped 2026-11-29 (the shortcut editor is a page):** the last `egui::Window` on a phone is gone.
+    `shortcut_editor_dialog` chooses `dialog_page` when `state.narrow` and paints the same
+    `ShortcutsDialog::ui` body — rebinding, conflict checks, named sets and JSON import/export — under a
+    52-point header whose localized `Keyboard shortcuts` is a `Role::Heading` and whose 44-point `Close`
+    is a named button; `Close` cancels the edit, and the desktop keeps `show`. The old window was a single
+    clickable leaf in `accesskit_ios`, so no control inside it was reachable; the new test
+    `the_phones_shortcut_editor_is_a_page_the_tree_can_read` opens it directly on the 402×874 phone,
+    checks the heading and reaches `Close`, `Filter:`, `Search:`, `OK` and `Cancel` from the window root,
+    then presses `Close` and sees the state cleared. Red first: `Keyboard shortcuts` was a window with no
+    `Close`. Gates: full `cargo test -p sortlens-ui` (326 passed), `cargo clippy -p sortlens-ui
+    --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`, and
+    `cargo xtask mobile ios` building the host. Open: the page is not yet modal in the tree, and the
+    language radios still run past the phone's right edge. The album/folder `grid.tsx` route was also
+    audited from source this tick: its
+    browse is server-backed, its visible filter sheet is only two sorts, and its drag selection and
+    selection overflow remain unported; the Library tab's `TimelineGallery` is the next M0 screen.
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
-    tree, so it needs the page treatment Settings, the suggest sheet and the
-    seventeen above have now had; the open page
+    once M5's albums exist; the open page
     still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the

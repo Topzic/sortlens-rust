@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: the first bounded audit (the project's shape and the viewer's screen, below under M0) is in this doc, but the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen (the grid, albums, search, For You, places, stats, the swipe review, the server client), writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc, but the Library tab's `TimelineGallery`, the album hierarchy, search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -64,9 +64,31 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   suggested keywords; those rows come from this repo's desktop footer, which the phone's sheet now also
   carries. Editing a date or a location is an HTTP `PATCH` to the handoff's backend, so that path is
   unbuilt here, and the Rust sheet prints facts the handoff card does not (kind, folder, rating, flag,
-  label, status). The grid's selection semantics are audited under decision 6's (7) entry below; not yet
-  audited: its filter semantics, the album hierarchy, search ranking, the data model, the backend protocol,
-  settings and migration. This screen is what decision 6's viewer is matched against.
+  label, status). The grid's selection semantics are audited under decision 6's (7) entry below. The
+  album/folder grid route's filter and source behavior is audited next; the Library tab's
+  `TimelineGallery` date sections, the album hierarchy, search ranking, the data model, the backend
+  protocol, settings and migration are still unaudited. This screen is what decision 6's viewer is
+  matched against.
+  - **The album/folder grid route audited (2026-11-29).** `ios-app/app/grid.tsx` is the
+    folder/album/recycle-bin grid (`/grid`), separate from the Library tab. Its data is the
+    handoff's server, not the phone's Photos library: `useBrowse(browseParams)` reads
+    `collection_id`, `face_group_id`, `folder`, `folder_ids`, `tags_filter`, `media_type`,
+    `rating_min`, `flag`, `sort`, `order`, `search`, `group_level`, `group_key` and
+    `direct_only` (lines 138–170), and thumbnails travel through `AuthImage`/`viewerSessions`.
+    The visible filter sheet (862–899) offers only two sorts — "Date Captured · Newest first"
+    (tap again for oldest) and "Sort by Recently Added" — although those filter route params can
+    arrive from elsewhere; the sheet itself cannot set rating, flag, tag, media or date range.
+    Entry/exit is the back pill or chevron (733–758), and `PhotoGrid` supports pull-to-refresh,
+    load-more, subfolder rows, a slideshow, share, add-to-album, a `Select`/`Cancel` run, tap and
+    drag selection, and a recycle bin with restore-all/delete-all behind the overflow. Evidence is
+    source reading only; no handoff build was run and no owner data or credentials were read.
+    Parity matrix (handoff → Rust phone today): remote server browse → local engine only, no phone
+    server browser (gap, M8); route filters and two sorts → local filter strip/sort menu, not
+    remote (partial, unverified); years/months/days grouping → no phone date-section timeline
+    (gap, M5); tap and drag selection plus a selection overflow → tap/held selection and export,
+    no drag-to-extend or overflow (partial; (7) above); recycle-bin restore/delete-all → desktop
+    receipts exist, phone parity not audited (unknown). The next screen is the Library tab's
+    `TimelineGallery`, then the album hierarchy, search, For You, places, stats and the server client.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -899,6 +921,21 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     through `idsInGlobalRange` on every move, and its in-mode press (120 ms) deselects a range; that
     range-painting is the next selection slice. The handoff's selection overflow menu (the ellipsis with the
     run's actions) is not built; this bar offers export only.
+  - **Progress (2026-11-29, M2): the phone's shortcut editor is a page, not the last window.**
+    `shortcut_editor_dialog` now chooses `dialog_page` when `state.narrow` and paints
+    `ShortcutsDialog::ui` — the same rebinding, conflicts, named sets and JSON import/export body the
+    desktop's floating editor hosts — instead of `ShortcutsDialog::show`. The page's header is the
+    localized `Keyboard shortcuts` heading and a 44-point `Close`; `Close` cancels the edit exactly as
+    the window's × did, and the desktop still gets `show` unchanged. The old window was the last
+    `egui::Window` on a phone and `accesskit_ios` published it as one clickable leaf: the red test read
+    `Keyboard shortcuts names Close: ["Keyboard shortcuts", "Resize window…", …]` with no `Close`, and
+    the page test now reaches `Close`, `Filter:`, `Search:`, `OK` and `Cancel` from the window root under
+    the leaf rule. Tests: `the_phones_shortcut_editor_is_a_page_the_tree_can_read` (opened directly on
+    the 402×874 phone, heading checked, controls reached, `Close` pressed and `state.shortcut_editor`
+    cleared); full `cargo test -p sortlens-ui` 326 passed, `cargo clippy -p sortlens-ui --all-targets
+    -- -D warnings` is clean, and `cargo xtask mobile ios` built the host. Open: the page is not yet modal
+    in the access tree, and the language radios still run past the phone's right edge; a real-device
+    VoiceOver pass stays M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -1127,8 +1164,9 @@ pans only where it is larger than the field, and opens fitted on every frame cha
 Android's back key as Escape) dismisses to the grid, the viewer's top layer closes before the photograph, and a
 zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** — a held finger or the bar's
 `Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
-system back drops it; drag-to-extend remains (the M2 progress above). **Next: the dialog-page polish** (the
-shortcut editor, the open page's modality, the language radios).
+system back drops it; drag-to-extend remains (the M2 progress above). **Next: the M0 Library-tab
+`TimelineGallery` audit**, then the page's modality and the language radios; the shortcut editor is now a
+page (the M2 progress above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The viewer's slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date
@@ -1137,9 +1175,9 @@ title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and against 
 against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
 desktop keeps select-then-double-click. (7) now starts a multi-photo run from a held finger or the bar's
 `Select`, and dragging after that press to paint a range is what remains. The handoff folder now reads, so
-M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx` and `swipe.tsx` are in M0 above, the
-grid's selection semantics are in (7) here, and the grid's filter semantics, albums, search, For You, places,
-stats and the server client are the screens still to audit.
+M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
+`grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
+`TimelineGallery`, albums, search, For You, places, stats and the server client are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.
@@ -1238,6 +1276,23 @@ stats and the server client are the screens still to audit.
     (the known font-gap failure, and no committed baseline paints a phone dialog). Xcode 27.2 and the booted
     iPhone 17 simulator (iOS 27.0) are present; the paired iPhone 15 is `unavailable`, so the page is verified
     in the tree `accesskit_winit` hands to iOS, not in a device pass.
+   **2026-11-29 (M2, the shortcut editor page; M0 album/folder grid):** the handoff folder reads, so the
+   earlier TCC entries above are historical: M0's source audit now covers the viewer, the swipe review, the
+   Info sheet and the album/folder `grid.tsx` route. The shortcut editor was the last `egui::Window` on a
+   phone; `shortcut_editor_dialog` now paints `dialog_page` + `ShortcutsDialog::ui` when `state.narrow` (the
+   same rebinding, conflicts, named sets and JSON import/export body), with the localized
+   `Keyboard shortcuts` heading, a 44-point `Close` that cancels, and the desktop's `show` untouched. The
+   red test read a window named `Keyboard shortcuts` and no `Close`; the page test now reaches `Close`,
+   `Filter:`, `Search:`, `OK` and `Cancel` from the window root under the leaf rule and clears
+   `state.shortcut_editor` after `Close`. The grid audit recorded that `/grid` is server-backed
+   (`useBrowse`, the fourteen browse params), its visible filter sheet only offers two sorts, and its
+   drag-to-extend and selection overflow are unported; the Library tab's `TimelineGallery` is next, then
+   the album hierarchy, search, For You, places, stats and the server client. Gates this tick: the targeted
+   page test, `cargo test -p sortlens-ui` (326 passed), `cargo clippy -p sortlens-ui --all-targets -- -D
+   warnings`, `cargo fmt --all -- --check`, and the full `cargo xtask ci` (fmt, workspace clippy `-D
+   warnings`, workspace tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/
+   workflows checks), and `cargo xtask mobile ios` built the host. Open: the page is not modal in the tree,
+   and the language radios still run off the right edge; no real-device VoiceOver pass exists (kept for M10).
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.
