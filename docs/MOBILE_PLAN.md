@@ -988,7 +988,30 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     Test: `the_language_radios_wrap_inside_the_phones_settings_page` opens the page on the 402×874 phone,
     walks the published tree for every `Role::RadioButton` named by `I18N.name`, requires all seven, and
     holds each rect inside `PHONE_CONTENT` plus a second-line check. This also answers the plan's open
-    ticket (iii); (ii), making the page modal in the tree, is what is left of the dialog queue.
+    ticket (iii); ticket (ii), making the page modal in the tree, follows immediately below.
+  - **Progress (2026-11-29, M2): an open phone page is modal in the accessibility tree.**
+    `dialog_page` painted an opaque page over the shell, but `show` had already painted the bar and the
+    canvas behind it, so their names stayed in the frame's `accesskit_update`: with Settings open the
+    tree still published `IMG_0003.jpg`, `IMG_0002.jpg`, `IMG_0001.jpg`, `For You`, `Insights`, `More`,
+    `Select photos` and the rest of the shell under the page, and both a screen reader and a
+    find-by-name driver could reach the library the page was covering. `phone_page_open` mirrors the
+    phone branches of `dialogs`, and `show` skips the bar, the docks and the canvas while it holds, so
+    the page `dialogs` paints is the only surface in the frame; closing the page puts the shell back.
+    The page also answers Escape and the host's back itself, because the canvas's `keyboard` pass never
+    runs, and the key is consumed so the viewer beneath a closed Info sheet does not close too; the
+    shell is measured again in the same frame rather than leaving the phone blank for one. The red run
+    read `the open page takes IMG_0001.jpg out of the tree: [... "IMG_0003.jpg", "IMG_0002.jpg",
+    "IMG_0001.jpg", "More", "Insights", "Cull", "For You", ...]`; the new test
+    `the_phones_open_page_stands_the_bar_and_grid_out_of_the_tree` opens Settings on the 402×874 phone
+    with three fixture photos, proves the shell's names are gone and the page's `Close` and
+    `Match phone appearance` are present, taps where the bar's tab and a grid cell stood and sees no
+    view change and no viewer, then presses the page's `Close` and sees the shell's names return.
+    Gates: `cargo test -p sortlens-ui` (328 passed), `cargo clippy -p sortlens-ui --all-targets
+    -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask snapshot`
+    and `cargo xtask mobile ios`. Android cannot build on this Mac (the NDK's
+    `aarch64-linux-android-clang` is absent), and `cargo xtask screenshots` was not run (the known
+    font-gap failure; no committed baseline paints a phone page). Open: the page is modal by
+    absence rather than a `Role::Dialog` container, and a real-device VoiceOver pass stays M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -1217,10 +1240,12 @@ pans only where it is larger than the field, and opens fitted on every frame cha
 Android's back key as Escape) dismisses to the grid, the viewer's top layer closes before the photograph, and a
 zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** — a held finger or the bar's
 `Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
-system back drops it; drag-to-extend remains (the M2 progress above). **Next: the open page's modality in the
-tree** — with a page painted, the bar and the grid behind it still answer — then the album hierarchy's
-audit. The M0 Library-tab `TimelineGallery` audit and the language-radios wrap both landed 2026-11-29
-(the M2 progress and M0 above).
+system back drops it; drag-to-extend remains (the M2 progress above). **(8) done 2026-11-29** — an open
+page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back
+itself, so nothing behind it is reachable (the M2 progress above). **Next: the album hierarchy's audit** —
+`(tabs)/albums.tsx` and the album detail route — then search, For You, places, stats and the server client.
+The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
+2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The viewer's slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date
@@ -1347,6 +1372,20 @@ M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.ts
    warnings`, workspace tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/
    workflows checks), and `cargo xtask mobile ios` built the host. Open: the page is not modal in the tree,
    and the language radios still run off the right edge; no real-device VoiceOver pass exists (kept for M10).
+   **2026-11-29 (M2, page modality; next the album hierarchy):** the open page is now modal in the tree.
+   `show` computes `phone_page_open` from the same flags `dialogs` uses and skips the bar, the docks and
+   the canvas while it holds, so the page `dialogs` paints is the only surface in the frame; it also
+   consumes Escape and the host's back itself, because the canvas's `keyboard` pass no longer runs, and
+   re-measures the shell in the same frame. The red test read `the open page takes IMG_0001.jpg out of the
+   tree: [... "IMG_0003.jpg", "IMG_0002.jpg", "IMG_0001.jpg", "More", "Insights", "Cull", "For You", ...]`;
+   the test now passes with the page's `Close` and `Match phone appearance` present, the former bar-tab
+   and grid-cell coordinates inert, and the shell's names back after `Close`. Gates this tick: 328
+   `sortlens-ui` tests, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all --
+   --check`, the full `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios`. Android
+   cannot build on this Mac (the NDK's `aarch64-linux-android-clang` is absent), and `cargo xtask
+   screenshots` was not run (the known font-gap failure). Next: M0's
+   album hierarchy audit (`(tabs)/albums.tsx` and the album detail route), then search, For You, places,
+   stats and the server client; a real-device VoiceOver pass stays M10's.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

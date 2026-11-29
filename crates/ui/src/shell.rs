@@ -1837,7 +1837,27 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     if !review {
         state.cull_more_open = false;
     }
-    if !(photo || review) {
+    // A phone page is the screen while it is open. The shell behind it is not painted at all rather
+    // than painted and covered: a name under the page is a node a screen reader can still reach and
+    // Maestro can still tap, which is how the bar and the grid answered through `dialog_page`'s
+    // opaque cover. `dialogs` paints the page itself over the same rectangle, so the glass is
+    // unchanged; closing the page puts the shell back.
+    let mut page = phone_page_open(state, engine);
+    if page && state.shortcut_editor.is_none() && !state.palette_open && ui.memory(|memory| memory.focused()).is_none() {
+        // The page stands the shell down, so `canvas`'s keyboard pass never runs this frame. A back
+        // key still closes the page that is up, in `dismiss_top_window`'s order; the key is consumed
+        // so the viewer behind a closed Info sheet does not also answer it, and the shell is measured
+        // again so the same frame puts it back rather than leaving the phone blank for one.
+        let system = std::mem::take(&mut state.system_back);
+        let key = ui.input_mut(|input| {
+            input.key_pressed(Key::Escape) && !input.modifiers.command && input.consume_key(Modifiers::NONE, Key::Escape)
+        });
+        if system || key {
+            let _ = dismiss_top_window(state);
+            page = phone_page_open(state, engine);
+        }
+    }
+    if !(photo || review) && !page {
         top_bar(ui, state, &t, engine, &mut actions);
         bottom_bar(ui, state, &t, engine, &mut actions);
         if state.left_open {
@@ -1857,7 +1877,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // On a phone an open dock is the screen, so the canvas is not painted behind it: a grid squeezed into the
     // sliver beside a sheet is a grid nobody can read, and the sheet is one glyph away from being put away.
     // The photograph is the one canvas that paints whatever a dock's flag says — it is the screen.
-    if photo || review || !(state.narrow && (state.left_open || state.right_open)) {
+    if !page && (photo || review || !(state.narrow && (state.left_open || state.right_open))) {
         canvas(ui, state, &t, engine, thumbs, &mut actions);
     }
     notice_toast(ui.ctx(), state, &t);
@@ -2051,6 +2071,44 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.rename_target.is_some() {
         rename_dialog(ui, state, t, engine);
     }
+}
+
+/// Whether a phone dialog page owns the screen this frame.
+///
+/// Mirrors the phone branches of [`dialogs`]: each flag here paints a [`dialog_page`] on a narrow
+/// screen rather than a floating window. [`show`] stands the browsing shell down while one is open,
+/// so a page is modal in the accessibility tree as well as on the glass. Three pages are painted only
+/// while the engine still holds what they describe; `dialogs` clears the stale flag instead, and the
+/// shell must not blink away for that one frame.
+fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
+    if !state.narrow {
+        return false;
+    }
+    let summary = state.summary_open && engine.cull().is_some();
+    let receipt = state.receipt_open && engine.receipt().is_some();
+    let moved = state
+        .move_receipt
+        .is_some_and(|id| engine.move_receipts().iter().any(|receipt| receipt.id == id));
+    summary
+        || receipt
+        || moved
+        || (state.photo_info_open && photo_mode(state))
+        || state.tag_edit.is_some()
+        || state.quit_open
+        || state.settings_open
+        || state.about_open
+        || state.shortcut_editor.is_some()
+        || state.apply_open
+        || state.deleted_open
+        || state.empty_bin_open
+        || state.health_open
+        || state.history_open
+        || state.export_open
+        || state.export_receipt.is_some()
+        || state.similar_delete_open
+        || state.confirm_action.is_some()
+        || state.suggest_open
+        || state.rename_target.is_some()
 }
 
 /// Escape closes the window painted last: the reverse of [`dialogs`]' order, so one press dismisses
@@ -32078,6 +32136,64 @@ mod tests {
             tops.iter().any(|top| (top - first).abs() > 1.0),
             "the row wraps on a phone rather than running off the page: {tops:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page owns the phone's tree, not just its glass.
+    ///
+    /// `dialog_page` paints an opaque page over the shell, but the shell was still painted first, so
+    /// the bar's tabs and the grid's cells stayed in the accessibility update underneath it: a screen
+    /// reader could walk the library a page was covering, and Maestro — which finds what the tree
+    /// names — could aim at a tab a thumb would find only under the cover. A phone page is now the
+    /// only surface painted while it is open, so its controls are the names a reader can reach, and
+    /// closing it brings the grid and the bar back rather than leaving the phone blank.
+    #[test]
+    fn the_phones_open_page_stands_the_bar_and_grid_out_of_the_tree() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-page-modal");
+        // The host read the phone's light/dark setting, so the page offers to follow it.
+        state.system_appearance = true;
+
+        // The shell's own names, in the frame the page will cover.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let behind = ["IMG_0001.jpg", "For You", "Insights", "More", "Select photos"];
+        for name in behind {
+            assert!(says(&grid, name), "the shell's frame names {name}: {:?}", spoken_labels(&grid));
+        }
+        let tab = middle(&grid, "For You");
+        let cell = middle(&grid, "IMG_0001.jpg");
+
+        state.settings_open = true;
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        for name in behind {
+            assert!(
+                !spoken.iter().any(|label| label == name),
+                "the open page takes {name} out of the tree: {spoken:?}"
+            );
+        }
+        for name in ["Close", "Match phone appearance"] {
+            assert!(spoken.iter().any(|label| label == name), "the page names {name}: {spoken:?}");
+        }
+
+        // A thumb where the bar's tab and a grid cell were lands on the page, not on the shell.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, tab);
+        assert_eq!(state.view, View::Library, "the covered tab does not change the destination");
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell);
+        assert_eq!(state.view, View::Library, "the covered cell does not open the viewer");
+        assert!(state.settings_open, "and neither tap closes the page");
+
+        // Closing the page puts the shell back, so modal is not the same as gone.
+        let close = middle(&page, "Close");
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, close);
+        assert!(!state.settings_open, "the header's Close closes the page");
+        let (back, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for name in behind {
+            assert!(
+                says(&back, name),
+                "the shell's {name} returns when the page closes: {:?}",
+                spoken_labels(&back)
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

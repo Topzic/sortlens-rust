@@ -3122,11 +3122,27 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     8-month hot cap, 1,200/3,200-point load and evict buffers, AsyncStorage month pages),
     `utils/timeline.ts` (EXIF → mtime → created_at, `Today`/`Yesterday`/short date, `15m ago` at a
     same-day oldest edge), `TimelineScrubber.tsx` (`1,234 / 5,678` and the position date) and
-    `gridViewPrefs` (6/5/4/3/2 columns, persisted); the parity matrix is in `MOBILE_PLAN.md`. Next: make
-    the open page modal in the tree, then audit the album hierarchy.
+    `gridViewPrefs` (6/5/4/3/2 columns, persisted); the parity matrix is in `MOBILE_PLAN.md`. The page's
+    modality in the tree landed in the entry below; next is the album hierarchy's audit.
+  - **Shipped 2026-11-29 (an open page is modal in the tree):** `dialog_page` painted an opaque page
+    over the shell, but `show` had already painted the bar and the canvas, so their names stayed in the
+    frame's `accesskit_update` — with Settings open the tree still published `IMG_0001.jpg`, `For You`,
+    `Insights`, `More` and `Select photos` under the page, and a screen reader or a find-by-name driver
+    could reach the library the page covered. `phone_page_open` mirrors the phone branches of `dialogs`,
+    and `show` skips the bar, the docks and the canvas while it holds, so the page is the only surface
+    painted; the page also consumes Escape and the host's back itself (the canvas's `keyboard` pass no
+    longer runs), so the viewer beneath a closed Info sheet does not close too. The new test
+    `the_phones_open_page_stands_the_bar_and_grid_out_of_the_tree` opens Settings on the 402×874 phone
+    with three fixture photos, checks the shell's names are gone and the page's `Close` and
+    `Match phone appearance` are present, taps the former tab and cell coordinates and sees no view
+    change or viewer, then presses `Close` and sees the shell's names return. Red first: the open page
+    still published `IMG_0001.jpg`, the bar's tabs and `Select photos`. Gates: `cargo test -p sortlens-ui`
+    (328 passed), clippy `-D warnings`, fmt, the full `cargo xtask ci`, `cargo xtask snapshot` and
+    `cargo xtask mobile ios`. Open: the page is modal by absence rather than a `Role::Dialog` container,
+    and a real-device VoiceOver pass stays M10's.
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the open page
-    still needs to become modal in the tree; running the targets on a device (a machine with the
+    once M5's albums exist; the album hierarchy's audit (`(tabs)/albums.tsx` and the album detail route)
+    and then search, For You, places, stats and the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
