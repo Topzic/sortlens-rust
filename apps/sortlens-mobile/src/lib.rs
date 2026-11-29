@@ -62,9 +62,9 @@ fn safe_bands(screen: Rect, insets: SafeAreaInsets) -> [Rect; 2] {
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PageNotice {
-    /// The first page wrote photos; the library's own video count rides along, because a photo grid
-    /// that silently omits them would present a video library as a short photo library.
-    First { wrote: u32, total: u32, videos: u32 },
+    /// The first page wrote derivatives counted against the page's own total; a video is one of
+    /// them, because its poster frame is one of the photos the page wrote.
+    First { wrote: u32, total: u32 },
     /// A later page wrote photos.
     More { wrote: u32 },
     /// The page attempted photos and none could be read.
@@ -77,14 +77,10 @@ enum PageNotice {
 /// attempted. A page of 120 attempts must not report 120 imports when two derivatives were never
 /// written, and a later page whose assets were all unreadable is not the end of the library.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn page_notice(written: u32, total: u32, first_page: bool, videos: u32) -> PageNotice {
+fn page_notice(written: u32, total: u32, first_page: bool) -> PageNotice {
     if written > 0 {
         if first_page {
-            PageNotice::First {
-                wrote: written,
-                total,
-                videos,
-            }
+            PageNotice::First { wrote: written, total }
         } else {
             PageNotice::More { wrote: written }
         }
@@ -149,7 +145,7 @@ pub struct App {
     reloading: bool,
     /// The import's own sentence, held until the page's scan has said its count. The scan finishes
     /// the page's work, so its `Indexed …` notice would otherwise replace the words that say what
-    /// the import did — including a cancelled page, and the videos a photo grid cannot show.
+    /// the import did, including a cancelled page and the videos the page now shows as posters.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     held_import_notice: Option<String>,
 }
@@ -407,19 +403,11 @@ impl App {
                 // key, not an offset, is what makes a library edited between two pages safe.
                 self.import_cursor = photos::export_cursor();
                 self.ui.photo_more = photos::has_more();
-                let mut sentence = match page_notice(written, total, was_first_page, photos::library_videos()) {
-                    PageNotice::First { wrote, total, videos } => {
+                let mut sentence = match page_notice(written, total, was_first_page) {
+                    PageNotice::First { wrote, total } => {
                         let n = i18n::count(u64::from(wrote));
                         let all = i18n::count(u64::from(total));
-                        if videos > 0 {
-                            let videos = i18n::count(u64::from(videos));
-                            i18n::fmt(
-                                "Imported {n} of {total} photo(s); {videos} video(s) not shown in this build",
-                                &[("n", &n), ("total", &all), ("videos", &videos)],
-                            )
-                        } else {
-                            i18n::fmt("Imported {n} of {total} photo(s) from your library", &[("n", &n), ("total", &all)])
-                        }
+                        i18n::fmt("Imported {n} of {total} photo(s) from your library", &[("n", &n), ("total", &all)])
                     }
                     PageNotice::More { wrote } => {
                         let n = i18n::count(u64::from(wrote));
@@ -891,31 +879,15 @@ mod tests {
     /// can avoid. A later page whose assets were all unreadable is not the end of the library.
     #[test]
     fn a_page_reports_the_photos_it_wrote_not_the_ones_it_attempted() {
+        assert_eq!(page_notice(118, 120, true), PageNotice::First { wrote: 118, total: 120 });
+        assert_eq!(page_notice(19, 19, false), PageNotice::More { wrote: 19 });
+        assert_eq!(page_notice(0, 120, true), PageNotice::Unreadable);
         assert_eq!(
-            page_notice(118, 120, true, 0),
-            PageNotice::First {
-                wrote: 118,
-                total: 120,
-                videos: 0
-            }
-        );
-        assert_eq!(
-            page_notice(120, 120, true, 3),
-            PageNotice::First {
-                wrote: 120,
-                total: 120,
-                videos: 3
-            },
-            "the first page carries the library's video count"
-        );
-        assert_eq!(page_notice(19, 19, false, 0), PageNotice::More { wrote: 19 });
-        assert_eq!(page_notice(0, 120, true, 0), PageNotice::Unreadable);
-        assert_eq!(
-            page_notice(0, 40, false, 0),
+            page_notice(0, 40, false),
             PageNotice::Unreadable,
             "a later page whose assets were all unreadable is not the end of the library"
         );
-        assert_eq!(page_notice(0, 0, false, 0), PageNotice::End);
+        assert_eq!(page_notice(0, 0, false), PageNotice::End);
     }
 
     /// A reload says how many previews went, and says nothing when the library still holds every
@@ -1002,7 +974,6 @@ mod tests {
             "Reading your most recent photos…",
             "Reading more photos from your library…",
             "Imported {n} of {total} photo(s) from your library",
-            "Imported {n} of {total} photo(s); {videos} video(s) not shown in this build",
             "Imported {n} more photo(s) from your library",
             "No more photos in your library",
             "No photos were readable from your library",

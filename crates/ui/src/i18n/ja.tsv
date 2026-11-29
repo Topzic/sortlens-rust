@@ -1170,7 +1170,6 @@
 	Photo access is limited to the photos you chose; change it in Settings.	写真へのアクセスは選択した写真のみです。設定で変更できます。
 	Reading your most recent photos…	最近の写真を読み込んでいます…
 	Imported {n} of {total} photo(s) from your library	ライブラリから {total} 枚中 {n} 枚の写真を取り込みました
-	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	{total} 枚中 {n} 枚の写真を取り込みました。{videos} 本の動画はこのビルドでは表示されません
 	No photos were readable from your library	ライブラリから読み込める写真がありませんでした
 	Reading more photos from your library…	ライブラリからさらに写真を読み込んでいます…
 	Imported {n} more photo(s) from your library	ライブラリからさらに {n} 枚の写真を取り込みました

@@ -10771,6 +10771,47 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   the same bounded JPEG derivative, names covering videos so a deleted video's preview is pruned, and the
   "video(s) not shown" clause gone. Prove with a disposable `.mp4`. Then RAW/HEIC and the
   `UIFileSharingEnabled` folder by eye; Albums after M5; M0 stays blocked.
+## 2026-11-28 (hundred-and-ninety-sixth) — a video is a photo the grid can show
+
+- **Why.** The M3 page fetched `PHAssetMediaTypeImage` only, so every video the library held was counted and named
+  as a gap the grid could never paint. The handoff folder still answers `Operation not permitted` (macOS TCC
+  EPERM); M0 stays blocked and this is independent M3 work.
+- **What changed.** `ios/photos.m` fetches one `PHAsset` list with `fetchAssetsWithOptions:`, keeps images and
+  videos in one `SortlensOrder` (capture time, then local identifier), records `g_library_total` from that merged
+  list, and deletes `g_library_videos`/`sortlens_photos_library_videos`. The page's existing bounded
+  `requestImageForAsset:` supplies an image as itself and a video as its poster frame: the same JPEG derivative
+  with EXIF date and place, the same name, cursor, names list and cancellation path. The `videos` arm of
+  `PageNotice::First`, the `video(s) not shown in this build` sentence and its six catalogue rows are gone.
+  `the_photo_bridge_is_built_into_the_host` drops the retired symbol and requires the merged fetch; the
+  first-page unit test and routed-key list lose their video arms.
+- **Test.** New `xtask` contract `a_video_is_a_photo_the_grid_can_show` pins the merged fetch, the image-or-video
+  filter, the total recorded after it, the shared `requestImageForAsset:`, the names loop over the merged assets
+  and the absence of a video-only fetch/symbol. It failed on the old image-only bridge at the
+  `fetchAssetsWithOptions` assertion, then passed. `cargo test -p sortlens-mobile` 56, `cargo test -p xtask` 65,
+  `cargo test -p sortlens-ui` 307, clippy (mobile, xtask) with `-D warnings`, the fmt check and the
+  simulator-SDK `clang -fsyntax-only -Wall -Wextra -Werror` compile pass. `cargo xtask ci`, `snapshot`,
+  `mobile ios` and `mobile android` pass. `deny` cannot read its advisory clone on this volume (AppleDouble
+  `._RUSTSEC-…` files, `invalid utf-8`) and `screenshots` fails 25 scenes on this Mac's known font gap; neither
+  touches a file this slice changed.
+- **Verified on the booted iPhone 17 simulator** (iOS 27.0, Xcode 27.2): the Photos prompt read `266 Photos,
+  2 Videos`; a disposable three-second blue H.264 clip (`creation_time=2027-06-01T12:00:00Z`) was added with
+  `simctl addmedia`; a clean `Add photos` read 120 of 268 assets and the grid read `120 photos`. The cache held
+  120 JPEGs including `2027-06-01 08-00-00 449BBBFF.jpg` (640×360, mean RGB 0,0,255 — the clip's own frame).
+  `Newest first` painted it as the first grid cell under its name; the bell's newest row read
+  `Imported 120 of 120 photo(s) from your library` with no video clause. `Load more photos` read `240 photos`,
+  and a terminate + launch restored `240 photos` with exactly one copy of the poster. Every Maestro step
+  COMPLETED.
+- **Not verified.** A real device (the paired iPhone 15 is `unavailable`); deleting the clip and watching the
+  reload prune only its preview (the names list now walks the merged assets and the earlier prune proof stands,
+  but this tick did not play the deletion); video playback, media badges and a library of only videos; an
+  iCloud-only video (network is off).
+- **Files.** `apps/sortlens-mobile/ios/photos.m`, `apps/sortlens-mobile/src/photos.rs`,
+  `apps/sortlens-mobile/src/lib.rs`, `xtask/src/ios.rs`, six `crates/ui/src/i18n/*.tsv`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** The rest of M3's local library: RAW/HEIC by eye against disposable fixtures, then the
+  `UIFileSharingEnabled` folder opened in Files, then the limited-selection case that reaches past the newest
+  page. Albums waits for M5; M0 stays blocked.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -10779,18 +10820,15 @@ Gates every commit: `. scripts/env.sh && cargo xtask ci`, `snapshot`, `deny`, an
 `crates/ui` or phone-facing crates change (`mobile` needs the Android NDK and Xcode, so a machine without them
 says so rather than skipping it silently). The full text is in `docs/ROADMAP.md` "Completion phases".
 
-**Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed the below-seam
-photo (M3): a photo selected after the first page, or imported with an old capture date, is read by the next
-newest page from the list the previous one left, once, while the cursor stays the window seam. The next slice
-is a video that becomes a photo the grid can show — one date order over images and videos, a poster frame
-written as the same bounded JPEG derivative, names covering videos so a deleted video's preview is pruned, and
-the "video(s) not shown" clause gone — proven with a disposable `.mp4`. Then RAW/HEIC, then the
-`UIFileSharingEnabled` folder opened in Files by eye. Albums waits for M5's album hierarchy. M0 stays blocked
-on the handoff folder (`Operation not permitted`); do not write its parity matrix from screenshots. No release
-run is in flight. **The working tree is not clean:** earlier ticks' mobile work (`photos.rs`, `photos_page.rs`,
-`photos_cache.rs`, `vendor/winit`, `xtask/src/ios.rs`, `crates/ui/src/shell.rs`, the catalogues and the docs) is
-uncommitted on `main`, and this tick's files join it rather than staging over it. Whoever commits must review
-that pile first; do not `git clean` or `git checkout .`, which would erase the whole phone loop.
+**Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed videos in
+M3: the page fetches images and videos in one capture-time order, a video is written as its own poster frame
+into the same bounded JPEG derivative, the names list covers it, and the first page says
+`Imported {n} of {total} photo(s)` with no "not shown" clause. The next slice is the rest of M3's local library —
+RAW/HEIC by eye against disposable fixtures, then the `UIFileSharingEnabled` folder opened in Files — and after
+that the limited-selection case that reaches past the newest page. Albums waits for M5's album hierarchy. M0
+stays blocked on the handoff folder (`Operation not permitted`); do not write its parity matrix from
+screenshots. No release run is in flight. **The tree was clean when this tick started** (`03c61f9`); this
+tick stages only its own files, commits them on `main` and pushes. Do not `git clean` or `git checkout .`.
 
 **Lease note.** The live lease is `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
 (the "continuous coder" — `Sortlens: build the phone replacement`); the old `c79b9a35` id is stale. The full in-repo

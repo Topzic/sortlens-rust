@@ -476,14 +476,43 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     **Not verified:** a real device (the paired iPhone 15 is `unavailable`); a limited-selection edit itself; a
     cancel landing inside a delta page (the pending list is the source contract, not a played scenario); a photo
     whose capture date changes gets a new derivative name, so a reload would read it again and prune the old name.
-  - **Next slice:** a video the library holds becomes a photo the grid can show. The page should fetch image *and*
-    video assets in one (capture time, local identifier) order, ask PhotoKit for each video's poster frame with
-    the same bounded request, write it as the same 1400-pixel JPEG derivative (capture date in EXIF), and count
-    it in the page and the grid; the names list then covers videos too, so a deleted video's preview is pruned.
-    The `video(s) not shown in this build` clause should go. Prove with a disposable three-second `.mp4` added by
-    `simctl addmedia`: the reload imports its poster frame once, `Load more photos` and a relaunch do not duplicate
-    it, and deleting it removes only its preview. If a video still needs a different PhotoKit delivery mode
-    (asynchronous high-quality), that is the slice's finding, not a reason to fake the frame.
+  - **A video the library holds is a photo the grid can show (2026-11-28, M3 progress).** The page fetched
+    `PHAssetMediaTypeImage` only, so every video was counted and named as a gap the grid could never paint. The
+    bridge now fetches one `PHAsset` list with `fetchAssetsWithOptions:`, keeps the assets whose `mediaType` is
+    image or video (audio has no still and is not a photo), sorts them with the same `SortlensOrder` (capture
+    time, then identifier) and sets `g_library_total` from that merged list. The page's one bounded
+    `requestImageForAsset:asset` already writes an image as itself and now writes a video as its poster frame:
+    the same JPEG derivative with capture date and place in the file, the same names list, cursor and
+    cancellation path. `library_videos`, `sortlens_photos_library_videos`, the `videos` arm of
+    `PageNotice::First`, its sentence and its six catalogue rows are gone, so the first page again says
+    `Imported {n} of {total} photo(s) from your library` with the video counted in the page's total.
+    Test: `xtask`'s new `a_video_is_a_photo_the_grid_can_show` pins the merged fetch, the image-or-video
+    filter, the total recorded after it, the absence of the second video-only fetch and symbol, the shared
+    `requestImageForAsset:` and the names loop over the merged assets; on the old bridge it failed at the
+    `fetchAssetsWithOptions` assertion before the implementation. `the_photo_bridge_is_built_into_the_host`
+    drops the retired symbol and requires the merged fetch, and the first-page test and routed-key list lose
+    their video arms. `cargo test -p sortlens-mobile` 56, `cargo test -p xtask` 65, `cargo test -p sortlens-ui`
+    307, clippy (mobile, xtask) with `-D warnings`, the fmt check, the simulator-SDK
+    `clang -fsyntax-only -Wall -Wextra -Werror` compile of `photos.m`, `cargo xtask ci`, `cargo xtask
+    snapshot`, `cargo xtask mobile ios` and `mobile android` pass. `cargo xtask deny` cannot read its own
+    advisory clone on this volume (AppleDouble `._RUSTSEC-…` files, `invalid utf-8`) and `cargo xtask
+    screenshots` fails 25 scenes on this Mac's known font gap, neither in a file this slice changed.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2, `cargo xtask ios sim`) with disposable
+    media: the Photos prompt read `266 Photos, 2 Videos`; a three-second blue H.264 clip with
+    `creation_time=2027-06-01T12:00:00Z` was added with `simctl addmedia`; `Add photos` read 120 of the 268
+    assets, the grid read `120 photos`, and the cache held 120 JPEGs including
+    `2027-06-01 08-00-00 449BBBFF.jpg` (640×360, mean RGB 0,0,255 — the clip's own frame). `Newest first`
+    painted that poster as the first grid cell under its name and the bell's newest row read
+    `Imported 120 of 120 photo(s) from your library`, with no video clause. `Load more photos` read the
+    second 120 (`240 photos`), and a terminate + launch restored `240 photos` with exactly one copy of the
+    poster; every Maestro step COMPLETED. **Not verified:** a real device (the paired iPhone 15 is
+    `unavailable`); deleting the clip and watching the reload prune its preview (the names list walks the
+    merged assets and the earlier prune proof stands, but this tick did not play the deletion); video
+    playback, media badges and a library of only videos; an iCloud-only video (network is off).
+  - **Next slice:** the rest of M3's local library — RAW/HEIC by eye against disposable fixtures, then the
+    `UIFileSharingEnabled` folder opened in Files — and after that the limited-selection case that reaches
+    past the newest page. The handoff folder still answers `Operation not permitted`, so M0 stays blocked;
+    do not write its parity matrix from screenshots.
 - [ ] **M4 — Library and viewing.** Date-aware Years/Months/Days/All Photos and virtualized grid, counts, selection/filter and photo detail, matching the audited reference semantics. Define sort, time zone, missing dates, edits and media badges. Test pagination, 30k+ assets, bounded memory, fast scrolling, restoration and source switching; exercise representative taps and VoiceOver on device.
 - [ ] **M5 — Albums, Search and For You.** Implement reference-backed album hierarchy/counts, navigation and local/remote semantics; indexed, debounced search, recents/clear and useful empty/error states; memory and highlight cards with reproducible grouping and privacy-safe local processing. Test counts and results against known fixtures, permission changes and offline states, then verify the flows on device. Do not invent smart-album or search behavior before M0.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
@@ -495,7 +524,7 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
 ## Next slice and execution rules
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
-   **Next (2026-11-28, after the PhotoKit import):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); next handle videos/RAW/HEIC (the derivative cache is bounded by `photos_cache`), then the `UIFileSharingEnabled` folder opened in Files by eye; (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder. VoiceOver's own reading order on a real device is still M10's acceptance pass.
+   **Next (2026-11-28, after the PhotoKit import):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); next RAW/HEIC (the derivative cache is bounded by `photos_cache`), then the `UIFileSharingEnabled` folder opened in Files by eye; (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder. VoiceOver's own reading order on a real device is still M10's acceptance pass.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

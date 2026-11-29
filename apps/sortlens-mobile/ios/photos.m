@@ -1,10 +1,11 @@
 // The PhotoKit bridge (SL-J10, M3): the only place an iOS app may ask for and read the Photos
 // library. The shared engine reads files, so this bridge asks for access on the person's tap and
-// exports one bounded page of photos at a time as JPEG derivatives with their capture date and
-// place written back into the file. The caller pages by a cursor — the capture time and local
-// identifier of the last asset it read — so a library edited between two pages moves no photo
-// across the seam, and the bridge reports whether an asset follows so the next page is an offer
-// rather than a guess. A page can be cancelled: it stops issuing requests, skips writes that have
+// exports one bounded page at a time as JPEG derivatives with their capture date and place
+// written back into the file. Images and videos share one order: a video is delivered as its
+// poster frame, the still the grid can show. The caller pages by a cursor — the capture time and
+// local identifier of the last asset it read — so a library edited between two pages moves no
+// asset across the seam, and the bridge reports whether an asset follows so the next page is an
+// offer rather than a guess. A page can be cancelled: it stops issuing requests, skips writes that have
 // not started, keeps what it already wrote, and ends in its own state so Rust never advances the
 // cursor past photos the person asked it to stop reading. Originals are never copied,
 // moved or deleted, and an iCloud-only asset is counted as unreadable rather than downloaded
@@ -52,7 +53,6 @@ static _Atomic int g_export_issued = 0;
 static _Atomic int g_export_sealed = 0;
 static _Atomic int g_export_cancel = 0;
 static _Atomic int g_library_total = 0;
-static _Atomic int g_library_videos = 0;
 
 // The names of every photo the library held when the newest page was fetched, NUL-separated as
 // UTF-8, in the naming a derivative is written under. The phone compares the cache it holds with
@@ -265,17 +265,11 @@ static void SortlensFinishIfDone(void) {
     atomic_compare_exchange_strong(&g_export_state, &running, want);
 }
 
-// How many image assets the library held when the last page was fetched, or 0 before any page.
-// Reading it is what lets the phone offer the next page without guessing the library's size.
+// How many image and video assets the library held when the last page was fetched, or 0 before
+// any page. Reading it is what lets the phone offer the next page without guessing the library's
+// size; a video counts because its poster frame is a derivative this page writes.
 int sortlens_photos_library_total(void) {
     return atomic_load(&g_library_total);
-}
-
-// How many video assets the library held when the last page was fetched. A page reads images only,
-// so this is the gap between the library a person sees in Photos and the grid this build can paint;
-// the host says so rather than letting the videos vanish without a word.
-int sortlens_photos_library_videos(void) {
-    return atomic_load(&g_library_videos);
 }
 
 // A local identifier is opaque and may contain slashes; a file name may not. The capture time
@@ -388,24 +382,22 @@ int sortlens_photos_export_page(const char *directory, double after_time, const 
     dispatch_async(dispatch_get_main_queue(), ^{
         PHFetchOptions *options = [[PHFetchOptions alloc] init];
         options.sortDescriptors = @[ [NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO] ];
-        PHFetchResult<PHAsset *> *fetched = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage
-                                                                      options:options];
-        NSUInteger library = fetched.count;
-        atomic_store(&g_library_total, library > (NSUInteger)INT_MAX ? INT_MAX : (int)library);
-        // The first page is the one whose notice can name the videos, so that is the only fetch
-        // that counts them; a video's metadata is cheap to count, but not worth reading per page.
-        if (cursor == nil) {
-            PHFetchResult<PHAsset *> *videos = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeVideo options:nil];
-            NSUInteger count = videos.count;
-            atomic_store(&g_library_videos, count > (NSUInteger)INT_MAX ? INT_MAX : (int)count);
-        }
-        NSMutableArray<PHAsset *> *assets = [NSMutableArray arrayWithCapacity:library];
+        // Images and videos are one library here, in one order. A page that read only images would
+        // present a person's clips as a shorter photo library, and a video has a still the grid can
+        // show: PhotoKit's image request delivers its poster frame. Audio has no such still and is
+        // not a photo, so it is not part of a page.
+        PHFetchResult<PHAsset *> *fetched = [PHAsset fetchAssetsWithOptions:options];
+        NSMutableArray<PHAsset *> *assets = [NSMutableArray arrayWithCapacity:fetched.count];
         [fetched enumerateObjectsUsingBlock:^(PHAsset *asset, __unused NSUInteger index, __unused BOOL *stop) {
-            [assets addObject:asset];
+            if (asset.mediaType == PHAssetMediaTypeImage || asset.mediaType == PHAssetMediaTypeVideo) {
+                [assets addObject:asset];
+            }
         }];
         [assets sortUsingComparator:^NSComparisonResult(PHAsset *left, PHAsset *right) {
             return SortlensOrder(left, right);
         }];
+        NSUInteger library = assets.count;
+        atomic_store(&g_library_total, library > (NSUInteger)INT_MAX ? INT_MAX : (int)library);
         // What the library looked like when the last newest page finished, so a photo that
         // appeared since can be told from one paging already passed. This process keeps it in
         // memory; a relaunch reads the snapshot beside the cache. A list that cannot be parsed is
@@ -505,6 +497,9 @@ int sortlens_photos_export_page(const char *directory, double after_time, const 
                                                    attributes:nil
                                                         error:NULL];
 
+        // One request covers both kinds: an image asset delivers the image, and a video asset
+        // delivers its poster frame at the same bounded size. Neither reads the original ahead of
+        // the person's next page.
         PHImageRequestOptions *request = [[PHImageRequestOptions alloc] init];
         request.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
         request.resizeMode = PHImageRequestOptionsResizeModeFast;
@@ -641,7 +636,6 @@ extern void sortlens_mobile_register_photos(int (*status)(void),
                                             int (*export_state)(void),
                                             void (*export_progress)(int *, int *),
                                             int (*library_total)(void),
-                                            int (*library_videos)(void),
                                             int (*export_cursor)(char *, int, double *),
                                             int (*has_more)(void),
                                             void (*cancel_export)(void),
@@ -657,7 +651,6 @@ void sortlens_photos_install(void) {
                                     sortlens_photos_export_state,
                                     sortlens_photos_export_progress,
                                     sortlens_photos_library_total,
-                                    sortlens_photos_library_videos,
                                     sortlens_photos_export_cursor,
                                     sortlens_photos_has_more,
                                     sortlens_photos_cancel_export,

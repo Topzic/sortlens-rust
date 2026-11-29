@@ -489,7 +489,6 @@ mod tests {
             "sortlens_photos_export_state",
             "sortlens_photos_export_progress",
             "sortlens_photos_library_total",
-            "sortlens_photos_library_videos",
             "sortlens_photos_export_cursor",
             "sortlens_photos_has_more",
             "sortlens_photos_cancel_export",
@@ -519,12 +518,11 @@ mod tests {
         );
         assert!(bridge.contains("authorizationStatusForAccessLevel"));
         assert!(bridge.contains("requestAuthorizationForAccessLevel"));
-        assert!(bridge.contains("fetchAssetsWithMediaType"));
+        assert!(bridge.contains("fetchAssetsWithOptions"));
         assert!(
             bridge.contains("    sortlens_mobile_register_photos(sortlens_photos_authorization_status,\n")
                 && bridge.contains("sortlens_photos_export_page,\n")
                 && bridge.contains("sortlens_photos_library_total,\n")
-                && bridge.contains("sortlens_photos_library_videos,\n")
                 && bridge.contains("sortlens_photos_export_cursor,\n")
                 && bridge.contains("sortlens_photos_has_more,\n")
                 && bridge.contains("sortlens_photos_cancel_export,\n")
@@ -557,10 +555,8 @@ mod tests {
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/ios/main.m")).expect("ios/main.m exists");
         assert!(main.contains("sortlens_photos_install();"), "main.m never installs the bridge");
         assert!(
-            bridge.contains("fetchAssetsWithMediaType:PHAssetMediaTypeVideo")
-                && bridge.contains("int sortlens_photos_library_videos(void)")
-                && bridge.contains("if (cursor == nil)"),
-            "the first page must count the library's videos, so the grid can name the assets it cannot show"
+            bridge.contains("asset.mediaType == PHAssetMediaTypeImage || asset.mediaType == PHAssetMediaTypeVideo"),
+            "the page's library is images and videos in one order; audio has no still to show"
         );
         assert!(
             bridge.contains("networkAccessAllowed = NO"),
@@ -582,6 +578,42 @@ mod tests {
             "the launch hook must start watching before any page runs — a session that only shows the \
              snapshot still has to hear the change — and the count must be readable by Rust, never reset \
              by a frame that could not act on it"
+        );
+    }
+
+    /// A video is not a gap in the grid: the page fetches images and videos as one ordered
+    /// library, and PhotoKit's image request hands back a video's poster frame, written as the
+    /// same bounded JPEG derivative. There is no separate video count to explain away, and the
+    /// names list walks the same assets, so a deleted video's preview is pruned too.
+    #[test]
+    fn a_video_is_a_photo_the_grid_can_show() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/ios/photos.m");
+        let bridge = std::fs::read_to_string(path).expect("ios/photos.m exists");
+        assert!(
+            bridge.contains("[PHAsset fetchAssetsWithOptions:options]"),
+            "a page must fetch one library, not an images-only prefix"
+        );
+        let filter = bridge
+            .find("asset.mediaType == PHAssetMediaTypeImage || asset.mediaType == PHAssetMediaTypeVideo")
+            .expect("the page's fetch keeps images and videos, and no other media type");
+        let total = bridge
+            .find("atomic_store(&g_library_total,")
+            .expect("the library's total is recorded for the next-page offer");
+        assert!(
+            filter < total,
+            "the total must be the page's own merged list, so a video counts as one photo"
+        );
+        assert!(
+            !bridge.contains("sortlens_photos_library_videos") && !bridge.contains("fetchAssetsWithMediaType:PHAssetMediaTypeVideo"),
+            "a second video-only fetch and its count are the gap this page closes"
+        );
+        assert!(
+            bridge.contains("requestImageForAsset:asset"),
+            "images and videos share the one bounded request that yields a still"
+        );
+        assert!(
+            bridge.contains("for (NSUInteger index = 0; index < library; index++) {") && bridge.contains("PHAsset *asset = assets[index];"),
+            "the names list must walk the merged assets, so a video's preview is pruned with a photo's"
         );
     }
 

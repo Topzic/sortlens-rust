@@ -2704,11 +2704,28 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     order; 64 `xtask` and 56 mobile tests, clippy, fmt and the simulator-SDK clang compile pass. **Open:** a real
     `PHAuthorizationStatusLimited` selection (the simulator has no photos-limited TCC service, so the old-date
     asset is the equivalent), a real device, and a cancel landing inside a delta page.
+  - **A video the library holds is a photo the grid can show (2026-11-28).** The newest-page fetch asked for
+    `PHAssetMediaTypeImage`, so the bridge counted videos and named them as a gap the grid could not paint.
+    `ios/photos.m` now fetches one `PHAsset` list, keeps images and videos in one `SortlensOrder`, and records
+    `g_library_total` from that merged list; the page's existing bounded `requestImageForAsset:` writes an image
+    as itself and a video as its poster frame — the same JPEG derivative, EXIF date/place, name, cursor and
+    cancellation, and the names list now walks videos too. `library_videos` and its symbol, the `videos` arm of
+    `PageNotice::First`, the `video(s) not shown in this build` sentence and its six catalogue rows are gone;
+    the first page says `Imported {n} of {total} photo(s) from your library`. `xtask`'s
+    `a_video_is_a_photo_the_grid_can_show` pins the merged fetch/filter/total, the shared request and the
+    video-bearing names loop, and failed on the old image-only bridge; 65 `xtask`, 56 mobile and 307 shell tests,
+    clippy, fmt, the simulator-SDK clang compile, `cargo xtask ci`, snapshot and both mobile targets pass.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2) with disposable media: after a
+    `simctl addmedia` blue H.264 clip dated 2027-06-01, a clean `Add photos` wrote 120 of 268 assets, the cache
+    held `2027-06-01 08-00-00 449BBBFF.jpg` (640×360, mean RGB 0,0,255), `Newest first` painted it first, the
+    bell said `Imported 120 of 120` with no video clause, `Load more photos` read 240, and a relaunch restored
+    240 with one copy. **Open:** a real device; deleting the clip and watching prune; video playback (M4) and a
+    library of only videos; an iCloud-only video.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the Files folder proven by eye in the simulator (the two plist keys are
     unit-tested, the folder itself has not been opened); running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
-    playing videos and RAW/HEIC, a real-device library); an `.ipa` in the
+    RAW/HEIC, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
 

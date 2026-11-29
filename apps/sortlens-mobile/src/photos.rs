@@ -3,7 +3,8 @@
 //! PhotoKit is the only way an iOS app may see the Photos library, and the shared engine reads
 //! files. This module asks for read access on the person's tap, reports the exact answer, and
 //! exports one bounded page of the library at a time as JPEG derivatives into a cache folder the
-//! engine scans, and reports the library's size so the next page is offered rather than guessed.
+//! engine scans — an image as itself, a video as its poster frame — and reports the library's size
+//! so the next page is offered rather than guessed.
 //! Originals are never copied, moved or deleted; the bridge itself lives in `ios/photos.m`, and
 //! the host hands its functions in at launch so this library has no platform symbols of its own
 //! to resolve.
@@ -153,7 +154,6 @@ mod bridge {
     pub type ExportState = unsafe extern "C" fn() -> c_int;
     pub type ExportProgress = unsafe extern "C" fn(*mut c_int, *mut c_int);
     pub type LibraryTotal = unsafe extern "C" fn() -> c_int;
-    pub type LibraryVideos = unsafe extern "C" fn() -> c_int;
     pub type ExportCursor = unsafe extern "C" fn(*mut c_char, c_int, *mut f64) -> c_int;
     pub type HasMore = unsafe extern "C" fn() -> c_int;
     pub type CancelExport = unsafe extern "C" fn();
@@ -168,7 +168,6 @@ mod bridge {
         pub export_state: ExportState,
         pub export_progress: ExportProgress,
         pub library_total: LibraryTotal,
-        pub library_videos: LibraryVideos,
         pub export_cursor: ExportCursor,
         pub has_more: HasMore,
         pub cancel_export: CancelExport,
@@ -189,7 +188,6 @@ mod bridge {
         export_state: ExportState,
         export_progress: ExportProgress,
         library_total: LibraryTotal,
-        library_videos: LibraryVideos,
         export_cursor: ExportCursor,
         has_more: HasMore,
         cancel_export: CancelExport,
@@ -204,7 +202,6 @@ mod bridge {
             export_state,
             export_progress,
             library_total,
-            library_videos,
             export_cursor,
             has_more,
             cancel_export,
@@ -359,9 +356,10 @@ pub fn has_more() -> bool {
     }
 }
 
-/// How many image assets the library held when the last page was fetched, or 0 before any page and
-/// off iOS. It is the bridge's own count, never the engine's, so the offer of another page comes
-/// from the library the pages are read from.
+/// How many image and video assets the library held when the last page was fetched, or 0 before
+/// any page and off iOS. A video counts because the page writes its poster frame. It is the
+/// bridge's own count, never the engine's, so the offer of another page comes from the library the
+/// pages are read from.
 #[must_use]
 pub fn library_total() -> u32 {
     #[cfg(target_os = "ios")]
@@ -369,26 +367,6 @@ pub fn library_total() -> u32 {
         match bridge::get() {
             // SAFETY: a plain atomic read behind the registered function.
             Some(bridge) => unsafe { (bridge.library_total)() }.max(0).unsigned_abs(),
-            None => 0,
-        }
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        0
-    }
-}
-
-/// How many video assets the library held when the last first page was fetched, or 0 before any
-/// page and off iOS. A page reads images only: this is how many assets a person's Photos library
-/// holds that the grid cannot show, so the import's notice can say the gap out loud instead of
-/// quietly presenting a video library as a short photo library.
-#[must_use]
-pub fn library_videos() -> u32 {
-    #[cfg(target_os = "ios")]
-    {
-        match bridge::get() {
-            // SAFETY: a plain atomic read behind the registered function.
-            Some(bridge) => unsafe { (bridge.library_videos)() }.max(0).unsigned_abs(),
             None => 0,
         }
     }
@@ -475,7 +453,7 @@ pub fn library_changes() -> u32 {
     }
 }
 
-/// The file names the library itself would give every photo it currently holds, computed by the
+/// The file names the library itself would give every asset it currently holds, computed by the
 /// same naming the bridge writes a derivative under, so the phone can tell a preview it still has
 /// a photo for from one it does not. `None` is "no trustworthy answer" — no bridge, no read
 /// access, no newest page read this process, a list this build cannot parse, or a library with no
@@ -626,7 +604,6 @@ mod tests {
         assert_eq!(super::library_changes(), 0);
         assert_eq!(super::library_names(), None, "no PhotoKit is no list of the library's names");
         assert_eq!(super::library_total(), 0);
-        assert_eq!(super::library_videos(), 0);
         assert_eq!(super::export_cursor(), None);
         assert!(!super::has_more());
         let cursor = Cursor { time: 1.0, id: "a".into() };
