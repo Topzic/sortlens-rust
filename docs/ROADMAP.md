@@ -3087,7 +3087,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     viewer (`Detail` against `Library`). Gates: `cargo xtask ci` and the three shell tests; a Maestro flow
     on the booted iPhone 17 simulator (iOS 27.0) held a cell and read `1 selected`, tapped a second
     (`2 selected`), left with `Cancel selection`, entered through `Select photos` with `No selection`,
-    ticked one and left again; the two phone baselines await the runner's lavapipe set. Open: a drag after
+    ticked one and left again. Open: a drag after
     the press does not paint a range (the handoff's `idsInGlobalRange` in `TimelineGallery.tsx`), and the
     selection's overflow menu is not built.
   - **Still open:** the Library / For You / Albums shell

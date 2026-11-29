@@ -892,8 +892,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     (iOS 27.0): Maestro held the first cell for its default press and read `1 selected`, tapped a second
     (`2 selected`), captured the bar, `Cancel selection` returned the tab row, `Select photos` opened an
     empty run (`No selection`), one tap read `1 selected`, and `Cancel selection` left again. The
-    `phone-charcoal` and `phone-sidebar-charcoal` baselines move with this change; they are adopted from
-    the CI runner's lavapipe set, not this machine's adapter.
+    screenshot harness's 390-point scene leaves the safe bottom at zero, so by this test it is not a phone
+    and paints no `Select`; the two stale phone frames the runner painted are adopted separately.
     **Not verified:** a drag after the press does not extend the run. The handoff's `TimelineGallery.tsx`
     `beginDragSelect`/`applyDragAt` (740–756, 652–670) computes a range from the first cell to the finger
     through `idsInGlobalRange` on every move, and its in-mode press (120 ms) deselects a range; that
