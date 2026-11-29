@@ -777,6 +777,44 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `sortlens-remote`, 318 `sortlens-ui`, clippy with `-D warnings`, the fmt check and
     `cargo xtask snapshot` (the report's published command count moved 104 → 105 for `cull.undo`). The
     full `cargo xtask ci` is green too, including the workspace tests, `xtask a11y` and `xtask docs`.
+  - **Progress (2026-11-29, M2): the phone's photograph zooms under two fingers and a double tap.**
+    Slice five of decision 6. `crates/ui/src/shell.rs` adds `UiState::photo_zoom`, `photo_pan`,
+    `photo_zoom_for` and `photo_tap_at`; `photo_view` still fits the frame, then paints it through
+    `phone_zoom_rect` clipped to the viewer's field. `phone_zoom_gesture` reads
+    `InputState::multi_touch()`: a pinch scales between 1× and 6× around the fingers' `center_pos`,
+    keeping that point fixed, and two fingers moving together pan; one finger pans only while the
+    frame is magnified. `phone_pan_for` bounds the centre so the picture never leaves a gap — it
+    stays centred on an axis where it is still smaller than the field, and travels only to its edge
+    where it is larger. A double tap toggles 1× ↔ 3× around the tapped point; the pair is detected by
+    `photo_tap_at` (0.3 s, the handoff's 8 points of slop) rather than egui's `double_clicked`,
+    because the tap that opened the viewer can still be inside egui's triple-click window and would
+    turn the picture's first tap into a third. The frame change, Back and leaving the viewer reset the
+    zoom and pan, and the filmstrip resets before it pages. Evidence from the now-readable handoff is
+    `ios-app/app/viewer.tsx`: its `Gallery` takes `doubleTapScale={3}` and `maxScale={6}` (lines
+    1561–1562), with `pinchEnabled` and `doubleTapEnabled` off only while a slideshow runs. Tests:
+    `the_phones_viewer_zooms_on_a_double_tap_and_a_pinch` opens `IMG_0001.jpg` on the 402×874 phone,
+    double-taps 1 → 3 without paging, drags (40, 20) and then (0, 400) to prove panning and the
+    13-point vertical bound of the fixture's 3:2 fallback, double-taps back to fit and centre, pinches
+    through `Event::Touch` from 20 to 200 points (5× then 6×), and pages with the `IMG_0002.jpg`
+    thumb to find fit and centre again; `the_phone_zoom_fits_no_gap_and_stops_at_its_limits` pins the
+    clamp, the zero pan at fit, the 3× bounds and that the zoomed rect contains the field. Slice two's
+    `the_phones_viewer_strips_fade_and_a_thumb_pages` now waits past the double-tap window between its
+    two strip taps and fades at 4.5 s, and a tap on any strip control clears `photo_tap_at`, so a thumb
+    or `More` cannot become half of a zoom. Red first:
+    the first run failed at `a double tap is the handoff's 3×, not 1` because egui counted the opening
+    tap as part of a triple, and the drag then failed at `[40.0 13.0]` because the fixture's empty
+    metadata makes `aspect_of` use 3:2 rather than the 4:3 its file has. Gates this tick: the full
+    `cargo xtask ci` green (fmt, workspace clippy with `-D warnings`, all 320 `sortlens-ui` tests among
+    the workspace tests, layers, roots, assets, fonts, a11y, docs); `cargo xtask snapshot` green;
+    `cargo xtask mobile ios` green. `cargo xtask screenshots` failed on 25 scenes because the committed
+    baselines record `Ctrl+K` while this macOS host paints `⌘K`; the inspected diff is that glyph and
+    the baselines are untouched. `cargo xtask mobile android` is blocked here by a missing
+    `aarch64-linux-android-clang`, and `cargo xtask deny` cannot parse a macOS AppleDouble
+    `._RUSTSEC-…md` file in its local advisory cache. Neither is a finding about this slice.
+    **Open:** there is no momentum or rubber-band at the pan edges, the first tap of
+    a double tap still toggles the strips before the pair is known, zoom is presentation only, and a
+    real-device pinch and VoiceOver pass stay M10's. Next is swipe paging with drag-down and system-back
+    dismissal.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -998,14 +1036,16 @@ after three seconds, with back/dismiss returning to the grid and the selection k
 **(3) done 2026-11-29** — the Info sheet carries the facts, keywords, suggestions and histogram the footer
 used to paint, reached from the viewer's overflow (the M2 progress above); **(4) done 2026-11-29** — the
 swipe review's keep/reject/skip/undo row draws over the photo, with an in-row undo that takes back the last
-staged decision and returns to its frame, and the session's actions behind `More` (the M2 progress above).
-**Next: (5)** zoom (double-tap and pinch). The
+staged decision and returns to its frame, and the session's actions behind `More` (the M2 progress above);
+**(5) done 2026-11-29** — the photograph zooms to the handoff's 3× on a double tap and up to 6× under a pinch,
+pans only where it is larger than the field, and opens fitted on every frame change (the M2 progress above).
+**Next: (6)** swipe paging, with a drag-down and the system back gesture dismissing to the grid. The
 dialog-page polish — the shortcut editor, the open page's modality, the language radios — waits behind those
 slices; the dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
 slice is pinned. Nothing here changes the desktop window. The remaining slices are matched against the now-readable
 `ios-app/app/viewer.tsx` — 8 points of tap slop, the 260 ms chrome delay, glass chrome, the relative-date
-title and the filmstrip — and, for (4), against `ios-app/app/swipe.tsx`'s four-button row and undo, rather
-than against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
+title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and, for (4), against
+`ios-app/app/swipe.tsx`'s four-button row and undo, rather than against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
 desktop keeps select-then-double-click. That leaves the phone without a gesture that builds a multi-photo
 selection, which the slice after the viewer must decide — a long-press, or a Select control in the bar. The
 handoff folder now reads, so M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx` and

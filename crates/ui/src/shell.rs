@@ -20,8 +20,8 @@ use craft_keymap::ui::{DialogState, FixedRow, Options as ShortcutOptions, Outcom
 use craft_keymap::{CommandRef, Keymap, Overrides, Profiles};
 use craft_ui::direction::{align2, end_panel, end_x, forward, start_align, start_panel, start_x};
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, PopupKind, Rect,
-    RichText, Sense, SetOpenCommand, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, PopupKind, Pos2,
+    Rect, RichText, Sense, SetOpenCommand, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use sortlens_core::{ColorLabel, Flag, MediaKind, PhotoId};
 use sortlens_cull::gesture::Gesture;
@@ -1004,6 +1004,21 @@ pub struct UiState {
     /// desktop footer paints under the photograph, gathered behind the phone viewer's overflow
     /// (decision 6 in `docs/MOBILE_PLAN.md`).
     pub photo_info_open: bool,
+    /// The phone viewer's magnification: `1.0` is the fitted frame, and the handoff's
+    /// `doubleTapScale={3}` and `maxScale={6}` bound what a double tap and a pinch may ask for
+    /// (decision 6 in `docs/MOBILE_PLAN.md`).
+    pub photo_zoom: f32,
+    /// Where the zoomed photograph's centre sits relative to the field's centre, in points. It is
+    /// always `Vec2::ZERO` at fit, and clamped so the picture never leaves a gap inside the field.
+    pub photo_pan: Vec2,
+    /// The frame `photo_zoom` belongs to. A new frame opens fitted rather than inheriting the last
+    /// frame's magnification.
+    pub photo_zoom_for: Option<PhotoId>,
+    /// When and where the picture was last tapped, so two taps inside the double-tap window and the
+    /// handoff's 8-point slop magnify rather than toggling the strips twice. egui's own
+    /// `double_clicked` cannot be used here: the tap that opened the viewer is still inside its
+    /// triple-click window, so the first tap on the picture can be counted as the third of a triple.
+    pub photo_tap_at: Option<(f64, Pos2)>,
     /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
     /// it; the phone's `More` menu offers the next page while it is true.
     pub photo_more: bool,
@@ -1289,6 +1304,10 @@ impl UiState {
             photo_chrome_until: None,
             photo_more_open: false,
             photo_info_open: false,
+            photo_zoom: 1.0,
+            photo_pan: Vec2::ZERO,
+            photo_zoom_for: None,
+            photo_tap_at: None,
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
@@ -1773,6 +1792,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // either takes its menu with it.
     if !photo {
         state.photo_info_open = false;
+        state.photo_zoom = 1.0;
+        state.photo_pan = Vec2::ZERO;
+        state.photo_zoom_for = None;
+        state.photo_tap_at = None;
     }
     if !review {
         state.cull_more_open = false;
@@ -4727,6 +4750,38 @@ const PHONE_CHROME_SECONDS: f64 = 3.0;
 /// that take room from it.
 const PHONE_TOP_STRIP_H: f32 = 64.0;
 const PHONE_FILM_H: f32 = 66.0;
+/// The handoff's `maxScale={6}`: four times closer than its double tap, six times the fitted frame.
+const PHONE_ZOOM_MAX: f32 = 6.0;
+/// The handoff's `doubleTapScale={3}`: what one double tap magnifies to, and what a second undoes.
+const PHONE_ZOOM_DOUBLE: f32 = 3.0;
+/// The interval two taps must share to be the viewer's double tap. egui's own is 0.3 seconds, and
+/// the handoff's gallery library uses the platform gesture recognizer's interval.
+const PHONE_DOUBLE_TAP_SECONDS: f64 = 0.3;
+/// The handoff's eight points of tap slop (`viewer.tsx`'s chrome guard), so a finger that shifts a
+/// little between the two taps still zooms.
+const PHONE_TAP_SLOP: f32 = 8.0;
+
+/// The viewer's magnification, kept between fit and the handoff's ceiling.
+fn phone_zoom_clamp(zoom: f32) -> f32 {
+    if zoom.is_finite() { zoom.clamp(1.0, PHONE_ZOOM_MAX) } else { 1.0 }
+}
+
+/// Where a zoomed frame's centre may sit. A picture smaller than the field in one dimension stays
+/// centred there; a larger one may travel just far enough for its edge to reach the field's edge, so
+/// panning never exposes black beside the photograph.
+fn phone_pan_for(area: Rect, fitted: Rect, zoom: f32, pan: Vec2) -> Vec2 {
+    if zoom <= 1.0 {
+        return Vec2::ZERO;
+    }
+    let max_x = ((fitted.width() * zoom - area.width()) / 2.0).max(0.0);
+    let max_y = ((fitted.height() * zoom - area.height()) / 2.0).max(0.0);
+    vec2(pan.x.clamp(-max_x, max_x), pan.y.clamp(-max_y, max_y))
+}
+
+/// The rect the fitted frame is painted into after a zoom and pan.
+fn phone_zoom_rect(area: Rect, fitted: Rect, zoom: f32, pan: Vec2) -> Rect {
+    Rect::from_center_size(area.center() + pan, fitted.size() * zoom)
+}
 
 /// The phone's photograph: the picture on a black field, with strips a tap calls and time dismisses.
 ///
@@ -4748,6 +4803,13 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         state.view = View::Library;
         return;
     };
+    // A zoom belongs to the frame it was made on: a new photograph opens fitted.
+    if state.photo_zoom_for != Some(id) {
+        state.photo_zoom = 1.0;
+        state.photo_pan = Vec2::ZERO;
+        state.photo_zoom_for = Some(id);
+        state.photo_tap_at = None;
+    }
     // The strips are on a clock while they are showing. The first frame that sees them stamps the
     // deadline; every later frame asks the host for the one that hides them, so an idle phone still
     // gets the clean picture instead of waiting for the next touch.
@@ -4774,7 +4836,7 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     }
     // The picture is a control's worth of tree even though it has no controls: a viewer whose only
     // element said "Back to the grid" would read as an empty screen to VoiceOver.
-    let preview = ui.allocate_rect(area, Sense::click());
+    let preview = ui.allocate_rect(area, Sense::click_and_drag());
     crate::a11y::label_widget(
         ui,
         &preview,
@@ -4783,12 +4845,14 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         false,
     );
     let fitted = fit_rect(area, aspect_of(&photo));
+    phone_zoom_gesture(ui, &preview, area, fitted, state);
+    let shown = phone_zoom_rect(area, fitted, state.photo_zoom, state.photo_pan);
     match thumbs.sharp_or_blur(ui.ctx(), &photo, 2000) {
         Some((texture, _tier)) => {
             let uv = cover_uv(texture.size_vec2(), fitted.size());
             ui.painter()
                 .with_clip_rect(area.intersect(ui.clip_rect()))
-                .image(texture.id(), fitted, uv, cached_tint(&photo));
+                .image(texture.id(), shown, uv, cached_tint(&photo));
         }
         None => {
             ui.painter().text(
@@ -4807,6 +4871,10 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         on_chrome |= photo_top_strip(ui, t, state, engine, id, area);
         if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area) {
             state.selection.replace(next);
+            state.photo_zoom = 1.0;
+            state.photo_pan = Vec2::ZERO;
+            state.photo_zoom_for = None;
+            state.photo_tap_at = None;
             state.photo_more_open = false;
             state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
             ui.ctx()
@@ -4814,11 +4882,31 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
             on_chrome = true;
         }
     }
+    // A tap on a strip control is not the first half of a double tap on the picture: using More or
+    // a filmstrip thumb breaks the pair, even if the next tap returns to the same point.
+    if on_chrome {
+        state.photo_tap_at = None;
+    }
     if preview.clicked() && !on_chrome {
-        state.photo_chrome = !state.photo_chrome;
-        state.photo_more_open = false;
-        state.photo_chrome_until = state.photo_chrome.then_some(now + PHONE_CHROME_SECONDS);
-        ui.ctx().request_repaint();
+        let (tap_time, tap_pos) = ui.input(|input| (input.time, input.pointer.interact_pos().unwrap_or(area.center())));
+        // A second tap inside the window and slop is the handoff's double tap, not a second chrome
+        // toggle. It is detected here rather than with egui's own double click because the tap that
+        // opened the viewer can still be inside egui's triple-click window, which would count the
+        // picture's first tap as the third of a triple and swallow the pair.
+        let double_tap = state
+            .photo_tap_at
+            .is_some_and(|(time, pos)| tap_time - time <= PHONE_DOUBLE_TAP_SECONDS && pos.distance(tap_pos) <= PHONE_TAP_SLOP);
+        if double_tap {
+            state.photo_tap_at = None;
+            phone_zoom_toggle(state, area, fitted, tap_pos);
+            ui.ctx().request_repaint();
+        } else {
+            state.photo_tap_at = Some((tap_time, tap_pos));
+            state.photo_chrome = !state.photo_chrome;
+            state.photo_more_open = false;
+            state.photo_chrome_until = state.photo_chrome.then_some(now + PHONE_CHROME_SECONDS);
+            ui.ctx().request_repaint();
+        }
     }
     // The next frame in order is decoded before it is asked for, as the detail view does: the swipe
     // that will page is a later slice, and the picture should not arrive grey when it lands.
@@ -4828,6 +4916,48 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     {
         thumbs.prefetch(next, 1600);
     }
+}
+
+/// Apply the viewer's continuous zoom gestures: a pinch around its fingers and a drag that pans.
+///
+/// Both numbers come from the handoff's `Gallery` props (`doubleTapScale={3}`, `maxScale={6}`), and
+/// the pan is bounded by the picture's edges rather than left to expose the black field. A tap is
+/// not handled here: it must wait until the strips have had their chance to claim the pointer.
+fn phone_zoom_gesture(ui: &Ui, preview: &egui::Response, area: Rect, fitted: Rect, state: &mut UiState) {
+    if let Some(touch) = ui.input(|input| input.multi_touch()) {
+        state.photo_tap_at = None;
+        let focus = touch.center_pos;
+        let old = state.photo_zoom;
+        let new = phone_zoom_clamp(old * touch.zoom_delta);
+        if (new - old).abs() > f32::EPSILON {
+            // Keep the point under the fingers fixed while the frame changes scale around it.
+            let centre = area.center() + state.photo_pan;
+            state.photo_pan = focus - area.center() - (focus - centre) * (new / old);
+            state.photo_zoom = new;
+        }
+        // Two fingers moving together carry the picture with them; the pointer drag below must not
+        // add the first finger's emulated movement on top of the gesture's own translation.
+        state.photo_pan += touch.translation_delta;
+    } else if state.photo_zoom > 1.0 && preview.dragged() {
+        state.photo_tap_at = None;
+        state.photo_pan += preview.drag_delta();
+    }
+    state.photo_zoom = phone_zoom_clamp(state.photo_zoom);
+    state.photo_pan = phone_pan_for(area, fitted, state.photo_zoom, state.photo_pan);
+}
+
+/// One double tap: magnify around the tapped point to the handoff's 3×, or return to fit and centre.
+fn phone_zoom_toggle(state: &mut UiState, area: Rect, fitted: Rect, focus: Pos2) {
+    if state.photo_zoom > 1.0 {
+        state.photo_zoom = 1.0;
+        state.photo_pan = Vec2::ZERO;
+    } else {
+        let centre = area.center() + state.photo_pan;
+        state.photo_pan = focus - area.center() - (focus - centre) * (PHONE_ZOOM_DOUBLE / state.photo_zoom);
+        state.photo_zoom = PHONE_ZOOM_DOUBLE;
+    }
+    state.photo_zoom = phone_zoom_clamp(state.photo_zoom);
+    state.photo_pan = phone_pan_for(area, fitted, state.photo_zoom, state.photo_pan);
 }
 
 /// The viewer's top strip: back, the frame's position, and one overflow.
@@ -4863,6 +4993,10 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         state.photo_more_open = false;
         state.photo_info_open = false;
         state.photo_chrome_until = None;
+        state.photo_zoom = 1.0;
+        state.photo_pan = Vec2::ZERO;
+        state.photo_zoom_for = None;
+        state.photo_tap_at = None;
         claimed = true;
     }
 
@@ -7103,6 +7237,10 @@ fn open_detail(state: &mut UiState) {
         state.photo_chrome = true;
         state.photo_chrome_until = None;
         state.photo_more_open = false;
+        state.photo_zoom = 1.0;
+        state.photo_pan = Vec2::ZERO;
+        state.photo_zoom_for = None;
+        state.photo_tap_at = None;
     }
 }
 
@@ -32164,7 +32302,9 @@ mod tests {
             "the photograph stays, and stays named: {hidden_spoken:?}"
         );
 
-        // Another tap calls them back.
+        // Another tap calls them back, after the double-tap window: two taps this close are the
+        // zoom pair (slice five), not two strip toggles.
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(1.0), Vec::new());
         let (shown, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
         let shown_spoken: Vec<String> = spoken_labels(&shown).iter().map(|label| plain(label)).collect();
         assert!(
@@ -32188,8 +32328,9 @@ mod tests {
             "the top strip follows the frame: {second_spoken:?}"
         );
 
-        // No tap for four seconds is the fade.
-        let (faded, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(4.0), Vec::new());
+        // Three seconds after the thumb paged is the fade. The test has already spent a second
+        // proving that two taps need the double-tap window between them.
+        let (faded, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(4.5), Vec::new());
         let faded_spoken: Vec<String> = spoken_labels(&faded).iter().map(|label| plain(label)).collect();
         assert!(
             !faded_spoken.iter().any(|label| label == "Back to the grid" || label == "2 of 3"),
@@ -32233,6 +32374,207 @@ mod tests {
         assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone viewer zooms: two taps go to the handoff's 3×, a pinch moves between fit and its
+    /// 6× ceiling, and the frame a filmstrip thumb pages to opens fitted again.
+    ///
+    /// Slice five of decision 6. The handoff's `ios-app/app/viewer.tsx` hands its `Gallery`
+    /// `doubleTapScale={3}` and `maxScale={6}`; these are those two numbers, driven through the
+    /// shell's own frames. The first double tap is asserted to change magnification without paging.
+    #[test]
+    fn the_phones_viewer_zooms_on_a_double_tap_and_a_pinch() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-zoom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-zoom");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // One tap opens the photograph and its strips.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+
+        let picture = PHONE_CONTENT.center();
+        // Two taps inside the double-tap window are the handoff's 3×, not two single taps.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        assert!(
+            (state.photo_zoom - 3.0).abs() < 0.001,
+            "a double tap is the handoff's 3×, not {}",
+            state.photo_zoom
+        );
+        assert_eq!(state.selection.primary(), Some(ids[0]), "zooming does not page");
+
+        // A drag pans the enlarged picture, and the field's edge is a bound, not a crop that exposes black.
+        fn drag(ctx: &egui::Context, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, from: egui::Pos2, to: egui::Pos2) {
+            let button = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            phone_frame(ctx, state, engine, thumbs, vec![egui::Event::PointerMoved(from)]);
+            phone_frame(ctx, state, engine, thumbs, vec![button(true, from)]);
+            phone_frame(ctx, state, engine, thumbs, vec![egui::Event::PointerMoved(to)]);
+            phone_frame(ctx, state, engine, thumbs, vec![button(false, to)]);
+        }
+        let before = state.photo_pan;
+        drag(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(40.0, 20.0));
+        assert!(
+            state.photo_pan.x > before.x + 30.0 && state.photo_pan.y > before.y + 10.0,
+            "a drag pans the zoomed picture: {:?}",
+            state.photo_pan
+        );
+        // The fixture's scan carries no pixel size, so `aspect_of` uses its 3:2 fallback: a 402 × 268
+        // fitted frame, which at 3× leaves only 13 points of vertical travel before the edge would
+        // expose black. One long drag stops there.
+        drag(&ctx, &mut state, &mut engine, &mut thumbs, picture, picture + vec2(0.0, 400.0));
+        let max_y = (fit_rect(PHONE_CONTENT, 1.5).height() * 3.0 - PHONE_CONTENT.height()) / 2.0;
+        assert!(
+            state.photo_pan.y <= max_y + 0.5,
+            "the picture never leaves a gap: {:?} (max {max_y})",
+            state.photo_pan
+        );
+
+        // A second double tap returns to fit, centred.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        assert!(
+            (state.photo_zoom - 1.0).abs() < 0.001,
+            "the second double tap fits again: {}",
+            state.photo_zoom
+        );
+        assert_eq!(state.photo_pan, Vec2::ZERO, "fit is centred");
+
+        // A two-finger pinch: 20 points apart, then 100 (5×), then 200 (would be 10×; the handoff caps
+        // at 6×). The pointer frame first is the one winit's touch emulation sends.
+        let device = egui::TouchDeviceId(0);
+        let touch = |id: u64, phase: egui::TouchPhase, pos: egui::Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![egui::Event::PointerMoved(picture)]);
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::Start, pos2(191.0, 420.0)),
+                touch(2, egui::TouchPhase::Start, pos2(211.0, 420.0)),
+            ],
+        );
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::Move, pos2(151.0, 420.0)),
+                touch(2, egui::TouchPhase::Move, pos2(251.0, 420.0)),
+            ],
+        );
+        assert!(
+            (state.photo_zoom - 5.0).abs() < 0.01,
+            "a pinch follows the fingers' spread: {}",
+            state.photo_zoom
+        );
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::Move, pos2(101.0, 420.0)),
+                touch(2, egui::TouchPhase::Move, pos2(301.0, 420.0)),
+            ],
+        );
+        assert!(
+            (state.photo_zoom - 6.0).abs() < 0.001,
+            "the handoff's maxScale is 6×: {}",
+            state.photo_zoom
+        );
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::End, pos2(101.0, 420.0)),
+                touch(2, egui::TouchPhase::End, pos2(301.0, 420.0)),
+            ],
+        );
+
+        // Paging to another frame starts it fitted: a zoom belongs to the photograph it was made on.
+        let (shown, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let thumb = spoken_node(&shown, "IMG_0002.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the filmstrip names its frames: {:?}", spoken_labels(&shown)));
+        let thumb_at = pos2(((thumb.x0 + thumb.x1) / 2.0) as f32, ((thumb.y0 + thumb.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, thumb_at);
+        assert_eq!(state.selection.primary(), Some(ids[1]), "the thumb pages the viewer");
+        assert!(
+            (state.photo_zoom - 1.0).abs() < 0.001,
+            "the next frame opens fitted: {}",
+            state.photo_zoom
+        );
+        assert_eq!(state.photo_pan, Vec2::ZERO, "and centred");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The zoom's geometry: fit is 1×, the handoff's 6× ceiling holds, and panning is bounded so the
+    /// photograph never leaves a gap inside the field.
+    #[test]
+    fn the_phone_zoom_fits_no_gap_and_stops_at_its_limits() {
+        let area = Rect::from_min_max(pos2(0.0, 62.0), pos2(402.0, 840.0));
+        let fitted = fit_rect(area, 4.0 / 3.0);
+        assert!((phone_zoom_clamp(0.25) - 1.0).abs() < 0.001, "nothing smaller than fit");
+        assert!((phone_zoom_clamp(9.0) - 6.0).abs() < 0.001, "the handoff's 6× ceiling");
+        assert_eq!(phone_pan_for(area, fitted, 1.0, vec2(50.0, 50.0)), Vec2::ZERO, "fit is centred");
+        let panned = phone_pan_for(area, fitted, 3.0, vec2(10_000.0, 10_000.0));
+        let max_x = (fitted.width() * 3.0 - area.width()) / 2.0;
+        let max_y = (fitted.height() * 3.0 - area.height()) / 2.0;
+        assert!((panned.x - max_x).abs() < 0.001, "the right edge stops at the field: {panned:?}");
+        assert!((panned.y - max_y).abs() < 0.001, "the bottom edge stops at the field: {panned:?}");
+        let rect = phone_zoom_rect(area, fitted, 3.0, vec2(0.0, 0.0));
+        assert!(rect.contains_rect(area), "a zoomed picture fills its field: {rect:?}");
     }
 
     /// The viewer's overflow opens one Info sheet: the facts, keywords, suggestions and histogram

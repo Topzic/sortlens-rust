@@ -3008,13 +3008,39 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     commands) and the full `cargo xtask ci`. Open: viewer swipe paging, zoom (slice 5),
     the handoff's rating/favorite stars and video badges, an outside-tap dismissal for the overflow,
     and a real VoiceOver pass (M10).
+  - **Shipped 2026-11-29 (the viewer zooms):** slice 5 of decision 6. `UiState` carries `photo_zoom`,
+    `photo_pan`, `photo_zoom_for` and `photo_tap_at`; `photo_view` paints the fitted frame through
+    `phone_zoom_rect` clipped to its field. `phone_zoom_gesture` reads egui's multi-touch pinch,
+    scales between 1× and 6× about the fingers' `center_pos`, and pans with two fingers or with one
+    while the frame is magnified; `phone_pan_for` keeps a picture centred on an axis smaller than the
+    field and stops at its edge where it is larger, so no black gap opens. A double tap toggles 1× ↔ 3×
+    about the tapped point; the pair is recognised by `photo_tap_at` (0.3 s, 8 points) rather than
+    egui's `double_clicked`, because the tap that opened the viewer can still be inside egui's
+    triple-click window and would swallow the picture's first tap. Back, a frame change, the filmstrip
+    and leaving the viewer reset zoom and pan. The handoff's `viewer.tsx` supplies
+    `doubleTapScale={3}` and `maxScale={6}` (lines 1561–1562). Test
+    `the_phones_viewer_zooms_on_a_double_tap_and_a_pinch` opens `IMG_0001.jpg` on the 402×874 phone,
+    double-taps 1 → 3 without paging, drags (40, 20) and then (0, 400) to prove panning and the
+    13-point vertical bound of the fixture's 3:2 fallback, double-taps back to fit, pinches through
+    `Event::Touch` from 20 to 200 points (5× then 6×), and pages with the `IMG_0002.jpg` thumb to
+    find fit and centre again; `the_phone_zoom_fits_no_gap_and_stops_at_its_limits` pins the clamp,
+    the zero pan at fit, the 3× bounds and that the zoomed rect contains the field. Red first: the
+    double tap failed as `a double tap is the handoff's 3×, not 1` (egui's triple bookkeeping), then
+    the drag failed at `[40.0 13.0]` because the fixture's empty metadata makes `aspect_of` use 3:2.
+    Gates: full `cargo xtask ci` green (fmt, workspace clippy `-D warnings`, all 320 `sortlens-ui` tests
+    among the workspace tests, layers/roots/assets/fonts/a11y/docs), `cargo xtask snapshot` green, and
+    `cargo xtask mobile ios` green. `cargo xtask screenshots` differs (the inspected diff is the
+    modifier glyph: `Ctrl+K` baselines, `⌘K` on this macOS host) and no baseline is adopted; Android's
+    mobile check is blocked by a missing NDK clang. Open: no momentum or rubber-band at the pan edges,
+    the first tap of a double tap still toggles the strips before the pair is known, and zoom is
+    presentation only; swipe paging and dismissal are next.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the
     seventeen above have now had; the open page
     still needs to become modal in the tree, and the
-    language radios need to wrap instead of running off the phone's right edge;
-    running the targets on a device (a machine with the
+    language radios need to wrap instead of running off the phone's right edge; the viewer's swipe
+    paging and drag-down/system-back dismissal; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
