@@ -1188,3 +1188,6 @@
 	Info	資訊
 	Facts	基本資料
 	Histogram	色階分佈圖
+	Recents	最近項目
+	Searches you run will appear here	您執行的搜尋會顯示在這裡
+	{n} results for “{query}”	「{query}」的 {n} 個結果

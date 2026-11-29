@@ -825,6 +825,9 @@ impl eframe::App for App {
         for action in actions {
             self.apply(&ctx, action);
         }
+        // The search screen's recents are shell state, but a phone may keep them nowhere but its
+        // own settings file: a commit or a Clear is written here, on the frame that made it.
+        prefs::remember_searches(&mut self.store, &self.ui.recent_searches);
         self.flush_held_import_notice(&ctx);
     }
 

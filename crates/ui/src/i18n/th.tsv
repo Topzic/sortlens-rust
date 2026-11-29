@@ -1190,3 +1190,6 @@
 	Info	ข้อมูล
 	Facts	ข้อมูลพื้นฐาน
 	Histogram	ฮิสโตแกรม
+	Recents	ล่าสุด
+	Searches you run will appear here	การค้นหาที่คุณทำจะปรากฏที่นี่
+	{n} results for “{query}”	ผลลัพธ์ {n} รายการสำหรับ “{query}”

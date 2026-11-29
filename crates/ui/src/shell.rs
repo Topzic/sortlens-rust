@@ -1271,6 +1271,11 @@ pub struct UiState {
     /// the reference app's own tab leads with. The phone keeps four destinations in its bar, so
     /// `More` opens this page and the page stands the shell down like every other phone page.
     pub phone_albums: bool,
+    /// The searches the phone has run, newest first, the way the handoff's recentSearches.ts
+    /// keeps them: trimmed, a repeated query moved to the front instead of duplicated, and capped at
+    /// RECENT_SEARCHES_MAX. The host loads and saves them through its settings file, so they
+    /// survive a relaunch the way AsyncStorage made them survive the reference app's.
+    pub recent_searches: Vec<String>,
     /// Where the search field was drawn last frame, so the palette hangs under it.
     pub palette_anchor: Option<egui::Rect>,
     /// The user's shortcut sets; the active one is what the runtime keymap loads.
@@ -1298,6 +1303,28 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// Put a search at the front of the phone's recents: trimmed, an earlier spelling removed so
+    /// a query run twice is one row, and the list capped where the handoff caps it.
+    ///
+    /// The reference is the handoff's recentSearches.ts: MAX_RECENT is 12 and addRecentSearch
+    /// moves a case-insensitive match to the front. It wrote the list to AsyncStorage; a phone has
+    /// no such store here, so the host saves this list in its settings file instead.
+    pub fn remember_recent_search(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let folded = trimmed.to_lowercase();
+        self.recent_searches.retain(|query| query.to_lowercase() != folded);
+        self.recent_searches.insert(0, trimmed.to_owned());
+        self.recent_searches.truncate(RECENT_SEARCHES_MAX);
+    }
+
+    /// Forget every recent search: the Recents page's Clear, the handoff's clearRecentSearches.
+    pub fn forget_recent_searches(&mut self) {
+        self.recent_searches.clear();
+    }
+
     /// Fresh state for a given theme and title-bar inset.
     pub fn new(theme: ThemeKind, title_inset: f32) -> Self {
         let t = theme.tokens();
@@ -1414,6 +1441,7 @@ impl UiState {
             focus_search: false,
             phone_search: false,
             phone_albums: false,
+            recent_searches: Vec::new(),
             palette_anchor: None,
             profiles: Profiles::default(),
             keys: keymap::build(Overrides::new()),
@@ -2494,6 +2522,9 @@ const SEARCH_FIELD_MAX_WIDTH: f32 = 300.0;
 /// The phone's search screen's bar: a fingertip-wide field with room to breathe above the grid.
 const PHONE_SEARCH_BAR_H: f32 = 52.0;
 
+/// How many searches the phone remembers, the handoff's own MAX_RECENT (recentSearches.ts).
+const RECENT_SEARCHES_MAX: usize = 12;
+
 /// The first hint that fits `room`, or the shortest when none does.
 ///
 /// The list runs longest to shortest, so the answer keeps as much of the sentence as the field can
@@ -2660,9 +2691,73 @@ fn phone_search_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut E
                     // person just dismissed.
                 } else if (field.lost_focus() || enter) && !cancel.contains_pointer() {
                     remember_search(state, engine);
+                    // The handoff adds a recent when a search is run, not on every keystroke
+                    // (search.tsx's runner calls addRecentSearch); Enter or leaving the field is
+                    // this screen's run, and Cancel has already taken the branch above.
+                    let typed = state.search.clone();
+                    state.remember_recent_search(&typed);
                 }
             });
         });
+}
+
+/// The phone's Recents page: what the search screen shows before a query is typed.
+///
+/// The handoff's `search.tsx` idle state is this page: a `Recents` heading with a `Clear` pill, a
+/// strip of 118-point cards with the query in quotes, and the sentence `Searches you run will appear
+/// here` when there are none. A phone shell has no photograph of a search to put on a card, so a
+/// recent is the row the Albums page already uses, and tapping it runs the query — the one thing a
+/// card did. `Clear` is the handoff's `clearRecentSearches`.
+fn phone_search_recents(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Recents")).size(20.0).strong().color(t.text));
+        if !state.recent_searches.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let clear = ui.add(
+                    Button::new(RichText::new(tl!("Clear")).size(13.0).color(t.accent))
+                        .fill(t.selection)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(56.0, 30.0)),
+                );
+                crate::a11y::label_widget(ui, &clear, egui::Role::Button, tl!("Clear"), false);
+                if clear.clicked() {
+                    state.forget_recent_searches();
+                }
+            });
+        }
+    });
+    ui.add_space(10.0);
+    if state.recent_searches.is_empty() {
+        ui.label(
+            RichText::new(tl!("Searches you run will appear here"))
+                .size(14.0)
+                .color(t.text_muted),
+        );
+        return;
+    }
+    // The list is read first and the choice acted on afterwards: a page cannot run a search from
+    // inside the loop that paints the row, because the rows borrow the list it would rewrite.
+    let mut run = None;
+    egui::ScrollArea::vertical()
+        .id_salt("phone-recents")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for query in &state.recent_searches {
+                if nav_row(ui, t, crate::icons::Icon::Search, query, "", false).clicked() {
+                    run = Some(query.clone());
+                }
+            }
+        });
+    if let Some(query) = run {
+        state.search = query.clone();
+        if state.collection_filter.is_none() {
+            state.library_search = query.clone();
+        }
+        state.selection.clear();
+        // Running an old search makes it the newest one, as the handoff's addRecentSearch does.
+        state.remember_recent_search(&query);
+        state.focus_search = false;
+    }
 }
 
 /// The app mark, registered once per process and painted at the top-left.
@@ -5519,6 +5614,29 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
         .show(ui, |ui| {
             let filter = state.filter();
             let total = engine.count(&filter);
+            // A phone's search is a screen of its own, so it paints its own body: before a query,
+            // the handoff's Recents page; with one typed, the results grid under a count that names
+            // the query. The library header, the sort and density chips and the breadcrumbs belong
+            // to browsing a library rather than to a search, so this screen paints none of them.
+            if state.narrow && state.phone_search {
+                if state.search.trim().is_empty() {
+                    phone_search_recents(ui, state, t);
+                } else {
+                    let results = crate::i18n::fmt(
+                        "{n} results for “{query}”",
+                        &[("n", &format_count(total as u64)), ("query", state.search.trim())],
+                    );
+                    ui.label(RichText::new(results).size(13.0).color(t.text_muted));
+                    ui.add_space(8.0);
+                    if total == 0 {
+                        empty_library(ui, t, state, engine, actions, total);
+                    } else {
+                        grid(ui, t, state, engine, thumbs, &filter, actions);
+                    }
+                }
+                keyboard(ui, state, engine, actions);
+                return;
+            }
             // The view's name and the row of controls share one line, and the controls decide how much
             // room the name has. Laid out as a plain `horizontal`, the right block is handed whatever the
             // left block left over — and when that number ran small the right-to-left row was laid out
@@ -30940,6 +31058,126 @@ mod tests {
         assert!(label_at(&painted, "Cancel").is_none(), "the bar is back, not the screen");
         assert!(actions.is_empty(), "none of this asks the host for anything");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's search screen is the handoff's Recents page before a query is typed.
+    ///
+    /// `search.tsx` lines 250-324 are the idle state: a `Recents` heading, a `Clear` pill once
+    /// something is remembered, `Searches you run will appear here` when nothing is, and cards that
+    /// run an old query; `recentSearches.ts` is the list itself (MAX_RECENT 12, a repeat moved to
+    /// the front). This test opens the screen, runs a query with Enter, reads the count line the
+    /// results state paints, runs an old query from a row, and clears the list.
+    #[test]
+    fn the_phones_search_screen_lists_recent_searches_and_clears_them() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-recents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        // The glyph's own open is `the_phone_opens_a_full_width_search_field_that_cancel_clears`;
+        // this test is the page the glyph opens, so it starts where that test leaves off.
+        state.phone_search = true;
+        state.focus_search = true;
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(label_at(&painted, "Recents").is_some(), "the idle screen leads with Recents");
+        assert!(
+            label_at(&painted, "Searches you run will appear here").is_some(),
+            "with nothing run yet, the page says what will appear"
+        );
+        assert!(label_at(&painted, "Clear").is_none(), "and offers nothing to clear");
+
+        // Enter is the phone screen's run: the field has the caret (the glyph asked for it), and
+        // the commit branch remembers the query, as search.tsx's runner calls addRecentSearch.
+        let mut frame = |state: &mut UiState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), phone)),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(ui, state, &mut engine, &mut thumbs);
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut state, vec![egui::Event::Text("beach".into())]);
+        let painted = frame(
+            &mut state,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(state.recent_searches, ["beach"], "Enter runs the query and remembers it once");
+        assert_eq!(state.search, "beach", "and the grid narrows to it");
+        assert!(
+            label_at(&painted, "0 results for “beach”").is_some(),
+            "the results state names the query and its count, as search.tsx does"
+        );
+
+        // An older query, from before this launch: the page lists it below the newest one.
+        state.remember_recent_search("sunset");
+        state.search.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let sunset = label_at(&painted, "sunset").expect("an old query is a row");
+        let beach = label_at(&painted, "beach").expect("so is the one just run");
+        assert!(sunset.top() < beach.top(), "newest first: {sunset:?} above {beach:?}");
+        assert!(label_at(&painted, "Clear").is_some(), "a non-empty list has a Clear pill");
+
+        // A row runs its query: after this the grid is back and the query it ran is the newest.
+        click_shell(&ctx, phone, beach.center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(state.search, "beach", "tapping a recent runs it");
+        assert_eq!(state.recent_searches, ["beach", "sunset"], "and moves it back to the front");
+
+        state.search.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let clear = label_at(&painted, "Clear").expect("the pill is still there to press");
+        click_shell(&ctx, phone, clear.center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.recent_searches.is_empty(), "Clear forgets every recent");
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            label_at(&painted, "Searches you run will appear here").is_some(),
+            "and the page says what will appear again"
+        );
+        assert!(label_at(&painted, "Clear").is_none(), "with nothing left to clear");
+        assert!(actions.is_empty(), "none of this asks the host for anything");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The recents list is the handoff's `addRecentSearch`: trimmed, case-insensitively de-duplicated
+    /// and cut at MAX_RECENT (12).
+    #[test]
+    fn a_recent_search_moves_to_the_front_and_stops_at_twelve() {
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.remember_recent_search("  Beach  ");
+        assert_eq!(state.recent_searches, ["Beach"], "the row is the trimmed query");
+        state.remember_recent_search("beach");
+        assert_eq!(
+            state.recent_searches,
+            ["beach"],
+            "a different case is the same search, moved to the front rather than duplicated"
+        );
+        state.remember_recent_search("   ");
+        assert_eq!(state.recent_searches, ["beach"], "an empty query is not a search");
+        for n in 0..14 {
+            state.remember_recent_search(&format!("query {n}"));
+        }
+        assert_eq!(state.recent_searches.len(), 12, "twelve rows, the handoff's MAX_RECENT");
+        assert_eq!(state.recent_searches[0], "query 13", "newest first");
+        assert!(
+            !state.recent_searches.iter().any(|query| query == "beach"),
+            "the oldest fell off the end"
+        );
     }
 
     /// The desktop is untouched: a window wider than the threshold keeps both docks, its wordmark and its words.

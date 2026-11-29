@@ -2251,9 +2251,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
-    review, the Info sheet, the album/folder grid route, the Library tab's timeline and the Albums tab
-    (`(tabs)/albums.tsx`), while the albums page's server-only sections, search, For You, places, stats and
-    the server client remain; the screenshots are visual evidence, not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
+    review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
+    (`(tabs)/albums.tsx`) and the Search tab (`(tabs)/search.tsx`), while the albums page's server-only
+    sections, For You, places, stats and the server client remain; the phone's search screen now ships
+    that tab's local half (Recents, clear, and the results count). The screenshots are visual evidence,
+    not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
@@ -3154,9 +3156,29 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     in `More`. Gates: `cargo test -p sortlens-ui --lib` (329), clippy `-D warnings`, fmt and the full
     `cargo xtask ci`. Open: the server-only sections, media-type and tag rows, the create/upload/auto-upload
     menu, and a real-device VoiceOver pass (M10).
+  - **Shipped 2026-11-29 (the phone's search screen; M0 search tab):** `(tabs)/search.tsx` is now
+    audited in `MOBILE_PLAN.md`: a server-backed screen whose `submit`-driven `useBrowse` pages the
+    Mac's library, an idle Recents page (heading, conditional `Clear` pill, the empty sentence,
+    thumbnail cards, a `Search for “…”` row), and a results state whose header reads the error or
+    `{total} results for “{submitted}”` over `PhotoGrid`. The phone's shell now paints its own search
+    body when `phone_search` is up: an empty query shows `Recents`, a right-aligned `Clear` pill only
+    with rows, `Searches you run will appear here`, and remembered queries as named rows that set and
+    scope the query, clear the selection and move themselves to the front; a non-empty query paints
+    `{n} results for “{q}”` over the existing results grid and no-match card. `UiState::recent_searches`
+    trims, de-duplicates case-insensitively and caps at 12 (`RECENT_SEARCHES_MAX`); a phone has no
+    AsyncStorage, so `apps/sortlens-mobile/src/prefs.rs` gained a `Search { recents }` section,
+    `PhonePrefs::apply` restores it, and `remember_searches` writes only a changed list after each
+    `show`, which is how a commit or a `Clear` survives a relaunch. Tests:
+    `the_phones_search_screen_lists_recent_searches_and_clears_them` (red first: no `Recents` line;
+    now reads the empty sentence, runs `beach` with Enter, reads `0 results for “beach”`, paints an
+    older `sunset`, taps `beach` back to the front, and clears the list back to the sentence),
+    `a_recent_search_moves_to_the_front_and_stops_at_twelve`, and
+    `the_recent_searches_survive_a_relaunch` (the settings file, including `Clear`). New literals have
+    rows in all six catalogues. Gates: 331 `sortlens-ui` and 74 `sortlens-mobile` tests, clippy `-D
+    warnings`, fmt and the full `cargo xtask ci`. Open: thumbnails, semantic/visual search and
+    server-page paging (M8/M9 or a phone-local index), and a real-device VoiceOver pass (M10).
   - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
-    Keywords), its create/upload/auto-upload menu and the server client; the search tab's audit and then
-    For You, places and stats; running the targets on a device (a machine with the
+    Keywords), its create/upload/auto-upload menu and the server client; For You, places and stats; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, but search, For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) joined them the same day, but For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -163,6 +163,38 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     collections rather than the server's `RegisteredFolder`/`Collection`; Favourites, Picks, Recents and
     the Recycling Bin have no row of their own (their filters exist in the sidebar); media-type rows and
     tag chips are unported. The page's evolution is tracked under M5 below.
+  - **The search tab audited (2026-11-29): `search.tsx` searches the Mac's library, and its Recents
+    page is a page of its own.** `ios-app/app/(tabs)/search.tsx` (473 lines) takes its chrome from
+    `src/search/SearchChromeContext.tsx`: `query` is what the field holds, `submitted` is what the grid
+    shows, `runSearch` trims a value into both, and `clearSearch` empties both and asks the registered
+    runner for `''`. With nothing submitted the screen is the idle page: a `Recents` heading with a
+    `Clear` pill only when the list is non-empty (and a decorative chevron beside it), the typed query
+    as a `Search for “{query}”` row that runs it on tap, `Searches you run will appear here` when the
+    list is empty, and a horizontal strip of square `CARD_SIZE` cards; each card runs another
+    `api.searchImages(query, 1, 1, …)` just to paint one thumbnail and labels itself in curly quotes.
+    Once submitted, `useBrowse({ search: submitted, semantic_query: … })` pages the **server's**
+    library through `PhotoGrid`: a chevron-back `Recents` row calls `clearSearch`, and the grid's
+    header reads its `error` string or `{total.toLocaleString()} results for “{submitted}”`; loading,
+    loadingMore, refresh and the `No matching photos` empty message are the grid's own. Recents are
+    `src/utils/recentSearches.ts`: the `sortlens_recent_searches` key in AsyncStorage, `MAX_RECENT`
+    12, `addRecentSearch` trimming, moving a case-insensitive repeat to the front and cutting at 12,
+    `clearRecentSearches` removing the key. Semantic search appears only when
+    `aiFeatureStatus.semantic_enabled && clip_model_ready`, with a status line explaining text, tag
+    and visual matching and how many photos have vectors. **Mapped here:** the phone's Search screen
+    (`phone_search` in `crates/ui/src/shell.rs`) now paints the same idle structure — `Recents`, the
+    `Clear` pill only when rows exist, the empty sentence, remembered queries that run on tap — and
+    the submitted state's `{n} results for “{q}”` line over the existing results grid and no-match
+    card. Its list is `UiState::recent_searches` (trimmed, case-insensitive de-duplicated, 12) kept in
+    the phone's `config.toml` (`prefs::Search`, `remember_searches`) because a phone here has no
+    AsyncStorage. **Gaps, explicit:** cards are text rows rather than thumbnails (the handoff spends
+    one search per card on a picture); there is no semantic/visual search or vector-coverage line,
+    because the phone's library is local and the semantic index is the Mac's; results are the
+    phone's live-filtered grid, not a server page, so there is no paging spinner or pull-to-refresh
+    inside search (paging is the top bar's `Load more photos`, which imports more of the library);
+    the field filters as it is typed, which is this app's deliberate phone-first choice, so the
+    handoff's separate `Search for “…”` row and its chevron strip have nothing to do; and the
+    handoff's error string is the shell's engine notice instead. The page's evolution is under M5
+    below.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -1265,7 +1297,32 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   You, the handoff's server-only sections (People & Places, Media Types, Utilities, Keywords), the
   create/upload/auto-upload menu and the server semantics, each after its own audit; the phone's people
   and places pages remain M7/M5 work.
-- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
+  **Progress (2026-11-29): the phone's search screen is the handoff's Recents page, and its results
+  name their count.** The audit above (`search.tsx`, `recentSearches.ts`, `SearchChromeContext.tsx`)
+  is the reference. On a narrow screen with `phone_search` up, `crates/ui/src/shell.rs` now paints
+  the screen's body itself: an empty query shows `Recents` (20 pt), a right-aligned `Clear` pill only
+  when the list has rows, the handoff's `Searches you run will appear here` sentence when it does
+  not, and a scrollable list of remembered queries as named rows; a row sets the query, scopes it to
+  the library (or keeps the collection), clears the selection, moves itself to the front and takes
+  the caret. A committed query (Enter, or the field losing focus to something that is not `Cancel`)
+  is remembered too, and `Cancel` still abandons it. The results state paints
+  `{n} results for “{query}”` above the ordinary results grid, and the existing no-match card when
+  the count is zero. `UiState::recent_searches` is trimmed, case-insensitively de-duplicated and cut
+  at `RECENT_SEARCHES_MAX` (12), the handoff's `MAX_RECENT`; `remember_recent_search` and
+  `forget_recent_searches` are the only writers. A phone has no AsyncStorage, so the list persists in
+  `config.toml`: `apps/sortlens-mobile/src/prefs.rs` gained a `Search { recents }` section,
+  `PhonePrefs::apply` restores it on launch, and `remember_searches` writes only when the list changed;
+  `App::ui` calls it after `sortlens_ui::show`, so a commit or a `Clear` is in the file that frame.
+  The red test `the_phones_search_screen_lists_recent_searches_and_clears_them` read no `Recents`
+  line with the branch disabled and passes with it: it opens the screen, reads the empty sentence,
+  types `beach` and presses Enter (one remembered row, `0 results for “beach”`), paints an older
+  `sunset` above it, taps the `beach` row back to the front, then presses `Clear` and reads the empty
+  sentence again; `a_recent_search_moves_to_the_front_and_stops_at_twelve` pins trimming, the
+  case-insensitive move and the twelve-row cap, and `the_recent_searches_survive_a_relaunch` pins the
+  file round trip including the empty list. The four new literals have rows in all six catalogues.
+  **Still M5's:** For You's memory cards; the handoff's server-only sections; search thumbnails,
+  semantic search and server-page paging, which wait on M8/M9 or on a local index the phone does not
+  have yet. Next: the For You tab's audit.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -1293,9 +1350,10 @@ system back drops it; drag-to-extend remains (the M2 progress above). **(8) done
 page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back
 itself, so nothing behind it is reachable (the M2 progress above). **The album hierarchy's audit landed
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
-collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **Next: the search
-tab's audit**, then For You, the album hierarchy's server-only sections (people, places, media types,
-keywords), places, stats and the server client.
+collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
+tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
+and results count (M0 and M5 above). **Next: the For You tab's audit**, then the album hierarchy's
+server-only sections (people, places, media types, keywords), places, stats and the server client.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1308,8 +1366,9 @@ desktop keeps select-then-double-click. (7) now starts a multi-photo run from a 
 `Select`, and dragging after that press to paint a range is what remains. The handoff folder now reads, so
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
-`TimelineGallery` and `(tabs)/albums.tsx` are now audited there too; search, For You, places, stats, the
-server client and the albums page's server-only sections are the screens still to audit.
+`TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
+2026-11-29; For You, places, stats, the server client and the albums page's server-only sections are the
+screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

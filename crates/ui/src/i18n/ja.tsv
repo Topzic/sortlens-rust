@@ -1189,3 +1189,6 @@
 	Info	情報
 	Facts	基本情報
 	Histogram	ヒストグラム
+	Recents	最近
+	Searches you run will appear here	検索した内容がここに表示されます
+	{n} results for “{query}”	「{query}」の結果 {n} 件

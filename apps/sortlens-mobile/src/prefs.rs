@@ -30,6 +30,8 @@ pub struct PhonePrefs {
     pub library: Library,
     /// The link to a paired desktop, if there is one.
     pub desktop: DesktopPrefs,
+    /// What the search screen remembers between launches.
+    pub search: Search,
 }
 
 /// Look and feel: the same four ids the desktop stores. The theme's default is the phone's own
@@ -74,6 +76,17 @@ impl Default for Library {
             sort: Sort::Natural.id().into(),
         }
     }
+}
+
+/// The searches the phone has run, newest first: the list the Recents page paints.
+///
+/// The reference app keeps this in AsyncStorage (`recentSearches.ts`); a phone has no such store
+/// here, so the same list lives in the settings document beside the theme and the grid density.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Search {
+    /// The queries, newest first; the shell trims and caps them at its own twelve.
+    pub recents: Vec<String>,
 }
 
 /// The phone's link to a paired desktop (SL-J04/J05 from the app): where it is, and the token a
@@ -143,7 +156,22 @@ impl PhonePrefs {
         let sort = Sort::parse(&self.library.sort);
         ui.sort = sort;
         ui.library_sort = sort;
+        ui.recent_searches = self.search.recents.clone();
     }
+}
+
+/// Keep the phone's recent searches in the settings file, the way [`PhonePrefs::apply`] reads
+/// them back.
+///
+/// The shell owns the list and the file is the only place a phone may keep it; the reference app
+/// used AsyncStorage. Returns true when the document changed, so a frame that changed nothing
+/// costs one comparison and no write.
+pub(crate) fn remember_searches(store: &mut SettingsStore<PhonePrefs>, recents: &[String]) -> bool {
+    if store.get().search.recents == recents {
+        return false;
+    }
+    store.update(|prefs| prefs.search.recents = recents.to_vec());
+    true
 }
 
 /// Write a choice into the document: the one place an action becomes a stored id.
@@ -397,5 +425,39 @@ mod tests {
         let file = path(fixture.root());
         assert_eq!(file, fixture.root().join("config.toml"));
         assert!(!file.starts_with(crate::places::library_dir(fixture.root())));
+    }
+
+    /// The Recents page's list survives a relaunch: a phone keeps it in this document beside the
+    /// theme, the way the handoff kept it in AsyncStorage, and a frame that changed nothing writes
+    /// nothing.
+    #[test]
+    fn the_recent_searches_survive_a_relaunch() {
+        let fixture = Fixture::new("phone-settings-recents");
+        let (mut store, _) = open(fixture.root());
+        assert!(!remember_searches(&mut store, &[]), "a fresh phone has nothing to write");
+        let recents = vec!["beach".to_owned(), "sunset".to_owned()];
+        assert!(remember_searches(&mut store, &recents), "a new list is written");
+        assert!(
+            !remember_searches(&mut store, &recents),
+            "the same list is not rewritten on every frame"
+        );
+        store.flush().expect("the settings file is writable");
+
+        let (reopened, report) = open(fixture.root());
+        assert!(!report.has_problems());
+        assert_eq!(
+            applied(&reopened).recent_searches,
+            recents,
+            "the search screen opens with what was run"
+        );
+
+        let (mut cleared, _) = open(fixture.root());
+        assert!(remember_searches(&mut cleared, &[]), "Clear writes the empty list");
+        cleared.flush().expect("the settings file is writable");
+        let (reopened, _) = open(fixture.root());
+        assert!(
+            applied(&reopened).recent_searches.is_empty(),
+            "and a relaunch opens on the empty page"
+        );
     }
 }
