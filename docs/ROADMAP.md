@@ -2828,11 +2828,28 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     and the grid behind it are still reachable); every other phone dialog is still a window and so still one
     leaf; the language radios still run off the phone's right edge on one unwrapped row; a real-device VoiceOver
     pass.
+  - **Four more phone dialogs are pages the tree can read (2026-11-29).** Settings proved the page, but About, the
+    quit guard, Library health and Recent changes were still `egui::Window`s, and `accesskit_ios` publishes a
+    window's area as one clickable leaf, so each was a single element named after its title: `Check library`,
+    `Keep working`, `Quit anyway` and `Export report…` were painted and unreachable to VoiceOver and Maestro.
+    `crates/ui/src/shell.rs` now has the shared `dialog_page` that `settings_page` was extracted into — an opaque
+    drag-sensed cover, a 52-point header with a named `Role::Heading` title and a named 44-point `Close`, and a
+    scrolling body — and `about_body`, `quit_body`, `health_body` and `history_body` are the one body the desktop
+    window and the phone's page both paint, so no row is a phone-only copy. Test:
+    `the_phones_about_quit_health_and_history_dialogs_are_pages_the_tree_can_read` opens each door on a 402×874
+    phone with AccessKit enabled, requires the title to be a heading, the body's controls reached from the window
+    root under `accesskit_ios`'s leaf rule, `Close` inside the content rectangle, and a `Close` press to shut the
+    page; the old windows fail it with no header `Close` and the body's controls unreachable.
+    **Open:** Export, Apply, the shortcut editor and the confirm-style dialogs (`deleted_dialog`,
+    `empty_bin_dialog`, `rename_dialog`, `similar_delete_dialog`, `confirm_action_dialog`, `tag_edit_dialog`,
+    `shortcuts_dialog`, `suggest_dialog`, `receipt_dialog`, `summary_dialog`, `move_receipt_dialog`) are still
+    windows and one leaf each; the open page is not modal in the tree; the language radios still run off the right
+    edge; a real device and a VoiceOver pass (M10).
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the other phone dialogs' rows are one leaf each in the iOS accessibility tree (About,
-    Export, Apply, Quit, Library health, Recent changes, the shortcut editor), so they need the page treatment
-    Settings now has; the open page still needs to become modal in the tree, and the language radios need to wrap
-    instead of running off the phone's right edge;
+    once M5's albums exist; the remaining phone dialogs' rows are one leaf each in the iOS accessibility tree
+    (Export, Apply, the shortcut editor and the confirm-style dialogs named above), so they need the page treatment
+    Settings and the four above have now had; the open page still needs to become modal in the tree, and the
+    language radios need to wrap instead of running off the phone's right edge;
     running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

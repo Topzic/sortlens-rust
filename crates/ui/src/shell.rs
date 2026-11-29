@@ -11239,185 +11239,197 @@ fn health_removed_notice(count: usize) -> String {
 
 fn health_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let mut open = state.health_open;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that hides every check and row inside it (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Library health"), "phone_health", &mut open, |ui| {
+            health_body(ui, state, t, engine, actions);
+        });
+        state.health_open = open;
+        return;
+    }
     dialog_window(tl!("Library health"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(400.0)
-        .show(ui.ctx(), |ui| {
-            match state.health {
-                Some((checked, present, missing)) => {
-                    ui.label(RichText::new(health_stats(checked, present, missing)).size(12.5).strong());
-                }
-                None => hint(ui, t, tl!("Not checked yet.")),
-            }
-            ui.add_space(8.0);
-            if ui.button(RichText::new(tl!("Check library")).size(11.5)).clicked() {
-                match engine.check_health() {
-                    Ok(health) => {
-                        state.health = Some((health.checked, health.present, health.missing));
-                        state.health_modified = health.modified;
-                        state.notice(health_checked_notice(health.checked, health.missing, health.modified));
-                    }
-                    Err(error) => state.notice_problem(error.to_string()),
-                }
-            }
-            ui.label(
-                RichText::new(tl!("Stats every file and updates the missing badges in one undoable step."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-            if state.health_modified > 0 {
-                ui.label(RichText::new(health_changed_line(state.health_modified)).size(11.0).color(t.text));
-                if ui
-                    .button(RichText::new(tl!("Refresh changed")).size(11.5))
-                    .on_hover_text(tl!("Re-read metadata and identity for exactly those files"))
-                    .clicked()
-                {
-                    match engine.refresh_changed() {
-                        Ok(0) => state.notice(tl!("Nothing could be refreshed")),
-                        Ok(count) => {
-                            state.health_modified = 0;
-                            state.notice(health_refreshed_notice(count));
-                        }
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                }
-            }
-            ui.add_space(8.0);
-            if ui.button(RichText::new(tl!("Find moved photos")).size(11.5)).clicked() {
-                match engine.relocate_missing() {
-                    Ok(0) => state.notice(tl!("No moved photos found under their roots")),
-                    Ok(count) => state.notice(health_relocated_notice(count)),
-                    Err(error) => state.notice_problem(error.to_string()),
-                }
-            }
-            ui.label(
-                RichText::new(tl!("Matches missing photos by content key under the same root."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-            ui.add_space(8.0);
-            // A whole volume that was renamed or moved: every relative path still holds, so the
-            // root can be repointed instead of relocating photos one by one.
-            let roots: Vec<(String, usize)> = engine.counts_by_root();
-            for (root, count) in roots {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(folder_name(&root)).size(11.5).color(t.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(RichText::new(tl!("Point at…")).size(11.0))
-                            .on_hover_text(tl!("This folder moved or its volume was renamed"))
-                            .clicked()
-                        {
-                            actions.push(Action::RemapRoot(root.clone()));
-                        }
-                    });
-                });
-                ui.label(RichText::new(health_root_line(count, &root)).size(10.0).color(t.text_faint));
-            }
-            ui.label(
-                RichText::new(tl!("Repointing checks a sample of photos in the new folder first."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-            ui.add_space(8.0);
-            ui.separator();
-            // Files whose metadata could not be read at scan time are queued, not forgotten.
-            let queued = engine.retry_count();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(health_retry_line(queued))
-                        .size(11.0)
-                        .color(if queued == 0 { t.text_faint } else { t.text }),
-                );
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(queued > 0, Button::new(RichText::new(tl!("Retry metadata")).size(11.5)))
-                    .on_hover_text(tl!("Try reading EXIF again for the photos that failed"))
-                    .clicked()
-                {
-                    match engine.retry_metadata(false) {
-                        Ok((updated, remaining)) => state.notice(health_retried_notice(updated, remaining)),
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                }
-                let exifless = engine.exifless_count();
-                if ui
-                    .add_enabled(exifless > 0, Button::new(RichText::new(tl!("Re-read all without EXIF")).size(11.5)))
-                    .on_hover_text(health_exifless_hover(exifless))
-                    .clicked()
-                {
-                    match engine.retry_metadata(true) {
-                        Ok((updated, _)) => state.notice(health_reread_notice(updated)),
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            ui.label(RichText::new(tl!("Catalog files")).size(11.0).color(t.text_muted));
-            if let Some(audit) = &state.audit {
-                ui.label(
-                    RichText::new(audit_headline(&audit.headline))
-                        .size(11.5)
-                        .color(if audit.clean { t.text } else { t.reject }),
-                );
-                ui.label(RichText::new(audit_detail(&audit.parts)).size(10.0).color(t.text_faint));
-            }
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new(tl!("Check integrity")).size(11.5)).clicked() {
-                    match engine.audit() {
-                        Ok(audit) => {
-                            let headline = audit.headline_kind();
-                            state.notice(audit_headline(&headline));
-                            state.audit = Some(AuditView {
-                                headline,
-                                parts: audit.parts(),
-                                clean: audit.is_clean(),
-                            });
-                        }
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                }
-                if ui
-                    .button(RichText::new(tl!("Compact")).size(11.5))
-                    .on_hover_text(tl!("Write a fresh snapshot and empty the log; also repairs a torn log tail"))
-                    .clicked()
-                {
-                    match engine.compact() {
-                        Ok(0) => state.notice(tl!("Catalog was already compact")),
-                        Ok(bytes) => state.notice(crate::i18n::fmt(
-                            "Compacted · {bytes} reclaimed",
-                            &[("bytes", &sortlens_core::format_bytes(bytes))],
-                        )),
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                }
-            });
-            // One literal rather than a continued one: the catalogue audit reads a key by its
-            // opening and closing quote, and a key split across lines would demand a row no
-            // translator could write.
-            ui.label(
-                RichText::new(tl!("The check replays a copy of the log, so the library itself is never touched."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-            ui.add_space(8.0);
-            if ui.button(RichText::new(tl!("Remove missing from library")).size(11.5)).clicked() {
-                match engine.remove_missing() {
-                    Ok(0) => state.notice(tl!("Nothing is marked missing")),
-                    Ok(count) => state.notice(health_removed_notice(count)),
-                    Err(error) => state.notice_problem(error.to_string()),
-                }
-            }
-            ui.label(
-                RichText::new(tl!("Removes catalog entries only; the files are already gone."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-        });
+        .show(ui.ctx(), |ui| health_body(ui, state, t, engine, actions));
     state.health_open = open;
+}
+
+/// Every check the Library health dialog offers, on the desktop window and on the phone's page alike.
+fn health_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    match state.health {
+        Some((checked, present, missing)) => {
+            ui.label(RichText::new(health_stats(checked, present, missing)).size(12.5).strong());
+        }
+        None => hint(ui, t, tl!("Not checked yet.")),
+    }
+    ui.add_space(8.0);
+    if ui.button(RichText::new(tl!("Check library")).size(11.5)).clicked() {
+        match engine.check_health() {
+            Ok(health) => {
+                state.health = Some((health.checked, health.present, health.missing));
+                state.health_modified = health.modified;
+                state.notice(health_checked_notice(health.checked, health.missing, health.modified));
+            }
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+    }
+    ui.label(
+        RichText::new(tl!("Stats every file and updates the missing badges in one undoable step."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    if state.health_modified > 0 {
+        ui.label(RichText::new(health_changed_line(state.health_modified)).size(11.0).color(t.text));
+        if ui
+            .button(RichText::new(tl!("Refresh changed")).size(11.5))
+            .on_hover_text(tl!("Re-read metadata and identity for exactly those files"))
+            .clicked()
+        {
+            match engine.refresh_changed() {
+                Ok(0) => state.notice(tl!("Nothing could be refreshed")),
+                Ok(count) => {
+                    state.health_modified = 0;
+                    state.notice(health_refreshed_notice(count));
+                }
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+        }
+    }
+    ui.add_space(8.0);
+    if ui.button(RichText::new(tl!("Find moved photos")).size(11.5)).clicked() {
+        match engine.relocate_missing() {
+            Ok(0) => state.notice(tl!("No moved photos found under their roots")),
+            Ok(count) => state.notice(health_relocated_notice(count)),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+    }
+    ui.label(
+        RichText::new(tl!("Matches missing photos by content key under the same root."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    ui.add_space(8.0);
+    // A whole volume that was renamed or moved: every relative path still holds, so the
+    // root can be repointed instead of relocating photos one by one.
+    let roots: Vec<(String, usize)> = engine.counts_by_root();
+    for (root, count) in roots {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(folder_name(&root)).size(11.5).color(t.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(RichText::new(tl!("Point at…")).size(11.0))
+                    .on_hover_text(tl!("This folder moved or its volume was renamed"))
+                    .clicked()
+                {
+                    actions.push(Action::RemapRoot(root.clone()));
+                }
+            });
+        });
+        ui.label(RichText::new(health_root_line(count, &root)).size(10.0).color(t.text_faint));
+    }
+    ui.label(
+        RichText::new(tl!("Repointing checks a sample of photos in the new folder first."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    ui.add_space(8.0);
+    ui.separator();
+    // Files whose metadata could not be read at scan time are queued, not forgotten.
+    let queued = engine.retry_count();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(health_retry_line(queued))
+                .size(11.0)
+                .color(if queued == 0 { t.text_faint } else { t.text }),
+        );
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(queued > 0, Button::new(RichText::new(tl!("Retry metadata")).size(11.5)))
+            .on_hover_text(tl!("Try reading EXIF again for the photos that failed"))
+            .clicked()
+        {
+            match engine.retry_metadata(false) {
+                Ok((updated, remaining)) => state.notice(health_retried_notice(updated, remaining)),
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+        }
+        let exifless = engine.exifless_count();
+        if ui
+            .add_enabled(exifless > 0, Button::new(RichText::new(tl!("Re-read all without EXIF")).size(11.5)))
+            .on_hover_text(health_exifless_hover(exifless))
+            .clicked()
+        {
+            match engine.retry_metadata(true) {
+                Ok((updated, _)) => state.notice(health_reread_notice(updated)),
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+        }
+    });
+    ui.add_space(8.0);
+    ui.label(RichText::new(tl!("Catalog files")).size(11.0).color(t.text_muted));
+    if let Some(audit) = &state.audit {
+        ui.label(
+            RichText::new(audit_headline(&audit.headline))
+                .size(11.5)
+                .color(if audit.clean { t.text } else { t.reject }),
+        );
+        ui.label(RichText::new(audit_detail(&audit.parts)).size(10.0).color(t.text_faint));
+    }
+    ui.horizontal(|ui| {
+        if ui.button(RichText::new(tl!("Check integrity")).size(11.5)).clicked() {
+            match engine.audit() {
+                Ok(audit) => {
+                    let headline = audit.headline_kind();
+                    state.notice(audit_headline(&headline));
+                    state.audit = Some(AuditView {
+                        headline,
+                        parts: audit.parts(),
+                        clean: audit.is_clean(),
+                    });
+                }
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+        }
+        if ui
+            .button(RichText::new(tl!("Compact")).size(11.5))
+            .on_hover_text(tl!("Write a fresh snapshot and empty the log; also repairs a torn log tail"))
+            .clicked()
+        {
+            match engine.compact() {
+                Ok(0) => state.notice(tl!("Catalog was already compact")),
+                Ok(bytes) => state.notice(crate::i18n::fmt(
+                    "Compacted · {bytes} reclaimed",
+                    &[("bytes", &sortlens_core::format_bytes(bytes))],
+                )),
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+        }
+    });
+    // One literal rather than a continued one: the catalogue audit reads a key by its
+    // opening and closing quote, and a key split across lines would demand a row no
+    // translator could write.
+    ui.label(
+        RichText::new(tl!("The check replays a copy of the log, so the library itself is never touched."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    ui.add_space(8.0);
+    if ui.button(RichText::new(tl!("Remove missing from library")).size(11.5)).clicked() {
+        match engine.remove_missing() {
+            Ok(0) => state.notice(tl!("Nothing is marked missing")),
+            Ok(count) => state.notice(health_removed_notice(count)),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+    }
+    ui.label(
+        RichText::new(tl!("Removes catalog entries only; the files are already gone."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
 }
 
 /// The Moved receipt's headline in the reader's language, from the receipt's own count and
@@ -11494,61 +11506,73 @@ fn move_receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &En
 /// What happened recently, read from the op log.
 fn history_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let mut open = state.history_open;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that hides the log and its Export row (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Recent changes"), "phone_history", &mut open, |ui| {
+            history_body(ui, t, engine, actions);
+        });
+        state.history_open = open;
+        return;
+    }
     dialog_window(tl!("Recent changes"))
         .open(&mut open)
         .resizable(true)
         .collapsible(false)
         .default_width(460.0)
-        .show(ui.ctx(), |ui| {
-            let entries = match engine.history(60) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    hint(ui, t, &error.to_string());
-                    return;
-                }
-            };
-            if entries.is_empty() {
-                hint(ui, t, tl!("No changes since the last snapshot."));
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(tl!("Every change is a record in the log; older ones are folded into the snapshot."))
-                        .size(10.5)
-                        .color(t.text_faint),
-                );
-                return;
-            }
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for entry in &entries {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("#{}", entry.seq)).size(10.0).color(t.text_faint));
-                        ui.label(RichText::new(history_line(&entry.description)).size(12.0).color(t.text));
-                    });
-                    let when = if entry.is_dated() {
-                        age_label(entry.at)
-                    } else {
-                        tl!("no date").to_string()
-                    };
-                    ui.label(RichText::new(when).size(10.0).color(t.text_faint));
-                    ui.add_space(4.0);
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .button(RichText::new(tl!("Export report…")).size(11.5))
-                    .on_hover_text(tl!("Plain text, for a support request"))
-                    .clicked()
-                {
-                    actions.push(Action::ExportHistory);
-                }
-            });
-            ui.label(
-                RichText::new(tl!("The report lists folder and file names; it never includes photo contents."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-        });
+        .show(ui.ctx(), |ui| history_body(ui, t, engine, actions));
     state.history_open = open;
+}
+
+/// The change log and its report row, on the desktop window and on the phone's page alike.
+fn history_body(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    let entries = match engine.history(60) {
+        Ok(entries) => entries,
+        Err(error) => {
+            hint(ui, t, &error.to_string());
+            return;
+        }
+    };
+    if entries.is_empty() {
+        hint(ui, t, tl!("No changes since the last snapshot."));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tl!("Every change is a record in the log; older ones are folded into the snapshot."))
+                .size(10.5)
+                .color(t.text_faint),
+        );
+        return;
+    }
+    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        for entry in &entries {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("#{}", entry.seq)).size(10.0).color(t.text_faint));
+                ui.label(RichText::new(history_line(&entry.description)).size(12.0).color(t.text));
+            });
+            let when = if entry.is_dated() {
+                age_label(entry.at)
+            } else {
+                tl!("no date").to_string()
+            };
+            ui.label(RichText::new(when).size(10.0).color(t.text_faint));
+            ui.add_space(4.0);
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui
+            .button(RichText::new(tl!("Export report…")).size(11.5))
+            .on_hover_text(tl!("Plain text, for a support request"))
+            .clicked()
+        {
+            actions.push(Action::ExportHistory);
+        }
+    });
+    ui.label(
+        RichText::new(tl!("The report lists folder and file names; it never includes photo contents."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
 }
 
 /// One row of the change viewer, worded in the interface language from the log's own piece.
@@ -11921,38 +11945,52 @@ fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
 /// state directly was overwritten by the line that closes the dialog — "Keep working" painted,
 /// took the click, and did nothing.
 fn quit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &Engine, actions: &mut Vec<Action>) {
-    let reasons = engine.unsaved_reasons();
     let mut open = state.quit_open;
     let mut dismissed = false;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Quit Sortlens?"), "phone_quit", &mut open, |ui| {
+            quit_body(ui, t, engine, actions, &mut dismissed);
+        });
+        if dismissed {
+            open = false;
+        }
+        state.quit_open = open;
+        return;
+    }
     dialog_window(tl!("Quit Sortlens?"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(380.0)
-        .show(ui.ctx(), |ui| {
-            for reason in &reasons {
-                ui.label(RichText::new(unsaved_line(reason)).size(11.5).color(t.text_muted));
-                ui.add_space(4.0);
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new(tl!("Keep working")).size(12.0)).clicked() {
-                    dismissed = true;
-                }
-                if ui
-                    .button(RichText::new(tl!("Quit anyway")).size(12.0))
-                    .on_hover_text(tl!("Close the window now; unstaged work is dropped"))
-                    .clicked()
-                {
-                    dismissed = true;
-                    actions.push(Action::Quit);
-                }
-            });
-        });
+        .show(ui.ctx(), |ui| quit_body(ui, t, engine, actions, &mut dismissed));
     if dismissed {
         open = false;
     }
     state.quit_open = open;
+}
+
+/// The unsaved reasons and the two answers, on the desktop window and on the phone's page alike.
+fn quit_body(ui: &mut Ui, t: &Tokens, engine: &Engine, actions: &mut Vec<Action>, dismissed: &mut bool) {
+    for reason in &engine.unsaved_reasons() {
+        ui.label(RichText::new(unsaved_line(reason)).size(11.5).color(t.text_muted));
+        ui.add_space(4.0);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button(RichText::new(tl!("Keep working")).size(12.0)).clicked() {
+            *dismissed = true;
+        }
+        if ui
+            .button(RichText::new(tl!("Quit anyway")).size(12.0))
+            .on_hover_text(tl!("Close the window now; unstaged work is dropped"))
+            .clicked()
+        {
+            *dismissed = true;
+            actions.push(Action::Quit);
+        }
+    });
 }
 
 /// One reason the quit guard gives, worded in the interface language from the engine's own piece.
@@ -12219,28 +12257,28 @@ fn settings_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
     state.settings_open = open;
 }
 
-/// The height of the phone Settings page's header: one title, and a `Close` a thumb can hit.
-const PHONE_SETTINGS_HEADER: f32 = 52.0;
+/// The height of a phone page's header: one title, and a `Close` a thumb can hit.
+const PHONE_PAGE_HEADER: f32 = 52.0;
 
-/// The phone's Settings, as a page of its own instead of a floating desktop window.
+/// A phone dialog as a page of its own instead of a floating desktop window.
 ///
 /// `egui::Window` publishes its area as a clickable `Role::Window`, and `accesskit_ios` makes any node
-/// that carries a click action a leaf `UIAccessibilityElement` — it returns no children for it, so the
-/// whole dialog was one "Settings" element and every row inside it was invisible to VoiceOver and to
-/// Maestro, which finds what the tree names. A phone has no room for a floating window either. The page
-/// is a plain `Ui` over the whole content rectangle: the title is a heading, `Close` is its own
-/// 44-point button, and the body is the same [`settings_body`] the window hosts — no section is a
-/// phone-only copy that could drift from the desktop's.
-fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+/// that carries a click action a leaf `UIAccessibilityElement` — it returns no children for it, so a
+/// whole dialog was one element named after its title and every row inside it was invisible to
+/// VoiceOver and to Maestro, which finds what the tree names. A phone has no room for a floating
+/// window either. The page is a plain `Ui` over the whole content rectangle: the title is a heading,
+/// `Close` is its own 44-point button, and `add_body` paints the very body the desktop window hosts,
+/// so no row is a phone-only copy that could drift from the desktop's.
+fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool, add_body: impl FnOnce(&mut Ui)) {
     let page = ui.max_rect();
     // The page is opaque over the library, so a tap on the header or in a margin must not land on the
     // grid behind it. This surface takes the taps the rows above it do not; it senses a drag rather
     // than a click, which is what keeps egui from giving it an action — and the iOS tree from turning
     // it into exactly the kind of leaf that would hide the page it is here to protect.
-    let _cover = ui.interact(page, ui.scope_id().with("phone_settings_cover"), Sense::drag());
+    let _cover = ui.interact(page, ui.scope_id().with(salt), Sense::drag());
     let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
     page_ui.painter().rect_filled(page, 0.0, t.panel);
-    let header = Rect::from_min_size(page.min, vec2(page.width(), PHONE_SETTINGS_HEADER));
+    let header = Rect::from_min_size(page.min, vec2(page.width(), PHONE_PAGE_HEADER));
     page_ui.painter().line_segment(
         [pos2(header.left(), header.bottom()), pos2(header.right(), header.bottom())],
         Stroke::new(1.0, t.border),
@@ -12249,7 +12287,7 @@ fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     // the height it is given, and a page's header is read across its middle. A plain `label` is a
     // `TextRun` in this tree — transparent, and therefore never spoken — so both controls carry their
     // own role and name, the same words they paint.
-    let title = page_ui.allocate_rect(
+    let title_rect = page_ui.allocate_rect(
         Rect::from_min_max(
             pos2(header.left() + 16.0, header.center().y - 11.0),
             pos2(header.right() - 76.0, header.center().y + 11.0),
@@ -12259,11 +12297,11 @@ fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     page_ui.painter().text(
         pos2(header.left() + 16.0, header.center().y),
         Align2::LEFT_CENTER,
-        tl!("Settings"),
+        title,
         t.font(17.0),
         t.text,
     );
-    crate::a11y::label_widget(&page_ui, &title, egui::Role::Heading, tl!("Settings"), false);
+    crate::a11y::label_widget(&page_ui, &title_rect, egui::Role::Heading, title, false);
     let close = page_ui.allocate_rect(
         Rect::from_center_size(pos2(header.right() - 38.0, header.center().y), Vec2::splat(44.0)),
         Sense::click(),
@@ -12273,19 +12311,31 @@ fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     crate::icons::paint(&page_ui, crate::icons::Icon::Close, close.rect.shrink(14.0), t.text_muted);
     crate::a11y::label_widget(&page_ui, &close, egui::Role::Button, tl!("Close"), false);
     if close.clicked() {
-        state.settings_open = false;
+        *open = false;
     }
     // The body takes what the header left, so the page's scroll viewport ends where the screen does.
     let body = Rect::from_min_max(pos2(page.left(), header.bottom() + 1.0), page.max);
     let mut body_ui = page_ui.new_child(egui::UiBuilder::new().max_rect(body));
     egui::ScrollArea::vertical()
-        .id_salt("phone_settings_body")
+        .id_salt(salt)
         .auto_shrink([false, false])
         .show(&mut body_ui, |ui| {
             egui::Frame::NONE.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                settings_body(ui, state, t, engine, actions);
+                add_body(ui);
             });
         });
+}
+
+/// The phone's Settings, as a page of its own instead of a floating desktop window.
+///
+/// The body is the same [`settings_body`] the window hosts — no section is a phone-only copy that
+/// could drift from the desktop's. See [`dialog_page`] for why the window is not good enough here.
+fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    let mut open = state.settings_open;
+    dialog_page(ui, t, tl!("Settings"), "phone_settings", &mut open, |ui| {
+        settings_body(ui, state, t, engine, actions);
+    });
+    state.settings_open = open;
 }
 
 /// Everything below the Settings title: appearance, language, the library rules, the cull batch,
@@ -13007,25 +13057,37 @@ fn about_commands(commands: usize, ready: usize) -> String {
 
 fn about_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &Engine) {
     let mut open = state.about_open;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that hides everything the page says (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("About Sortlens"), "phone_about", &mut open, |ui| {
+            about_body(ui, t, engine);
+        });
+        state.about_open = open;
+        return;
+    }
     dialog_window(tl!("About Sortlens"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(340.0)
-        .show(ui.ctx(), |ui| {
-            // "Sortlens" is the product's own name: not a word to translate.
-            ui.label(RichText::new("Sortlens").size(17.0).strong());
-            ui.label(RichText::new(about_version()).size(12.0).color(t.text_muted));
-            ui.add_space(6.0);
-            ui.label(tl!("Fast, local culling for photographers who shoot thousands of images."));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(about_commands(engine.registry().all().len(), engine.registry().ready_count()))
-                    .size(11.0)
-                    .color(t.text_faint),
-            );
-        });
+        .show(ui.ctx(), |ui| about_body(ui, t, engine));
     state.about_open = open;
+}
+
+/// What About says, on the desktop window and on the phone's page alike.
+fn about_body(ui: &mut Ui, t: &Tokens, engine: &Engine) {
+    // "Sortlens" is the product's own name: not a word to translate.
+    ui.label(RichText::new("Sortlens").size(17.0).strong());
+    ui.label(RichText::new(about_version()).size(12.0).color(t.text_muted));
+    ui.add_space(6.0);
+    ui.label(tl!("Fast, local culling for photographers who shoot thousands of images."));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(about_commands(engine.registry().all().len(), engine.registry().ready_count()))
+            .size(11.0)
+            .color(t.text_faint),
+    );
 }
 
 /// Every shortcut, searchable, grouped by where it applies.
@@ -30122,6 +30184,102 @@ mod tests {
         let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert!(!state.settings_open, "Close closes the page (at {at:?})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's other dialogs are pages too, and their own controls reach the iOS tree.
+    ///
+    /// About, the quit guard, Library health and Recent changes were `egui::Window`s, and
+    /// `accesskit_ios` publishes a window's area as one clickable leaf: each dialog was a single
+    /// element named after its title, so `Check library` and `Keep working` were on the glass and
+    /// unreachable, and Maestro — which finds what the tree names — could not tap them. This walks each
+    /// door, requires the title to be a heading rather than a window, requires the body's controls to be
+    /// reached from the window root, and presses the header's `Close` to shut the page.
+    #[test]
+    fn the_phones_about_quit_health_and_history_dialogs_are_pages_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-dialogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        struct Case {
+            title: &'static str,
+            controls: &'static [&'static str],
+            open: fn(&mut UiState),
+            is_open: fn(&UiState) -> bool,
+        }
+        let cases = [
+            Case {
+                title: "About Sortlens",
+                controls: &["Close"],
+                open: |state| state.about_open = true,
+                is_open: |state| state.about_open,
+            },
+            Case {
+                title: "Quit Sortlens?",
+                controls: &["Close", "Keep working", "Quit anyway"],
+                open: |state| state.quit_open = true,
+                is_open: |state| state.quit_open,
+            },
+            Case {
+                title: "Library health",
+                controls: &["Close", "Check library"],
+                open: |state| state.health_open = true,
+                is_open: |state| state.health_open,
+            },
+            Case {
+                title: "Recent changes",
+                controls: &["Close"],
+                open: |state| state.history_open = true,
+                is_open: |state| state.history_open,
+            },
+        ];
+
+        for case in cases {
+            (case.open)(&mut state);
+            let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+            let spoken = spoken_labels(&output);
+            for control in case.controls {
+                assert!(
+                    spoken.iter().any(|label| label == control),
+                    "{} names {control}: {spoken:?}",
+                    case.title
+                );
+            }
+            let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+            let roles: Vec<egui::accesskit::Role> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(case.title))
+                .map(|(_, node)| node.role())
+                .collect();
+            assert!(
+                roles.contains(&egui::accesskit::Role::Heading),
+                "{} is a page heading, not a window leaf: {roles:?}",
+                case.title
+            );
+            assert!(
+                !spoken.iter().any(|label| label == "Close window"),
+                "no desktop title strip on {}: {spoken:?}",
+                case.title
+            );
+            let close = spoken_node(&output, "Close")
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{} has a Close with bounds", case.title));
+            assert!(
+                close.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && close.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+                "{}'s Close is on the phone, not off its edge: {close:?}",
+                case.title
+            );
+            let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+            phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+            assert!(!(case.is_open)(&state), "Close shuts {} (at {at:?})", case.title);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

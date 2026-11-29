@@ -464,6 +464,32 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     Apply, Quit, Library health, Recent changes, the shortcut editor) is still a window, and therefore still one
     leaf; the language radios still run past the phone's right edge — all seven names on one unwrapped row,
     which the screenshot exposed; a real device and a VoiceOver pass stay M10's.
+  - **Progress (2026-11-29, M2): four more of the phone's dialogs are pages its tree can read.**
+    Settings was the first page; About, the quit guard, Library health and Recent changes were still
+    `egui::Window`s, and `accesskit_ios` publishes a window's area as one clickable leaf, so each was a
+    single element named after its title: `Check library`, `Keep working` and `Export report…` were on
+    the glass and unreachable by VoiceOver or Maestro. `crates/ui/src/shell.rs` now has the shared
+    `dialog_page` the Settings page was extracted into — the same opaque, drag-sensed cover, 52-point
+    header with a named `Role::Heading` title and a named 44-point `Close`, and a scrolling body — and
+    `about_body`, `quit_body`, `health_body` and `history_body` are that one body, painted by the
+    desktop window and the phone's page alike, so no row is a phone-only copy that could drift.
+    `settings_page` is now a fourteen-line caller of the same helper, so its behaviour and its test are
+    unchanged. Test: `the_phones_about_quit_health_and_history_dialogs_are_pages_the_tree_can_read`
+    opens each door on a 402×874 phone with AccessKit enabled, requires the title to be a `Heading`
+    rather than a window leaf, requires `Close` (and `Check library`, `Keep working`, `Quit anyway`
+    where the page has them) to be reached from the window root under `accesskit_ios`'s leaf rule,
+    requires `Close` inside the content rectangle, and presses it to shut the page. Red first: rerunning
+    the same test with the four page branches forced off panicked at `About Sortlens names Close: ["Not
+    now", "Add photos", "0 photos", …]` — the dialog's title and every control inside it were absent from
+    the tree, which is the defect the page removes. Gates: 310 `sortlens-ui` tests pass, `cargo xtask ci`
+    passes (fmt, clippy, workspace tests, a11y/docs/templates checks), and the phone's iOS target
+    type-checks (`cargo xtask mobile ios`; `android` is unavailable on this Mac — no NDK). Not run:
+    `cargo xtask screenshots` — this Mac has the known font-gap failure, and no committed baseline shows a
+    phone dialog; the pages are verified in the tree `accesskit_winit` hands to iOS, not on a simulator.
+    **Open:** Export, Apply, the shortcut editor and every confirm-style dialog are still windows and so
+    still one leaf each; the page is not yet modal in the tree (the bar and grid behind it remain
+    reachable); the language radios still run off the right edge. A real device and a VoiceOver pass
+    stay M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -702,11 +728,19 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    a real simulator rebuild/install/launch whose live `simctl ui booted appearance` switches re-themed the
    frame. Settings was the next item and is done (M2 progress above): the phone paints it as a page whose rows
    are elements of their own, pinned by `the_phones_settings_page_reaches_the_ios_accessibility_tree`.
-   **Next:** the rest of the phone's dialogs — About, Export, Apply, Quit, Library health, Recent changes and
-   the shortcut editor — are still `egui::Window`s, and on iOS each is one leaf: give them the same page
-   treatment behind the phone's own doors, keep the desktop's windows, then make the open page modal in the
-   tree so the bar and the grid behind it stop being reachable, and wrap the language radios, which still run
-   off the page's right edge on one row.
+   **2026-11-29 (M2, four more pages):** the handoff folder still answers `ls:
+   ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM), so M0
+   remains blocked and its parity matrix stays unwritten; this tick did not invent one. About, the quit guard,
+   Library health and Recent changes now paint through the shared `dialog_page` on a narrow screen, so their
+   `Check library`, `Keep working`, `Quit anyway` and `Export report…` rows and the header's `Close` are
+   elements the iOS tree reaches (M2 progress above). The next tickets in order: (i) the four dialogs that are
+   still windows and still one leaf each — Export, Apply, the shortcut editor and the confirm-style dialogs
+   (`deleted_dialog`, `empty_bin_dialog`, `rename_dialog`, `similar_delete_dialog`, `confirm_action_dialog`,
+   `tag_edit_dialog`, `shortcuts_dialog`, `suggest_dialog`, `receipt_dialog`, `summary_dialog`,
+   `move_receipt_dialog`) — give each the same page and body split; (ii) make the open page modal in the tree so
+   the bar and the grid behind it stop being reachable; (iii) wrap the language radios, which still run off the
+   page's right edge on one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay
+   M10's. Anything M0 needs still waits on access to the handoff folder.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.
