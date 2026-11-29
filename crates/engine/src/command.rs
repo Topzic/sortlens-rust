@@ -709,6 +709,14 @@ impl Registry {
                     status: Status::Ready,
                 },
                 CommandSpec {
+                    id: "cull.undo",
+                    label: "Undo Cull Decision",
+                    group: Group::Review,
+                    shortcut: None,
+                    menu: "Review > Undo Cull Decision",
+                    status: Status::Ready,
+                },
+                CommandSpec {
                     id: "cull.summary",
                     label: "Cull Progress",
                     group: Group::Review,

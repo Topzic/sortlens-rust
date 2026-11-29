@@ -238,6 +238,11 @@ pub const EXAMPLES: &[Example] = &[
         note: "mode: trash, tag or move (with target); one undoable op.",
     },
     Example {
+        command: "cull.undo",
+        args: "{}",
+        note: "Takes back the last staged decision and returns to its photo; a no-op with no session.",
+    },
+    Example {
         command: "cull.clear",
         args: "{}",
         note: "Discards a session without applying it.",

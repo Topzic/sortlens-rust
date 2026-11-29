@@ -2949,8 +2949,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     clippy `-D warnings`, the fmt check, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask mobile ios`,
     `cargo xtask mobile android` (NDK 26.3) and `cargo xtask ios sim`. Still open: the hide is not yet a
     cross-fade; there is no date/place chip; the
-    filmstrip is five frames rather than scrollable; the Info sheet is shipped, and swipe paging, the review
-    row and zoom are slices 4–5; a thumb's multi-select gesture still needs deciding.
+    filmstrip is five frames rather than scrollable; the Info sheet is shipped; the review row is slice 4
+    (below), and swipe paging and zoom remain open, with zoom as slice 5; a thumb's multi-select gesture
+    still needs deciding.
   - **Shipped 2026-11-29 (the viewer's Info sheet):** slice 3 of decision 6. `UiState::photo_info_open`
     and a second overflow row, `Info`, above `Export…`; both rows are one 38-point `photo_overflow_row`
     with a tree name. `Info` shuts the overflow and its strip and paints `photo_info_page` over the
@@ -2976,7 +2977,37 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `cargo xtask mobile ios` and `cargo xtask mobile android`. Open: the sheet is not modal in the tree,
     its keyword field is the inspector's shared state, and it paints the desktop's suggestions and
     histogram alongside the handoff's camera card rather than the handoff's map and metadata editors;
-    swipe paging, the review row and zoom are slices 4–5.
+    the review row is shipped below, and swipe paging and zoom remain open (zoom is slice 5).
+  - **Shipped 2026-11-29 (the phone's review row):** slice 4 of decision 6. `review_mode` in
+    `crates/ui/src/shell.rs` is `on_phone` **and** `View::Cull`; `show` stands the browsing bars down and
+    `canvas` paints a zero-gutter black panel through `phone_cull_view`, with the host's strips black
+    through the widened `photo_field`. The handoff's row order and fingertip targets are kept: Reject,
+    Skip, Undo and Keep are 54-point drawn controls with 10-point gaps in one glass capsule over the
+    photo's lower edge, and the top strip is `Back` (`Back to the grid`), `{position} of {total}` and
+    `More`, whose card holds `Summary`, `Apply rejects…`, `Move picks…`, `Export picks…` and
+    `End session`. Decisions still only stage: Skip is `Deferred` (no flag, nothing for Apply), and
+    Keep/Reject write through `Apply` as before. Undo is the handoff's undo, not the desktop's step-back: a
+    new `Session::undo` pops a `(PhotoId, Option<Decision>)` history that `stage` records only on a real
+    change, restores the prior decision and returns the cursor to its photo; `Engine::cull_undo` persists
+    it, and `cull.undo` is in the registry, the remote allowlist, the engine's JSON round trip and the
+    MCP example table. The
+    snapshot stays version 1, the new `history` field is `#[serde(default)]`, and `restore` drops entries
+    for photos outside the queue. A finished queue is a named `Session complete` surface, not a loading
+    preview: it has no photograph or drag target and keeps the row for Undo, and the desktop Summary
+    sheet no longer opens itself over an active phone review (the phone reaches it through `More`).
+    Test `the_phones_review_row_draws_over_the_photograph` opens
+    `IMG_0001.jpg` on the 402×874 phone, proves the shell tabs absent, requires all four controls inside
+    the `Preview of IMG_0001.jpg` image, taps Keep (Pick, next frame), Undo (Unjudged, back), Skip
+    (Deferred, no flag, no staged change), then Keep twice to finish, requires `Session complete` and
+    taps Undo there to bring `ids[2]` back Unjudged. It then opens `More`, requires the five session
+    rows and taps `End session` to find no session and the start screen's `Start culling 3 photos` and
+    `Back to the grid`. Red first: `the shell's Library tab is not around the review: ["Photo 1 of 3", …, "Library", …]`;
+    the later completion path first failed because the Summary sheet covered the row's Undo.
+    Gates: 318 `sortlens-ui`, 45 `sortlens-cull`, 144 `sortlens-engine`, 36
+    `sortlens-remote`, clippy `-D warnings`, the fmt check, `cargo xtask snapshot` (104 → 105
+    commands) and the full `cargo xtask ci`. Open: viewer swipe paging, zoom (slice 5),
+    the handoff's rating/favorite stars and video badges, an outside-tap dismissal for the overflow,
+    and a real VoiceOver pass (M10).
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the

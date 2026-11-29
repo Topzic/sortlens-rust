@@ -2,7 +2,7 @@ exit 0
 --- stdout
 {
   "arch": "<host>",
-  "commands": 104,
+  "commands": 105,
   "engine": "0.1.0",
   "os": "<host>",
   "photos": 6,

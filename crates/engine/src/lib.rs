@@ -3061,6 +3061,13 @@ impl Engine {
         next
     }
 
+    /// Take back the last staged decision and return to its photo.
+    pub fn cull_undo(&mut self) -> Option<PhotoId> {
+        let next = self.cull.as_mut().and_then(sortlens_cull::Session::undo);
+        self.persist_cull();
+        next
+    }
+
     /// Drop the session. Nothing was written, so nothing needs undoing.
     pub fn cull_clear(&mut self) {
         self.cull = None;
@@ -3290,6 +3297,7 @@ impl Engine {
                 Ok(json!({ "next": next.map(|id| id.0), "summary": self.cull_summary() }))
             }
             "cull.back" => Ok(json!({ "current": self.cull_back().map(|id| id.0) })),
+            "cull.undo" => Ok(json!({ "current": self.cull_undo().map(|id| id.0), "summary": self.cull_summary() })),
             "cull.clear" => {
                 self.cull_clear();
                 Ok(json!({ "cleared": true }))
@@ -8086,6 +8094,9 @@ mod tests {
         assert_eq!(decided["summary"]["rejects"], 1);
         assert_eq!(engine.run("cull.summary", &json!({})).expect("summary")["total"], 1);
         assert!(engine.run("cull.decide", &json!({ "decision": "nonsense" })).is_err());
+        let undone = engine.run("cull.undo", &json!({})).expect("undo");
+        assert_eq!(undone["summary"]["rejects"], 0, "the remote undo unstages too");
+        assert_eq!(undone["current"], id.0, "and returns to the frame it changed");
     }
 
     #[test]

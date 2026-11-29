@@ -172,6 +172,11 @@ pub struct Snapshot {
     pub decisions: Vec<(PhotoId, Decision)>,
     /// The flags each photo had when the session began.
     pub original: Vec<(PhotoId, Flag)>,
+    /// The decisions a photo carried before the last change to it, oldest first, so Undo can put
+    /// the previous decision back rather than only stepping the cursor. Absent in a snapshot written
+    /// before the row had an Undo: an empty stack simply has nothing to undo.
+    #[serde(default)]
+    pub history: Vec<(PhotoId, Option<Decision>)>,
 }
 
 /// Current snapshot version.
@@ -184,6 +189,8 @@ pub struct Session {
     cursor: usize,
     decisions: BTreeMap<PhotoId, Decision>,
     original: BTreeMap<PhotoId, Flag>,
+    /// What each changed photo carried before that change, oldest first: Undo's stack.
+    history: Vec<(PhotoId, Option<Decision>)>,
 }
 
 impl Session {
@@ -197,6 +204,7 @@ impl Session {
             cursor: 0,
             decisions: BTreeMap::new(),
             original,
+            history: Vec::new(),
         }
     }
 
@@ -208,6 +216,7 @@ impl Session {
             cursor: self.cursor,
             decisions: self.decisions.iter().map(|(id, decision)| (*id, *decision)).collect(),
             original: self.original.iter().map(|(id, flag)| (*id, *flag)).collect(),
+            history: self.history.clone(),
         }
     }
 
@@ -218,11 +227,16 @@ impl Session {
             return None;
         }
         let cursor = snapshot.cursor.min(snapshot.queue.len().saturating_sub(1));
+        let queue = snapshot.queue;
+        // A hand-edited or truncated snapshot can name a photo the queue does not hold; Undo must
+        // not bring back a decision for a frame that is not in this session.
+        let history = snapshot.history.into_iter().filter(|(id, _)| queue.contains(id)).collect();
         Some(Self {
-            queue: snapshot.queue,
+            queue,
             cursor,
             decisions: snapshot.decisions.into_iter().collect(),
             original: snapshot.original.into_iter().collect(),
+            history,
         })
     }
 
@@ -232,6 +246,9 @@ impl Session {
         self.queue.retain(|id| keep(*id));
         let queue = self.queue.clone();
         self.decisions.retain(|id, _| queue.contains(id));
+        // An undo entry for a photo that is no longer in the queue would restore a decision the
+        // session cannot show, so it goes with the queue.
+        self.history.retain(|(id, _)| queue.contains(id));
         // Stay on the same photo when it survived; otherwise clamp.
         self.cursor = anchor
             .and_then(|id| queue.iter().position(|queued| *queued == id))
@@ -273,8 +290,9 @@ impl Session {
         // Not part of this session: remember the flag lazily so the comparison stays honest.
         self.original.entry(id).or_insert(Flag::None);
         let previous = self.decision(id);
+        let before = self.decisions.get(&id).copied();
         self.decisions.insert(id, decision);
-        match decision.flag() {
+        let staged = match decision.flag() {
             // A decision that sets a flag is a change exactly when the flag differs from the one the
             // photo arrived with. Re-picking a pick writes nothing.
             Some(flag) if flag == self.original_flag(id) => Staged::Unchanged,
@@ -282,7 +300,13 @@ impl Session {
             // Deferring touches no flag: it is only remembered as a visit.
             None if decision == previous => Staged::Unchanged,
             None => Staged::Deferred,
+        };
+        // Only a decision that changed something is undoable. Clearing a photo that never carried a
+        // decision, or re-picking a pick the photo already had, is not a change to take back.
+        if staged != Staged::Unchanged && before != Some(decision) {
+            self.history.push((id, before));
         }
+        staged
     }
 
     /// Stage a decision for the current photo and move on.
@@ -301,6 +325,28 @@ impl Session {
     pub fn back(&mut self) -> Option<PhotoId> {
         self.cursor = self.cursor.saturating_sub(1);
         self.current()
+    }
+
+    /// Take back the most recent staged decision, returning to the photo it was made on.
+    ///
+    /// This is the old app's Undo, not [`Self::back`]: the cursor returns to that photo and the
+    /// decision it carried before is restored (or removed when it carried none). The queue, the
+    /// flags on disk and every decision older than this one are untouched. `None` when nothing has
+    /// been staged.
+    pub fn undo(&mut self) -> Option<PhotoId> {
+        let (id, before) = self.history.pop()?;
+        match before {
+            Some(decision) => {
+                self.decisions.insert(id, decision);
+            }
+            None => {
+                self.decisions.remove(&id);
+            }
+        }
+        if let Some(index) = self.queue.iter().position(|queued| *queued == id) {
+            self.cursor = index;
+        }
+        Some(id)
     }
 
     /// Jump to a photo in the queue.
@@ -470,12 +516,39 @@ mod tests {
     }
 
     #[test]
+    fn undo_takes_back_the_last_decision_and_returns_to_its_photo() {
+        let mut session = session();
+        session.decide(Decision::Pick);
+        assert_eq!(session.undo(), Some(PhotoId(1)));
+        assert_eq!(session.decision(PhotoId(1)), Decision::Unjudged);
+        assert_eq!(session.cursor(), 0);
+        assert_eq!(session.summary().unjudged, 3);
+        assert!(session.changed().is_empty());
+        assert_eq!(session.undo(), None, "nothing left to undo");
+    }
+
+    #[test]
+    fn undo_restores_the_decision_a_photo_carried_before_it_was_changed() {
+        let mut session = session();
+        session.stage(PhotoId(1), Decision::Pick);
+        session.stage(PhotoId(1), Decision::Reject);
+        assert_eq!(session.decision(PhotoId(1)), Decision::Reject);
+        assert_eq!(session.undo(), Some(PhotoId(1)));
+        assert_eq!(session.decision(PhotoId(1)), Decision::Pick);
+        assert_eq!(session.undo(), Some(PhotoId(1)));
+        assert_eq!(session.decision(PhotoId(1)), Decision::Unjudged);
+        assert_eq!(session.summary().picks, 0);
+        assert_eq!(session.summary().rejects, 0);
+    }
+
+    #[test]
     fn re_applying_the_same_value_writes_nothing() {
         let mut session = session();
         // Photo 2 is already a pick; deciding pick again must not appear in the change set.
         session.jump_to(PhotoId(2));
         assert_eq!(session.stage(PhotoId(2), Decision::Pick), Staged::Unchanged);
         assert!(session.changed().is_empty());
+        assert_eq!(session.undo(), None, "a no-op stage is not an undo step");
     }
 
     #[test]
@@ -560,6 +633,19 @@ mod tests {
         assert_eq!(restored.decision(PhotoId(1)), Decision::Reject);
         assert_eq!(restored.original_flag(PhotoId(2)), Flag::Pick);
         assert_eq!(restored.summary(), original.summary());
+    }
+
+    #[test]
+    fn undo_survives_the_snapshot() {
+        let mut session = session();
+        session.decide(Decision::Reject);
+        let mut snapshot = session.snapshot();
+        snapshot.history.push((PhotoId(9), None));
+        let mut restored = Session::restore(snapshot).expect("restore");
+        assert_eq!(restored.undo(), Some(PhotoId(1)));
+        assert_eq!(restored.decision(PhotoId(1)), Decision::Unjudged);
+        assert_eq!(restored.cursor(), 0);
+        assert_eq!(restored.undo(), None, "history for a photo outside the queue is dropped");
     }
 
     #[test]

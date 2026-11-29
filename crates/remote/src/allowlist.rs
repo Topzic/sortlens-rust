@@ -66,6 +66,7 @@ pub const TABLE: &[(&str, Permission)] = &[
     ("cull.decide", Permission::Cull),
     ("cull.apply", Permission::Cull),
     ("cull.back", Permission::Cull),
+    ("cull.undo", Permission::Cull),
     ("cull.clear", Permission::Cull),
     ("cull.summary", Permission::Cull),
 ];

@@ -1175,6 +1175,8 @@ pub struct UiState {
     pub cull_tag_input: String,
     /// Ask the cull keyword field for focus on the next frame.
     pub cull_tag_focus: bool,
+    /// Whether the phone review's overflow menu is open.
+    pub cull_more_open: bool,
     /// What Apply does with rejects.
     pub delete_mode: DeleteMode,
     /// Whether the Apply confirmation is showing.
@@ -1338,6 +1340,7 @@ impl UiState {
             tag_focus: false,
             cull_tag_input: String::new(),
             cull_tag_focus: false,
+            cull_more_open: false,
             delete_mode: DeleteMode::Trash,
             apply_open: false,
             deleted_open: false,
@@ -1765,9 +1768,16 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // back to a library that is not the subject here, and each one costs the picture room. A narrow
     // desktop window is untouched: it reports no bottom inset, so it never asks for this.
     let photo = photo_mode(state);
+    let review = review_mode(state);
+    // The Info sheet belongs to the viewer and the review's overflow belongs to the review; leaving
+    // either takes its menu with it.
     if !photo {
-        // The Info sheet belongs to the viewer; leaving the photograph takes it with the strips.
         state.photo_info_open = false;
+    }
+    if !review {
+        state.cull_more_open = false;
+    }
+    if !(photo || review) {
         top_bar(ui, state, &t, engine, &mut actions);
         bottom_bar(ui, state, &t, engine, &mut actions);
         if state.left_open {
@@ -1787,7 +1797,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // On a phone an open dock is the screen, so the canvas is not painted behind it: a grid squeezed into the
     // sliver beside a sheet is a grid nobody can read, and the sheet is one glyph away from being put away.
     // The photograph is the one canvas that paints whatever a dock's flag says — it is the screen.
-    if photo || !(state.narrow && (state.left_open || state.right_open)) {
+    if photo || review || !(state.narrow && (state.left_open || state.right_open)) {
         canvas(ui, state, &t, engine, thumbs, &mut actions);
     }
     notice_toast(ui.ctx(), state, &t);
@@ -1796,7 +1806,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     if engine.receipt().is_some() && !state.receipt_open {
         state.receipt_open = true;
     }
-    if engine.cull_complete() && !state.summary_open && !state.apply_open {
+    // The phone's review has its own completion surface, with the row still reachable for Undo.
+    // Opening the desktop Summary sheet over it would cover the only way back into the session.
+    if engine.cull_complete() && !state.summary_open && !state.apply_open && !review {
         state.summary_open = true;
     }
     dialogs(ui, state, &t, engine, thumbs, &mut actions);
@@ -4692,6 +4704,11 @@ fn photo_mode(state: &UiState) -> bool {
     on_phone(state) && state.view == View::Detail
 }
 
+/// Whether a phone's review owns the screen: the old app's swipe card, with the row over the picture.
+fn review_mode(state: &UiState) -> bool {
+    on_phone(state) && state.view == View::Cull
+}
+
 impl UiState {
     /// Whether a photograph owns the screen, for a host that paints the strips outside the safe area.
     ///
@@ -4699,7 +4716,7 @@ impl UiState {
     /// the frame is painted and fills those strips with the photograph's own black instead of chrome.
     #[must_use]
     pub fn photo_field(&self) -> bool {
-        photo_mode(self)
+        photo_mode(self) || review_mode(self)
     }
 }
 
@@ -5010,6 +5027,14 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ui, |ui| photo_view(ui, t, state, engine, thumbs));
+        return;
+    }
+    // A phone's review is the same kind of surface: the photograph owns the screen, the shell's
+    // title strip and tab bar stand down, and the four decisions sit over the picture's lower edge.
+    if review_mode(state) {
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(Color32::BLACK))
+            .show(ui, |ui| phone_cull_view(ui, t, state, engine, thumbs, actions));
         return;
     }
     // A phone's margin is narrower: at 390 points a 14-point gutter on every side is 7% of the grid,
@@ -8377,6 +8402,511 @@ fn cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// One of the four things the phone's review row can do, in the old app's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewAction {
+    Reject,
+    Skip,
+    Undo,
+    Keep,
+}
+
+impl ReviewAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reject => tl!("Reject"),
+            Self::Skip => tl!("Skip"),
+            Self::Undo => tl!("Undo"),
+            Self::Keep => tl!("Keep"),
+        }
+    }
+
+    /// The decision this control stages; Undo is not a decision.
+    fn decision(self) -> Option<Decision> {
+        match self {
+            Self::Reject => Some(Decision::Reject),
+            Self::Skip => Some(Decision::Deferred),
+            Self::Keep => Some(Decision::Pick),
+            Self::Undo => None,
+        }
+    }
+}
+
+/// The phone's review, after the handoff's `swipe.tsx`: the photograph is the screen, and the four
+/// decisions lie over its lower edge in one glass row rather than in a footer under it.
+///
+/// Slice four of decision 6. The row stages exactly what the desktop footer stages; nothing reaches a
+/// file until Apply. Undo is the old app's undo, taking back the last staged decision and returning to
+/// the frame that carried it, not the desktop's step-back that leaves the decision in place.
+fn phone_cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+    let snapshot = engine.cull().map(|session| {
+        let current = session.current();
+        let decision = current.map(|id| session.decision(id)).unwrap_or_default();
+        (current, decision, session.summary())
+    });
+    let Some((current, decision, summary)) = snapshot else {
+        phone_cull_start(ui, t, state, engine, area);
+        return;
+    };
+
+    // No photograph means no swipe target: a finished queue has nothing to drag, and the row is the
+    // only thing left to touch.
+    let sense = if current.is_some() { Sense::drag() } else { Sense::hover() };
+    let (area, response) = ui.allocate_exact_size(area.size(), sense);
+    // A finished queue has no photograph, but it is not a loading state: the row stays so Undo can
+    // step back into it, and the screen says the session is complete.
+    let complete = current.is_none() && engine.cull().is_some_and(|session| session.summary().is_complete());
+    let complete_rect = complete.then(|| {
+        let rect = Rect::from_center_size(area.center(), vec2(220.0, 28.0));
+        let response = ui.allocate_rect(rect, Sense::hover());
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, tl!("Session complete"), false);
+        rect
+    });
+    let photo = current.and_then(|id| engine.photo(id).cloned());
+    if let Some(photo) = &photo {
+        crate::a11y::label_widget(
+            ui,
+            &response,
+            egui::Role::Image,
+            &format!("Preview of {}", crate::a11y::describe_photo(photo)),
+            false,
+        );
+    }
+    let fitted = photo.as_ref().map(|photo| fit_rect(area.shrink(4.0), aspect_of(photo)));
+    // The gesture can zoom before the picture is painted, so the frame reflects the pinch or key that
+    // just landed rather than waiting a frame for it.
+    let (gesture, drag_progress) = canvas_interaction(state, engine, ui, area, &response, fitted_size(area, photo.as_ref()), current);
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    match (&photo, fitted) {
+        (Some(photo), Some(fitted)) => {
+            let zoomed = state.cull_view.is_zoomed();
+            let shown = if zoomed {
+                let wanted = fitted.size() * state.cull_view.zoom;
+                Rect::from_center_size(fitted.center() + vec2(state.cull_view.offset.0, state.cull_view.offset.1), wanted)
+            } else {
+                fitted
+            };
+            match thumbs.sharp_or_blur(ui.ctx(), photo, if zoomed { 2000 } else { 1600 }) {
+                Some((texture, _tier)) => {
+                    let uv = cover_uv(texture.size_vec2(), shown.size());
+                    painter.image(texture.id(), shown, uv, cached_tint(photo));
+                }
+                None => {
+                    painter.text(
+                        shown.center(),
+                        Align2::CENTER_CENTER,
+                        tl!("Loading preview…"),
+                        t.font(11.0),
+                        Color32::from_white_alpha(170),
+                    );
+                }
+            }
+            let badge = match decision {
+                Decision::Pick => Some(("PICK", t.pick)),
+                Decision::Reject => Some(("REJECT", t.reject)),
+                Decision::Deferred => Some(("DEFERRED", Color32::from_white_alpha(200))),
+                Decision::Unjudged => None,
+            };
+            if let Some((text, colour)) = badge {
+                painter.text(
+                    fitted.left_top() + vec2(12.0, PHONE_TOP_STRIP_H + 8.0),
+                    Align2::LEFT_TOP,
+                    text,
+                    t.font(11.0),
+                    colour,
+                );
+            }
+            if state.cull_view.is_zoomed() {
+                painter.text(
+                    area.right_top() + vec2(-12.0, PHONE_TOP_STRIP_H + 8.0),
+                    Align2::RIGHT_TOP,
+                    cull_zoom_badge(state.cull_view.zoom),
+                    t.font(10.5),
+                    Color32::from_white_alpha(190),
+                );
+            }
+            if gesture != Gesture::None {
+                let tint = match gesture {
+                    Gesture::Pick => t.pick,
+                    _ => t.reject,
+                };
+                painter.rect_filled(
+                    area,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), (drag_progress * 70.0) as u8),
+                );
+                painter.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    gesture.label(),
+                    t.font(26.0),
+                    Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), (drag_progress * 255.0) as u8),
+                );
+            }
+        }
+        _ => {
+            if let Some(rect) = complete_rect {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    tl!("Session complete"),
+                    t.font(16.0),
+                    Color32::WHITE,
+                );
+            } else {
+                painter.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    tl!("Loading preview…"),
+                    t.font(11.0),
+                    Color32::from_white_alpha(170),
+                );
+            }
+        }
+    }
+
+    // The decision that just left, sliding over the frame that replaced it.
+    if let Some(overlay) = state.overlay {
+        let elapsed = ((ui.input(|input| input.time) - overlay.at) * 1000.0) as f32;
+        let phase = overlay_phase(elapsed, state.motion);
+        if phase.done {
+            state.overlay = None;
+        } else {
+            paint_overlay(ui, t, thumbs, engine, area, overlay, phase);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    review_top_strip(ui, t, state, engine, actions, area, summary);
+    if state.view != View::Cull || engine.cull().is_none() {
+        return;
+    }
+
+    if let Some(action) = phone_review_row(ui, t, area) {
+        apply_review_action(state, engine, action);
+    }
+    let row = phone_review_row_rect(area);
+    if let Some(said) = state.announce.take() {
+        let line = Rect::from_center_size(pos2(area.center().x, row.top() - 18.0), vec2((area.width() - 64.0).max(1.0), 24.0));
+        ui.painter().rect_filled(line, 12.0, Color32::from_black_alpha(160));
+        let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(Layout::top_down(Align::Center)));
+        line_ui.add_space(4.0);
+        crate::a11y::live_line(&mut line_ui, &said, Color32::WHITE);
+    }
+
+    // Keep the frame the row will ask for decoded before the next tap, as the viewer does.
+    if let Some(next) = engine.cull().and_then(|session| {
+        let cursor = session.cursor();
+        session.queue().get(cursor + 1).copied()
+    }) && let Some(next) = engine.photo(next)
+    {
+        thumbs.prefetch(next, 1600);
+    }
+}
+
+/// The review's empty start, on black: the same start the desktop offers, with a way back and without
+/// the keyboard hints a phone cannot use.
+fn phone_cull_start(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, area: Rect) {
+    let back_rect = Rect::from_center_size(pos2(area.left() + 44.0, area.top() + 32.0), vec2(64.0, 36.0));
+    review_back_button(ui, t, state, back_rect);
+    let photos = engine.count(&state.filter());
+    let mut content = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_center_size(area.center(), vec2((area.width() - 48.0).max(1.0), 300.0)))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    content.add_space(46.0);
+    content.label(RichText::new(tl!("Cull")).size(24.0).strong().color(Color32::WHITE));
+    content.add_space(8.0);
+    if photos == 0 {
+        content.label(
+            RichText::new(tl!("No photos match the current filters."))
+                .size(12.0)
+                .color(Color32::from_white_alpha(180)),
+        );
+        return;
+    }
+    content.label(
+        RichText::new(crate::i18n::fmt(
+            "{n} photos in view. Nothing moves until you apply.",
+            &[("n", &format_count(photos as u64))],
+        ))
+        .size(12.0)
+        .color(Color32::from_white_alpha(180)),
+    );
+    content.add_space(14.0);
+    let start = Button::new(
+        RichText::new(crate::i18n::fmt("Start culling {n} photos", &[("n", &format_count(photos as u64))]))
+            .size(13.0)
+            .color(Color32::WHITE),
+    )
+    .fill(Color32::from_white_alpha(24))
+    .stroke(Stroke::new(1.0, Color32::from_white_alpha(70)))
+    .corner_radius(20.0);
+    if content.add_sized(vec2(210.0, 40.0), start).clicked() {
+        match start_cull(engine, state) {
+            Ok(total) => {
+                state.cull_more_open = false;
+                state.notice(cull_notice(total));
+            }
+            Err(error) => state.notice(error),
+        }
+    }
+}
+
+/// Back from the review to the grid, in the viewer's own glass language.
+fn review_back_button(ui: &mut Ui, t: &Tokens, state: &mut UiState, rect: Rect) -> bool {
+    let back = ui.allocate_rect(rect, Sense::click());
+    let veil = if back.is_pointer_button_down_on() { 200 } else { 145 };
+    let radius = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(veil));
+    ui.painter()
+        .rect_stroke(rect, radius, Stroke::new(1.0, Color32::from_white_alpha(48)), StrokeKind::Inside);
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, tl!("Back"), t.font(13.0), Color32::WHITE);
+    crate::a11y::label_widget(ui, &back, egui::Role::Button, tl!("Back to the grid"), false);
+    if back.clicked() {
+        state.view = View::Library;
+        state.cull_more_open = false;
+        state.overlay = None;
+        state.announce = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// The review's top strip: the way back, the frame's place in the queue, and the session's overflow.
+fn review_top_strip(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &mut UiState,
+    engine: &mut Engine,
+    actions: &mut Vec<Action>,
+    area: Rect,
+    summary: sortlens_cull::Summary,
+) -> bool {
+    let Some((cursor, total, picks)) = engine.cull().map(|session| (session.cursor(), session.total(), session.picks())) else {
+        return false;
+    };
+    let strip = Rect::from_min_max(
+        pos2(area.left(), area.top()),
+        pos2(area.right(), (area.top() + PHONE_TOP_STRIP_H).min(area.bottom())),
+    );
+    ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(135));
+    let mut claimed = false;
+
+    let back_rect = Rect::from_center_size(pos2(strip.left() + 44.0, strip.center().y), vec2(64.0, 36.0));
+    claimed |= review_back_button(ui, t, state, back_rect);
+
+    let more_rect = Rect::from_center_size(pos2(strip.right() - 32.0, strip.center().y), vec2(40.0, 40.0));
+    let more = ui.allocate_rect(more_rect, Sense::click());
+    let veil = if more.is_pointer_button_down_on() { 180 } else { 120 };
+    ui.painter()
+        .circle_filled(more_rect.center(), more_rect.width() / 2.0, Color32::from_black_alpha(veil));
+    ui.painter().circle_stroke(
+        more_rect.center(),
+        more_rect.width() / 2.0,
+        Stroke::new(1.0, Color32::from_white_alpha(48)),
+    );
+    for dx in [-5.0, 0.0, 5.0] {
+        ui.painter().circle_filled(more_rect.center() + vec2(dx, 0.0), 1.6, Color32::WHITE);
+    }
+    crate::a11y::label_widget(ui, &more, egui::Role::Button, tl!("More"), false);
+    if more.clicked() {
+        state.cull_more_open = !state.cull_more_open;
+        claimed = true;
+    }
+
+    if total > 0 {
+        let text = crate::i18n::fmt(
+            "{position} of {total}",
+            &[
+                ("position", &format_count((cursor + 1).min(total) as u64)),
+                ("total", &format_count(total as u64)),
+            ],
+        );
+        let label = Rect::from_min_max(
+            pos2(back_rect.right() + 8.0, strip.center().y - 18.0),
+            pos2(more_rect.left() - 8.0, strip.center().y + 18.0),
+        );
+        let response = ui.allocate_rect(label, Sense::hover());
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        ui.painter().text(
+            label.center(),
+            Align2::CENTER_CENTER,
+            text,
+            t.font(12.0),
+            Color32::from_white_alpha(235),
+        );
+    }
+
+    if state.cull_more_open {
+        let width = 206.0;
+        let row_h = 38.0;
+        let rows = 5.0;
+        let card = Rect::from_min_size(
+            pos2(more_rect.right() - width, more_rect.bottom() + 6.0),
+            vec2(width, row_h * rows + 10.0),
+        );
+        ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(235));
+        ui.painter()
+            .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+        let inner = card.shrink(5.0);
+        let mut top = inner.top();
+        let mut row = |label: &str, enabled: bool| {
+            let rect = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), row_h));
+            top += row_h;
+            review_menu_row(ui, t, rect, label, enabled)
+        };
+        if row(tl!("Summary"), true) {
+            state.summary_open = true;
+            state.cull_more_open = false;
+            claimed = true;
+        }
+        if row(tl!("Apply rejects…"), summary.rejects > 0) {
+            state.apply_open = true;
+            state.cull_more_open = false;
+            claimed = true;
+        }
+        if row(tl!("Move picks…"), summary.picks > 0) {
+            actions.push(Action::MovePicks(picks.clone()));
+            state.cull_more_open = false;
+            claimed = true;
+        }
+        if row(tl!("Export picks…"), summary.picks > 0) {
+            state.export_ids = picks;
+            state.export_open = true;
+            state.cull_more_open = false;
+            claimed = true;
+        }
+        if row(tl!("End session"), true) {
+            engine.cull_clear();
+            state.cull_more_open = false;
+            state.overlay = None;
+            state.announce = None;
+            claimed = true;
+        }
+    }
+    claimed
+}
+
+fn review_menu_row(ui: &mut Ui, t: &Tokens, rect: Rect, label: &str, enabled: bool) -> bool {
+    let row = ui.allocate_rect(rect, if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && row.hovered() {
+        ui.painter().rect_filled(rect, 7.0, Color32::from_white_alpha(20));
+    }
+    ui.painter().text(
+        pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        t.font(13.0),
+        Color32::from_white_alpha(if enabled { 245 } else { 90 }),
+    );
+    crate::a11y::label_widget(ui, &row, egui::Role::Button, label, false);
+    enabled && row.clicked()
+}
+
+/// The row's own rect, so the announcements can sit just above it.
+fn phone_review_row_rect(area: Rect) -> Rect {
+    let width = (area.width() - 40.0).min(320.0);
+    Rect::from_center_size(pos2(area.center().x, area.bottom() - 56.0), vec2(width, 76.0))
+}
+
+/// The old app's four decisions over the photograph's lower edge: Reject, Skip, Undo, Keep.
+fn phone_review_row(ui: &mut Ui, t: &Tokens, area: Rect) -> Option<ReviewAction> {
+    let rect = phone_review_row_rect(area);
+    ui.painter().rect_filled(rect, rect.height() / 2.0, Color32::from_black_alpha(150));
+    ui.painter().rect_stroke(
+        rect,
+        rect.height() / 2.0,
+        Stroke::new(1.0, Color32::from_white_alpha(34)),
+        StrokeKind::Inside,
+    );
+    let actions = [ReviewAction::Reject, ReviewAction::Skip, ReviewAction::Undo, ReviewAction::Keep];
+    let size = 54.0;
+    let gap = 10.0;
+    let row_width = actions.len() as f32 * size + (actions.len() - 1) as f32 * gap;
+    let mut x = rect.center().x - row_width / 2.0 + size / 2.0;
+    let mut chosen = None;
+    for action in actions {
+        let center = pos2(x, rect.center().y);
+        let circle = Rect::from_center_size(center, vec2(size, size));
+        let response = ui.allocate_rect(circle, Sense::click());
+        let pressed = response.is_pointer_button_down_on();
+        ui.painter()
+            .circle_filled(center, size / 2.0, Color32::from_white_alpha(if pressed { 38 } else { 16 }));
+        ui.painter()
+            .circle_stroke(center, size / 2.0, Stroke::new(1.0, Color32::from_white_alpha(42)));
+        paint_review_glyph(ui.painter(), t, action, center);
+        crate::a11y::label_widget(ui, &response, egui::Role::Button, action.label(), false);
+        if response.clicked() {
+            chosen = Some(action);
+        }
+        x += size + gap;
+    }
+    chosen
+}
+
+/// A drawn glyph rather than an Apple image: a check, a cross, a down chevron and an undo arc.
+fn paint_review_glyph(painter: &egui::Painter, t: &Tokens, action: ReviewAction, center: egui::Pos2) {
+    match action {
+        ReviewAction::Keep => {
+            let stroke = Stroke::new(2.4, t.pick);
+            painter.line_segment([center + vec2(-7.0, 0.0), center + vec2(-2.0, 5.0)], stroke);
+            painter.line_segment([center + vec2(-2.0, 5.0), center + vec2(8.0, -6.0)], stroke);
+        }
+        ReviewAction::Reject => {
+            let stroke = Stroke::new(2.4, t.reject);
+            painter.line_segment([center + vec2(-6.0, -6.0), center + vec2(6.0, 6.0)], stroke);
+            painter.line_segment([center + vec2(6.0, -6.0), center + vec2(-6.0, 6.0)], stroke);
+        }
+        ReviewAction::Skip => {
+            painter.add(egui::Shape::line(
+                vec![center + vec2(-6.0, -2.0), center + vec2(0.0, 4.0), center + vec2(6.0, -2.0)],
+                Stroke::new(2.2, Color32::WHITE),
+            ));
+        }
+        ReviewAction::Undo => {
+            let radius = 7.5;
+            let start = 0.55;
+            let points: Vec<egui::Pos2> = (0..=20)
+                .map(|step| {
+                    let angle = start + (step as f32 / 20.0) * (std::f32::consts::TAU - start);
+                    center + vec2(angle.cos(), angle.sin()) * radius
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, Stroke::new(2.0, Color32::WHITE)));
+            let tip = center + vec2(start.cos(), start.sin()) * radius;
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip + vec2(-1.0, -5.0), tip + vec2(5.0, -2.0), tip + vec2(0.0, 4.0)],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+fn apply_review_action(state: &mut UiState, engine: &mut Engine, action: ReviewAction) {
+    if let Some(decision) = action.decision() {
+        engine.cull_decide(decision);
+        let left = engine.cull().map(|session| session.summary().unjudged).unwrap_or_default();
+        state.announce = Some(crate::a11y::decision_sentence(decision, left));
+        state.cull_more_open = false;
+        return;
+    }
+    if let Some(id) = engine.cull_undo() {
+        let decision = engine.cull().map(|session| session.decision(id)).unwrap_or_default();
+        let left = engine.cull().map(|session| session.summary().unjudged).unwrap_or_default();
+        state.announce = Some(crate::a11y::decision_sentence(decision, left));
+    } else {
+        state.notice(tl!("Nothing to undo"));
+    }
+    state.cull_more_open = false;
 }
 
 /// Near-duplicate groups, hashed on demand and cached by content key.
@@ -31835,6 +32365,180 @@ mod tests {
         assert!(!state.photo_info_open, "Close shuts the Info sheet");
         assert_eq!(state.view, View::Detail, "closing the sheet leaves the photograph open");
         assert_eq!(state.selection.primary(), Some(ids[0]), "and the same frame selected");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone's swipe review draws the old app's keep/reject/skip/undo row over the photograph.
+    ///
+    /// Slice four of decision 6, read from the handoff's `swipe.tsx`: the review card is the screen,
+    /// and the four decisions are glass buttons over its lower edge, not a footer under the picture.
+    /// The row stages the same decisions the desktop footer does, and Undo restores the frame and its
+    /// previous decision instead of only stepping back. The shell's title strip and tab bar stand down
+    /// so the photograph owns the screen, as it does in the viewer.
+    #[test]
+    fn the_phones_review_row_draws_over_the_photograph() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-review");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        engine.begin_cull(&ids).expect("cull");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.view = View::Cull;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (review, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&review);
+        // The shell is not around the review: the title strip and the four-destination tab bar stand
+        // down exactly as they do for the viewer, so the photograph owns the screen.
+        for name in ["Library", "For You", "Places", "Insights"] {
+            assert!(
+                !spoken.iter().any(|label| label == name),
+                "the shell's {name} tab is not around the review: {spoken:?}"
+            );
+        }
+
+        let picture = engine.photo(ids[0]).expect("the reviewing frame");
+        let picture_label = format!("Preview of {}", crate::a11y::describe_photo(picture));
+        let image = spoken_node(&review, &picture_label)
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the review names the photograph it shows: {spoken:?}"));
+        // The row is over the picture, not in a footer under it: every one of the four controls is a
+        // thumb-sized element whose painted bounds sit inside the photograph's own field.
+        for name in ["Reject", "Skip", "Undo", "Keep"] {
+            let bounds = spoken_node(&review, name)
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("the review row names {name}: {spoken:?}"));
+            assert!(
+                bounds.x0 >= image.x0 && bounds.x1 <= image.x1 && bounds.y0 >= image.y0 && bounds.y1 <= image.y1,
+                "{name} draws over the photograph: {bounds:?} vs {image:?}"
+            );
+            assert!(
+                bounds.x0 as f32 >= PHONE_CONTENT.left() && bounds.x1 as f32 <= PHONE_CONTENT.right(),
+                "{name} is on the phone: {bounds:?}"
+            );
+        }
+        let back = spoken_node(&review, "Back to the grid")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the review keeps a way back: {spoken:?}"));
+        assert!(
+            back.y0 as f32 >= PHONE_CONTENT.top() && back.y1 as f32 <= PHONE_CONTENT.bottom(),
+            "Back is on the phone: {back:?}"
+        );
+
+        // Keep stages a pick and moves to the next frame; the file itself is not written until Apply.
+        let keep = spoken_node(&review, "Keep")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("Keep has bounds");
+        let keep_at = pos2(((keep.x0 + keep.x1) / 2.0) as f32, ((keep.y0 + keep.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, keep_at);
+        let session = engine.cull().expect("the session survives the row");
+        assert_eq!(session.decision(ids[0]), Decision::Pick, "Keep stages a pick");
+        assert_eq!(session.current(), Some(ids[1]), "and the next photograph is on the card");
+
+        // Undo puts the frame back and takes the staged decision with it, which is the old app's undo
+        // rather than the desktop's step-back that keeps the decision.
+        let (next, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let undo = spoken_node(&next, "Undo")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("Undo is on the row: {:?}", spoken_labels(&next)));
+        let undo_at = pos2(((undo.x0 + undo.x1) / 2.0) as f32, ((undo.y0 + undo.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, undo_at);
+        let session = engine.cull().expect("the session survives undo");
+        assert_eq!(session.decision(ids[0]), Decision::Unjudged, "Undo unstages the decision");
+        assert_eq!(session.current(), Some(ids[0]), "Undo brings the photograph back");
+
+        // Skip is the deferral: the frame moves on, its flag is untouched, and it can be undone too.
+        let (again, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let skip = spoken_node(&again, "Skip")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("Skip has bounds");
+        let skip_at = pos2(((skip.x0 + skip.x1) / 2.0) as f32, ((skip.y0 + skip.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, skip_at);
+        let session = engine.cull().expect("the session survives a skip");
+        assert_eq!(session.decision(ids[0]), Decision::Deferred, "Skip defers the frame");
+        assert_eq!(session.current(), Some(ids[1]), "and moves on");
+        assert_eq!(engine.photo(ids[0]).expect("photo").flag, Flag::None, "skip writes no flag");
+        assert!(session.changed().is_empty(), "nothing is staged for Apply");
+
+        // Deciding the last frame ends the queue. The surface says so instead of looking like a
+        // preview that never loaded, and Undo still steps back into the session it just finished.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, keep_at);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, keep_at);
+        let (done, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let done_labels = spoken_labels(&done);
+        assert!(
+            done_labels.iter().any(|label| label == "Session complete"),
+            "a finished queue says so: {done_labels:?}"
+        );
+        let undo_done = spoken_node(&done, "Undo")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("Undo survives the end of the queue: {done_labels:?}"));
+        let undo_done_at = pos2(
+            ((undo_done.x0 + undo_done.x1) / 2.0) as f32,
+            ((undo_done.y0 + undo_done.y1) / 2.0) as f32,
+        );
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, undo_done_at);
+        let session = engine.cull().expect("the session survives undo at the end");
+        assert_eq!(session.current(), Some(ids[2]), "Undo steps back into the finished queue");
+        assert_eq!(session.decision(ids[2]), Decision::Unjudged, "and takes its last decision with it");
+
+        // The same surface carries the session's way out: Summary, the three actions Apply/Move/Export
+        // gate, and End session. None of them writes on its own.
+        let (strip, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = spoken_node(&strip, "More")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the review keeps the session's overflow");
+        let more_at = pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more_at);
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for name in ["Summary", "Apply rejects…", "Move picks…", "Export picks…", "End session"] {
+            assert!(
+                spoken_node(&menu, name).is_some(),
+                "the review overflow names {name}: {:?}",
+                spoken_labels(&menu)
+            );
+        }
+        let end = spoken_node(&menu, "End session")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("End session has bounds");
+        let end_at = pos2(((end.x0 + end.x1) / 2.0) as f32, ((end.y0 + end.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, end_at);
+        assert!(engine.cull().is_none(), "End session discards the staged queue");
+        let (start, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            spoken_node(&start, "Start culling 3 photos").is_some(),
+            "the review returns to its own start: {:?}",
+            spoken_labels(&start)
+        );
+        assert!(spoken_node(&start, "Back to the grid").is_some(), "and keeps a way back");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
