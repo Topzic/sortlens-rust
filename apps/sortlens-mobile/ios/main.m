@@ -20,6 +20,8 @@
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);
 void sortlens_mobile_register_activation(uint64_t (*generation)(void));
+void sortlens_mobile_scene_foreground(uint64_t generation);
+void sortlens_mobile_scene_background(uint64_t generation);
 
 // The scene delegate counts each foreground activation here. Rust cannot learn that the Files app
 // changed the app's Documents folder, and a backgrounded app may not run a frame while it is away,
@@ -71,9 +73,18 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
         return;
     }
     // Count before the window is made key, so the frame that follows the activation already reads
-    // the new generation.
+    // the new generation, and report the same number so the launch report orders a resume with the
+    // frame it caused.
     atomic_fetch_add(&sortlens_activation_generation, 1);
+    uint64_t generation = SortlensActivationGeneration();
+    sortlens_mobile_scene_foreground(generation);
     [((UIWindowScene *)scene).keyWindow makeKeyAndVisible];
+}
+
+// The other half of a resume. The app may not run a frame while it is away, so the departure is
+// recorded before it can be suspended; the next foreground line carries the next generation.
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    sortlens_mobile_scene_background(SortlensActivationGeneration());
 }
 @end
 

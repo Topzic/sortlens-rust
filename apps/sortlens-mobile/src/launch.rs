@@ -31,6 +31,10 @@ pub enum Event {
     Run,
     /// The process panicked; the default hook still prints it to the OS log.
     Panic,
+    /// The app came to the front, carrying the host's activation count.
+    Foreground,
+    /// The app left the front, carrying the activation it last answered.
+    Background,
 }
 
 impl Event {
@@ -41,6 +45,8 @@ impl Event {
             Self::Launch => "launch",
             Self::Run => "run",
             Self::Panic => "panic",
+            Self::Foreground => "foreground",
+            Self::Background => "background",
         }
     }
 
@@ -51,6 +57,8 @@ impl Event {
             "launch" => Some(Self::Launch),
             "run" => Some(Self::Run),
             "panic" => Some(Self::Panic),
+            "foreground" => Some(Self::Foreground),
+            "background" => Some(Self::Background),
             _ => None,
         }
     }
@@ -131,6 +139,57 @@ pub fn record_now(data_dir: &Path, event: Event, message: &str) {
         message: message.to_string(),
     };
     let _ = record(data_dir, &entry);
+}
+
+/// Which side of the front a scene transition describes. The host's scene delegate counts each
+/// activation already; writing the count here is what makes a resume visible in the report instead
+/// of only in the app's own frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScenePhase {
+    /// The app became active, with the host's activation count.
+    Foreground,
+    /// The app entered the background, with the activation it last counted.
+    Background,
+}
+
+impl ScenePhase {
+    fn event(self) -> Event {
+        match self {
+            Self::Foreground => Event::Foreground,
+            Self::Background => Event::Background,
+        }
+    }
+
+    fn message(self, generation: u64) -> String {
+        match self {
+            Self::Foreground => format!("activation {generation}"),
+            Self::Background => format!("left the front at activation {generation}"),
+        }
+    }
+}
+
+/// Append one scene transition to the report, ignoring a failed write like every other diagnostic.
+/// The report is capped and replaced atomically, so a resume cannot grow it without bound.
+pub fn record_scene(data_dir: &Path, generation: u64, phase: ScenePhase) {
+    record_now(data_dir, phase.event(), &phase.message(generation));
+}
+
+/// The directory the entry point chose, kept for the scene delegate's later calls.
+#[cfg(target_os = "ios")]
+static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Keep the directory the report lives in. The entry point calls this before the event loop owns
+/// the thread; the scene delegate appends from UIKit's callbacks afterward.
+#[cfg(target_os = "ios")]
+pub fn remember_dir(data_dir: &Path) {
+    let _ = DATA_DIR.set(data_dir.to_path_buf());
+}
+
+/// The kept directory, or None on a build that never called remember_dir.
+#[cfg(target_os = "ios")]
+#[must_use]
+pub fn remembered_dir() -> Option<&'static Path> {
+    DATA_DIR.get().map(std::path::PathBuf::as_path)
 }
 
 /// The report's newest parseable entry, or `None` when there is no report or no line this build
@@ -280,5 +339,34 @@ mod tests {
         assert_eq!(newest(&directory), None);
         assert_eq!(newest_in(""), None);
         assert_eq!(newest_in("garbage\n"), None);
+    }
+
+    /// A launch report that only names the launch cannot tell a resume from the first frame. The
+    /// scene count is written with each transition, and a return is not a failure, so the host's
+    /// reader keeps showing the app as healthy.
+    #[test]
+    fn a_return_to_the_front_and_a_departure_are_report_lines_with_their_count() {
+        let directory = fixture("scene");
+        record_scene(&directory, 1, ScenePhase::Foreground);
+        let arrived = newest(&directory).expect("the activation is written");
+        assert_eq!(arrived.event, Event::Foreground);
+        assert_eq!(arrived.message, "activation 1");
+        assert!(!arrived.event.is_failure(), "coming to the front is not a failure");
+
+        record_scene(&directory, 1, ScenePhase::Background);
+        let left = newest(&directory).expect("the departure is written");
+        assert_eq!(left.event, Event::Background);
+        assert_eq!(left.message, "left the front at activation 1");
+        assert!(!left.event.is_failure(), "leaving the front is not a failure");
+
+        record_scene(&directory, 3, ScenePhase::Foreground);
+        assert_eq!(
+            newest(&directory).expect("the resume is written").message,
+            "activation 3",
+            "the count moves with the host's generation"
+        );
+        let text = fs::read_to_string(directory.join(FILE)).expect("the report is readable");
+        assert_eq!(text.lines().count(), 3, "one line per transition");
+        let _ = fs::remove_dir_all(&directory);
     }
 }

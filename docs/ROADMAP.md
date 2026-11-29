@@ -2373,9 +2373,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     no longer carry the SDK's 27.2 stamp (the link is warning-free). Tests in `xtask/src/ios.rs`: the plist keys
     and usage strings, the host implementing the delegate the plist names, the link naming the given SDK with
     no platform override, both architectures and platform parsing. Still open: a real-device launch (needs the
-    owner's bundle-identity decision and signing), foreground/background reporting, and simulator interaction
-    beyond `Add Folder…` (that tap works; `Not now` and Search did not respond on 2026-11-28); the host's
-    surface sizing is fixed below.
+    owner's bundle-identity decision and signing), and simulator interaction beyond `Add Folder…` (that tap
+    works; `Not now` and Search did not respond on 2026-11-28); the host's surface sizing is fixed below, and
+    the launch report now carries the scene transitions below.
   - **A launch that died leaves a report the simulator command reads (2026-11-29).** `simctl launch` returns a
     process id, not a frame, so a host that quit at launch used to look like a launch; the scene and GPU
     fixes before this were found by hand. `apps/sortlens-mobile/src/launch.rs` writes a capped (8 KiB),
@@ -2389,6 +2389,19 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     iPhone 17 simulator (iOS 27.0, Xcode 27.2): `cargo xtask ios sim` built, installed and launched pid
     46597 and printed the newest report line; the container held the matching `launch` line. Still open:
     the failure path end to end and a real-device launch.
+  - **A resume is a report line now (2026-11-29).** The launch report knew `launch`, `run` and `panic`, so an
+    app that came back to the front after Files or Settings looked exactly like one that had never left.
+    `apps/sortlens-mobile/src/launch.rs` adds `foreground`/`background` events and `record_scene` over the
+    same capped, atomically replaced file; `entry.rs` remembers the host's directory and exposes
+    `sortlens_mobile_scene_foreground`/`_background`; `ios/main.m` reports the generation it just counted from
+    `sceneDidBecomeActive` and the last one it answered from `sceneDidEnterBackground`, so the report number is
+    the same one `activation::Generation` gives the app. A transition before the directory is chosen is dropped
+    rather than guessed. Tests: both events carry their count and neither is a failure, one line per transition,
+    the Rust calls sit inside the delegate methods and the directory is remembered first, and `xtask`'s reader
+    names both words. Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2): `cargo xtask ios sim`
+    printed `the newest report line is foreground`; opening Settings and returning then wrote `background  left
+    the front at activation 1`, followed by `foreground  activation 2`. Still open: a real-device launch (the
+    paired iPhone 15 is `unavailable`), and a departure iOS skips when it ends the process directly.
   - **The phone shell lays itself out inside the safe areas; the host's surface size was the blocker this
     exposed (2026-11-28).** `App::ui` reads egui-winit's `SafeAreaInsets` (62 top / 34 bottom on the iPhone 17
     simulator, zero on desktop and Android), clamps them in `content_rect`/`safe_bands`, gives the shared shell a

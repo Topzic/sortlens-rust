@@ -33,11 +33,36 @@ fn android_main(app: android_activity::AndroidApp) {
 pub extern "C" fn sortlens_ios_main() {
     let data_dir = crate::places::ios_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
+    crate::launch::remember_dir(&data_dir);
     crate::launch::install_panic_hook(&data_dir);
     crate::launch::record_now(&data_dir, crate::launch::Event::Launch, "the host reached Rust");
     if let Err(error) = crate::run(ios_native_options(), data_dir.clone()) {
         crate::launch::record_now(&data_dir, crate::launch::Event::Run, &error.to_string());
         eprintln!("sortlens: {error}");
+    }
+}
+
+/// iOS: the scene delegate calls this when the app becomes active, with the count it just took.
+/// Recording here rather than in the delegate keeps the capped, atomic report in one owner; a
+/// build that has not chosen its directory yet drops the event instead of guessing a path.
+///
+/// The two functions below are the host's only other entry points besides `sortlens_ios_main`.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sortlens_mobile_scene_foreground(generation: u64) {
+    if let Some(directory) = crate::launch::remembered_dir() {
+        crate::launch::record_scene(directory, generation, crate::launch::ScenePhase::Foreground);
+    }
+}
+
+/// iOS: the scene delegate calls this as the app enters the background, with the activation it
+/// last answered. A departure followed by a foreground line is what a resume looks like in the
+/// report, so a stuck app is distinguishable from one that never left the front.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sortlens_mobile_scene_background(generation: u64) {
+    if let Some(directory) = crate::launch::remembered_dir() {
+        crate::launch::record_scene(directory, generation, crate::launch::ScenePhase::Background);
     }
 }
 

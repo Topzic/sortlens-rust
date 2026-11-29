@@ -1,5 +1,39 @@
 # Checkpoint
 
+## 2026-11-29 (hundred-and-ninety-eighth) — the launch report hears the app leave and come back
+
+- **Why it came up.** The report could say a launch reached Rust and why it died, but not that the app had been
+  away and returned; a process resumed from Files or Settings looked the same as one that had never left. The
+  plan's next independent M1 item was exactly this, and the handoff folder still answers `ls:
+  ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC), so M0's parity
+  matrix stays unwritten.
+- **What shipped.** `launch.rs` adds `foreground`/`background` events and `record_scene(data_dir, generation,
+  ScenePhase)`, keeping the single capped, atomic report. `entry.rs` keeps the directory the host chose
+  (`launch::remember_dir`) and exposes `sortlens_mobile_scene_foreground`/`_background`. `ios/main.m`'s
+  delegate reports the generation it just counted from `sceneDidBecomeActive` and the last one from
+  `sceneDidEnterBackground`; a scene event before the directory exists is dropped rather than guessed.
+  `xtask`'s reader learns both words, so the command prints the newest scene line instead of skipping it.
+- **Red first.** `xtask`'s `a_return_to_the_front_and_a_departure_reach_the_launch_report` failed on the
+  pre-fix host at `the activation the scene counted is kept as a number`; the `launch.rs` case was added with
+  the implementation.
+- **Simulator, end to end.** The booted iPhone 17 (iOS 27.0, Xcode 27.2) rebuilt, installed and launched via
+  `cargo xtask ios sim` (pid 57018); the command printed `the newest report line is foreground` and the
+  container held `launch`, then `foreground  activation 1`. `simctl launch com.apple.Preferences` followed
+  by `simctl launch app.sortlens.mobile` (no relaunch, no reinstall) then appended `background  left the front
+  at activation 1` and `foreground  activation 2`.
+- **Gates.** `cargo test -p sortlens-mobile` (66), `cargo test -p xtask` (72 plus the vendored-winit test),
+  `cargo xtask ci` exit 0 (fmt, clippy with `-D warnings`, docs/layers/roots/assets/fonts/attribution/a11y/
+  templates/workflows), `cargo xtask mobile` exit 0 for `aarch64-apple-ios` and `aarch64-linux-android` with
+  NDK 26.3.11579264.
+- **Not verified.** A real device (the paired iPhone 15 is `unavailable`); a departure iOS skips when it
+  terminates the process directly; the failure path end to end.
+- **Files.** `apps/sortlens-mobile/src/launch.rs`, `apps/sortlens-mobile/src/entry.rs`,
+  `apps/sortlens-mobile/ios/main.m`, `xtask/src/ios.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** M0 stays blocked on the handoff folder; M1's remainder is the real-device path and the owner's
+  bundle-identity/signing decision. The named M3 limited-selection slice still waits for a usable device
+  (`simctl privacy` has no `photos-limited`).
+
 ## 2026-11-28 (hundred-and-ninety-seventh) — an import counts what it wrote, and finishes on a photo it cannot deliver
 
 - **Why it came up.** The plan named RAW/HEIC by eye next, but reading the page's result handler first showed two

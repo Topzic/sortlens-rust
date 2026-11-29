@@ -329,6 +329,8 @@ enum LaunchEvent {
     Launch,
     Run,
     Panic,
+    Foreground,
+    Background,
 }
 
 impl LaunchEvent {
@@ -337,6 +339,8 @@ impl LaunchEvent {
             Self::Launch => "launch",
             Self::Run => "run",
             Self::Panic => "panic",
+            Self::Foreground => "foreground",
+            Self::Background => "background",
         }
     }
 
@@ -345,6 +349,8 @@ impl LaunchEvent {
             "launch" => Some(Self::Launch),
             "run" => Some(Self::Run),
             "panic" => Some(Self::Panic),
+            "foreground" => Some(Self::Foreground),
+            "background" => Some(Self::Background),
             _ => None,
         }
     }
@@ -620,6 +626,65 @@ mod tests {
             .expect("the counter is registered with Rust");
         let run = host.find("sortlens_ios_main();").expect("the event loop starts");
         assert!(install < run, "the count is registered before the event loop can start");
+    }
+
+    /// A resume is invisible unless the host says so. The scene delegate already counts an
+    /// activation for the app; the report must carry that count and the departure too, or
+    /// `cargo xtask ios sim` can only ever show the launch. The host calls two Rust entry
+    /// points, which keep the file's path and its capped, atomic replacement in one place.
+    #[test]
+    fn a_return_to_the_front_and_a_departure_reach_the_launch_report() {
+        let host = include_str!("../../apps/sortlens-mobile/ios/main.m");
+        let delegate = host
+            .find("- (void)sceneDidBecomeActive:(UIScene *)scene {")
+            .expect("the scene delegate has an activation method");
+        let counted = host
+            .find("uint64_t generation = SortlensActivationGeneration();")
+            .expect("the activation the scene counted is kept as a number");
+        let foreground = host
+            .find("sortlens_mobile_scene_foreground(generation);")
+            .expect("the scene delegate reports the activation it counted");
+        let end = host[delegate..]
+            .find("@end")
+            .map(|offset| delegate + offset)
+            .expect("the scene delegate ends");
+        assert!(
+            counted > delegate && counted < foreground && foreground < end,
+            "the foreground report follows the count inside sceneDidBecomeActive"
+        );
+        let departure = host
+            .find("- (void)sceneDidEnterBackground:(UIScene *)scene {")
+            .expect("the scene delegate hears the app leave the front");
+        let background = host
+            .find("sortlens_mobile_scene_background(SortlensActivationGeneration());")
+            .expect("the departure is reported with the last activation");
+        let departure_end = host[departure..]
+            .find("@end")
+            .map(|offset| departure + offset)
+            .expect("the scene delegate ends after the departure");
+        assert!(
+            background > departure && background < departure_end,
+            "the background report lives in sceneDidEnterBackground"
+        );
+
+        let launch = include_str!("../../apps/sortlens-mobile/src/launch.rs");
+        for needle in [
+            "Self::Foreground => \"foreground\"",
+            "Self::Background => \"background\"",
+            "pub fn record_scene(",
+            "ScenePhase::Foreground",
+            "ScenePhase::Background",
+        ] {
+            assert!(launch.contains(needle), "launch.rs is missing {needle}");
+        }
+        let entry = include_str!("../../apps/sortlens-mobile/src/entry.rs");
+        for needle in [
+            "pub extern \"C\" fn sortlens_mobile_scene_foreground(",
+            "pub extern \"C\" fn sortlens_mobile_scene_background(",
+            "launch::remember_dir(&data_dir);",
+        ] {
+            assert!(entry.contains(needle), "entry.rs is missing {needle}");
+        }
     }
 
     /// The phone's controls reach UIAccessibility only when eframe compiles AccessKit into the
@@ -955,6 +1020,11 @@ mod tests {
             "panicked at src/lib.rs:1",
             report_failure(panicked, 10).expect("the panic counts").message
         );
+        let resumed = "10\tlaunch\tthe host reached Rust\n11\tforeground\tactivation 1\n12\tbackground\tleft the front at activation 1\n";
+        assert!(report_failure(resumed, 11).is_none(), "coming back and leaving are not failures");
+        let departure = newest_report(resumed).expect("the departure parses");
+        assert_eq!(departure.event, LaunchEvent::Background);
+        assert_eq!(departure.message, "left the front at activation 1");
     }
 
     #[test]
