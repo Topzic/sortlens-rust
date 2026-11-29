@@ -65,9 +65,10 @@ SAME id and verify the returned nextRunAt is in the future.
 SAFETY AND COLLABORATION: inspect git status and recent commits, then check
 list_agents before edits. Other agents and the user share the working tree.
 Never reset, clean, overwrite, revert or force-push another person's
-uncommitted files. Existing apps/sortlens-mobile/src/entry.rs has an
-uncommitted iOS GPU-limits fix and other agents own other uncommitted slices
-in this tree; preserve and inspect them, and avoid editing anything whose
+uncommitted files. The iOS GPU-limits fix in apps/sortlens-mobile/src/entry.rs
+and the earlier phone slices were landed in c878251; inspect them rather than
+assuming they are still uncommitted. Other agents may still own uncommitted
+files — preserve and inspect them, and avoid editing anything whose
 ownership is unclear. If an active agent overlaps the intended slice,
 coordinate and choose a non-overlapping slice; silence is not agreement.
 Do not commit or push another agent's work — only commit work this tick
