@@ -248,7 +248,7 @@ proc /proc proc rw 0 0
         assert_eq!(card.key, "/Volumes/CARD SLOT");
         assert!(card.removable);
 
-        let boot = volume_of(Path::new("/Users/ian/Pictures"), &[], false);
+        let boot = volume_of(Path::new("/Users/example/Pictures"), &[], false);
         assert_eq!(boot.mount, PathBuf::from("/"));
         assert!(!boot.removable);
 

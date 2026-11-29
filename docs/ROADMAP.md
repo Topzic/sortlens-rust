@@ -2248,6 +2248,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+  - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
+    phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
+    servers. Its reference-app source audit is pending macOS access; the screenshots are visual evidence,
+    not a complete feature inventory. The entries below record the existing implementation, not completion
+    of the replacement. Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.
@@ -2354,10 +2359,358 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     host everywhere (move, relative path, size-refusal, receipt), and `crates/engine`'s scan test holds
     the cross-crate contract: a library containing `.sortlens/trash` scans clean with the folder
     refused, not descended into. `docs/BEHAVIOUR.md` §3 says what the trash mode does on a phone.
-  - **Still open:** running the targets on a device (a machine with the Android NDK and Xcode; CI's
-    runners check both targets compile); the iOS Photos library; an `.ipa` in the release workflow (the
-    Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play listing); and a
-    release key that lets one APK update another in place (a release secret the owner can add).
+  - **The iOS host launches on the current SDK and builds in one command (2026-11-28).** `cargo xtask ios sim`
+    builds `sortlens-mobile` for the simulator, writes the bundle metadata (scene manifest, Photos and
+    local-network usage descriptions, orientations, launch screen), compiles `ios/main.m`, links the Rust
+    static library against the SDK `xcrun` reports, installs and launches `app.sortlens.mobile`; `cargo xtask
+    ios device` links the same bundle for the device and stops before signing. `ios/main.m` adopts the scene
+    lifecycle iOS 26 requires: the manifest names its delegate, and a `-[UIWindow initWithFrame:]` bridge gives
+    winit 0.30's scene-less window the foreground `UIWindowScene` (winit 0.31's scene and safe-area API replaces
+    it). The old launchable bundle had falsified `LC_BUILD_VERSION ... sdk 18.0`; this links Xcode 27.2's SDK
+    27.2, stamps `minos 15.0`, and launches. The installed bundle's log names `app.sortlens.mobile-default` as
+    its scene; a prototype of the same bridge measured the Dynamic Island's insets (62 top, 34 bottom) where
+    the scene-less window reported zero. The task sets `IPHONEOS_DEPLOYMENT_TARGET=15.0` so cc-rs's C objects
+    no longer carry the SDK's 27.2 stamp (the link is warning-free). Tests in `xtask/src/ios.rs`: the plist keys
+    and usage strings, the host implementing the delegate the plist names, the link naming the given SDK with
+    no platform override, both architectures and platform parsing. Still open: a real-device launch (needs the
+    owner's bundle-identity decision and signing), foreground/background error reporting, and simulator interaction
+    beyond `Add Folder…` (that tap works; `Not now` and Search did not respond on 2026-11-28); the host's
+    surface sizing is fixed below.
+  - **The phone shell lays itself out inside the safe areas; the host's surface size was the blocker this
+    exposed (2026-11-28).** `App::ui` reads egui-winit's `SafeAreaInsets` (62 top / 34 bottom on the iPhone 17
+    simulator, zero on desktop and Android), clamps them in `content_rect`/`safe_bands`, gives the shared shell a
+    child `Ui` over the visible area, paints the reserved strips in the bar chrome instead of end-of-screen black,
+    and sets `UiState::safe_bottom` so the notice toast clears the home indicator. Tests cover portrait and
+    landscape rects, a desktop with no insets, insets larger than the window, and the toast's phone geometry. On
+    device the app's own coordinates are proven right by the trace: `insets=SafeAreaInsets(..top 62, bottom 34)
+    screen=[[0,0]-[402,874]] content=[[0,62]-[402,840]]`. **The blocker this exposed was the host's surface:** the
+    pinned winit fork's iOS `inner_size()` returns the safe-area size (402×778), so eframe configures the wgpu
+    surface at 1206×2334 while the window's `CAMetalLayer` is 402×874 with `contentsGravity=resize`; the frame is
+    magnified ~1.124× and its bottom ~96 pt (including the shared bottom bar) is cropped. An app-side
+    `pixels_per_point` compensation was tried and reverted (it compounds egui's zoom and rescales the insets), so
+    the fix belongs in the fork (window bounds for `inner_size`, `safe_area()` reported separately) or in eframe's
+    surface sizing. Device verification of the phone shell therefore stayed open until the fix below.
+  - **The host surface-size blocker is fixed (2026-11-28).** The pinned winit is vendored at `vendor/winit`
+    (documented in `PATCH.md`) with one iOS geometry change: `Window::inner_size()` and `inner_position()`
+    return the window's full screen frame, while egui-winit keeps reading `keyWindow.safeAreaInsets`
+    independently, so the shell still lays out inside 62/34 pt. eframe now configures the wgpu surface at
+    1206×2622 for the 402×874 window, matching the `CAMetalLayer`; the 1.124× magnification and the missing
+    bottom bar are gone. Verified on the booted iPhone 17 simulator (iOS 27.0): `cargo xtask ios sim` built and
+    launched, and the 1206×2622 screenshot shows the Library pill and the whole bottom bar inside the window.
+    Touch works through `Add Folder…`: a Maestro tap started a scan, showed `Indexed 0 photos in Documents`
+    and raised the notices badge from 2 to 4. Taps on `Not now` at three positions and on the Search field
+    changed nothing visible, and the notices bell did not open; those controls are open. The screenshot also
+    shows the desktop welcome card still clipped at 402 pt, which is M2's phone-first shell. Tests:
+    `xtask/tests/vendored_winit.rs` fails if `inner_size` sizes from the safe area again; `cargo test -p
+    xtask` (60 pass), the targeted clippy gates pass, and the full `cargo xtask ci` passes.
+  - **The phone's first screen is phone-shaped, and Files is the way in (2026-11-28).** A window narrower than
+    600 points now paints `welcome_add_phone` in `crates/ui/src/shell.rs` instead of the desktop card: one
+    column the phone's width, `Welcome to Sortlens` at 26 points, the two promises wrapped, a full-width
+    accent `Add photos` row 48 points tall, a 44-point `Not now`, and the formats line wrapped below — the
+    desktop card (420-point promise block, 130×30 `Add Folder…`) is untouched, so 900-point windows do not
+    move. The quiet library after `Not now` keeps an entry point another way, because a phone has no toolbar
+    where the desktop keeps its Add Folder: `phone_add_prompt` paints `No photos yet` and the same action.
+    `Add photos` is the host's existing `Action::PickFolder` (iOS scans the app's own Documents folder through
+    `places::photo_roots`), and the generated bundle now enables `UIFileSharingEnabled` and
+    `LSSupportsOpeningDocumentsInPlace`, which is what puts `Sortlens` under `On My iPhone` in Files and
+    lets a photo be read where it lies. Verified on the booted iPhone 17 simulator (iOS 27.0, `cargo xtask
+    ios sim`): the 1206×2622 screenshot shows the unclipped card and full-width rows; a tap on `Add photos`
+    indexed `icon.png` from the app's Documents (the repository's own icon, copied in as a fixture — no user
+    photo) and the grid painted the thumbnail under `1 photo`; the installed `Info.plist` reports both keys
+    `true`. **The previous entry's `Not now`/Search taps were a measuring error, not a shell defect:** the
+    percentages came from a scaled preview, so egui got `pos=(160,480)` while `Not now` occupies
+    `[[129,468.7]-[191,492.7]]`; a tap on that centre logs `hovered=true clicked=true` and dismisses the card.
+    Tests: three phone tests in `shell.rs` (words inside the window, the accent row at least 44×300 points, the
+    press dismisses and leaves the quiet action, `Add photos` asks for `PickFolder`) and `xtask`'s
+    `the_files_app_can_reach_the_phones_photo_folder`; `cargo test -p sortlens-ui` (300 pass), `cargo test -p
+    xtask` and `cargo xtask ci` pass.
+  - **The iOS host publishes an accessibility tree (2026-11-28).** `apps/sortlens-mobile` enables
+    `eframe/accesskit` on the iOS target alone — a workspace-wide enable hits eframe's `compile_error!`
+    because `accesskit_winit` rejects Android's native-activity backend. eframe builds the
+    `accesskit_winit` adapter, whose iOS backend subclasses the winit view and publishes egui's tree
+    through UIAccessibility. Verified on the booted iPhone 17 simulator (iOS 27.0): Maestro could not find
+    `Welcome to Sortlens` before the change and found it after, then tapped the named `Not now` control
+    (not a coordinate) and asserted `No photos yet`. `cargo xtask mobile` still checks the Android target
+    and the `aarch64-apple-ios` device target, so Android keeps its native-activity backend. Test:
+    `the_ios_host_builds_the_accessibility_tree_but_android_does_not`. A real VoiceOver pass on a device
+    remains open with M10.
+  - **The phone wears a phone's bottom bar, not the desktop's (2026-11-28).** Below 600 points
+    `crates/ui/src/shell.rs` paints `phone_bar` — a 54-point row of four fingertip destinations (Library,
+    For You, Cull, Insights) drawn as a glyph over a name with the current one filled in `t.selection`, and
+    `More` whose popup still lists all nine destinations, so the phone gives up width and not reach. The
+    notice toast clears the phone's 54 points instead of the desktop's 40. Desktop windows, and the
+    600–820-point collapsed menu, are unchanged. Verified on the booted iPhone 17 simulator (iOS 27.0):
+    `cargo xtask ios sim` built, installed and launched the app, the 1206×2622 screenshot shows the new
+    row under the grid with `Library` filled, and a Maestro flow tapped `Insights`, `For You` and
+    `Library` by accessibility label (every step COMPLETED, the last asserting `Welcome to Sortlens`).
+    Test: `the_phones_bar_is_a_thumb_row_that_still_reaches_every_destination`
+    paints the shell in the 402×840 content rectangle, requires each tab's word inside the bar, requires the
+    chosen fill at least 44 points tall, presses `For You` through the shell and asserts the view changed,
+    then opens `More` and finds the five destinations the row leaves out. **Open at the time (fixed
+    2026-11-28, below):** `More`'s list painted but its rows did not reach the accessibility tree Maestro
+    reads (`assertVisible: "Soft Focus"` failed with the menu open; the bar's tabs matched by label), so
+    VoiceOver could not use `More` yet. This is not
+    the reference's Library / For You / Albums row: Albums does not exist until M5, and Search is still the
+    top bar's field.
+  - **Search is a phone screen, not a field the bar drops (2026-11-28).** Below 600 points the bar's field
+    is dropped under 140 points, which left a 402-point phone unable to search; the bar now carries a
+    magnifier (the icon set's forty-second glyph, `assets/icons/search.svg`) whose tap replaces the bar with
+    `phone_search_bar` — one field the width of the phone and `Cancel` on a 52-point bar. The query is
+    `state.search`, so the grid narrows live; opening asks for the caret, and `Cancel` clears the query and
+    gives the bar back. The desktop field, wordmark and palette are untouched (a hardware keyboard's ⌘K still
+    gets the bar's field). Verified on the booted iPhone 17 simulator (iOS 27.0): `cargo xtask ios sim` built,
+    installed and launched it, and a Maestro flow tapped `Search photos` by accessibility label, asserted
+    `Cancel`, typed `zzzz` and watched `1 photo` become `0 photos` (a live filter, not a mock), then tapped
+    `Cancel` by label and saw the count and the bar return — every step COMPLETED, with the repository's own
+    `icon.png` as the fixture, never a user photo. Test:
+    `the_phone_opens_a_full_width_search_field_that_cancel_clears`; the dock test now counts the extra
+    glyph. **Open:** recents and an indexed result list are M5's.
+  - **`More`'s destinations reach VoiceOver (2026-11-28).** The phone bar spends five of its nine
+    destinations behind `More`, but the popup's painted rows were absent from the iOS accessibility tree:
+    `Popup::menu` anchors the popup area's node to the trigger (`anchor_widget`), and `accesskit_ios`
+    makes any node with a click or focus action a leaf, so the `More` button hid every descendant. `phone_more`
+    now builds the menu with `Popup::new(...)` and names the kind, top-down layout, menu style, gap, width and
+    frame explicitly, leaving `anchor_widget` unset; the rows are window children, the paint and actions are
+    unchanged, and the desktop's collapsed menu keeps `Popup::menu` (and its keyboard arrow-key entry — the one
+    trade-off is that this phone menu no longer takes arrow keys, which touch and VoiceOver do not use). Test:
+    `the_phones_more_menu_reaches_the_ios_accessibility_tree` enables AccessKit, opens `More` through the
+    shell, applies the same click/focus leaf rule to every ancestor, and requires `Detail`, `Compare`,
+    `Places`, `Similar` and `Soft Focus` reachable from the window root; it fails on `Popup::menu` with the
+    parent a `Button` and passes on the new construction. On the booted iPhone 17 simulator (iOS 27.0,
+    `cargo xtask ios sim`), a Maestro flow opened `More` and asserted `Detail` and `Soft Focus` by
+    accessibility label, tapped `Soft Focus`, asserted `More, now Soft Focus`, reopened the menu, visited
+    `Insights` and returned to `Library` — every step COMPLETED, the repository's own `icon.png` as the
+    fixture, and the 1206×2622 screenshot shows the menu unchanged.
+  - **The phone reads Photos on a tap and imports a bounded recent set (2026-11-28).**
+    `apps/sortlens-mobile/ios/photos.m` bridges PhotoKit and `apps/sortlens-mobile/src/photos.rs` maps its answers
+    fail-closed (`NotDetermined`/`Restricted`/`Denied`/`Limited`/`Authorized`/`Unavailable`). The host hands the
+    five functions to Rust before the app starts (`sortlens_photos_install` → `sortlens_mobile_register_photos`),
+    so the Rust library carries no PhotoKit symbols and the app link resolves both halves. A tap on `Add photos`
+    raises the system prompt only when the person has not answered; the shell reads the answer on the next frames
+    and continues by itself, so a grant needs no second tap. Denied and restricted show the Settings guidance;
+    limited says the choice is limited and imports what it covers. Up to 120 of the most recent images
+    (`photos::IMPORT_LIMIT`) are exported as 1400-pixel JPEG derivatives at 0.82 quality into
+    `<data dir>/Cache/photos`, carrying the capture date as EXIF `DateTimeOriginal` and the asset location as GPS;
+    names are the capture time plus the identifier's unique leading characters, so re-imports overwrite rather than
+    duplicate. `networkAccessAllowed = NO` skips iCloud-only assets that are not downloaded and the notice reports
+    `Imported n of total`; originals are never copied out, moved or deleted, and the cache is outside the library.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, `cargo xtask ios sim`): the prompt showed the bundle's
+    usage sentence and the 9-asset preview; `Allow Full Access` imported all 9 disposable assets (6 stock simulator
+    photos plus the repository icon in three rotations) without another tap, the 1206×2622 screenshot shows the grid
+    under `9 photos`, the 3.0 MB cache holds unique readable names (`2009-10-09 17-09-20 B84E8479.jpg`), the
+    1400×930 derivative keeps EXIF `2009:10:09 17:09:20`, and GPS survived for the five assets that have it.
+    Revoking Photos in Settings and tapping again showed the off guidance and added nothing. Tests: the `photos`
+    unit tests pin the status mapping and an unknown export state; `the_photo_bridge_is_built_into_the_host` in
+    `xtask` requires both host sources, the five symbols and the `main.m` registration. **Open then:** paging past 120,
+    cancelling a run, cache eviction, live limited-selection changes, videos/RAW/HEIC handling, and the real-device
+    library (M10).
+  - **Paging past the first 120 photos (2026-11-28).** `sortlens_photos_export_page(directory, limit, offset)`
+    fetches the whole image library without `fetchLimit`, stores its size in `g_library_total` (read by
+    `sortlens_photos_library_total`, the sixth registered bridge function), and exports only the window the caller
+    asks for; `photos::has_more(next, total)` compares the assets the pages attempted with the library's own
+    count, so an unreadable asset is passed over rather than retried. The phone advances the offset by each page's
+    attempted count and sets `UiState::photo_more` only while a page follows, which is what makes `More`'s
+    `Load more photos` row appear; the tap is `Action::LoadMorePhotos` and the host does the reading, so the shell
+    stays out of the cache, and the end of the library (or lost access) withdraws the row. Verified on the booted
+    iPhone 17 simulator (iOS 27.0) with 139 disposable assets: the first import read 120 photos, `More` →
+    `Load more photos` → `Indexed 19 photos in photos` → 139 photos, then a second `More` no longer offered the
+    row; the container held 139 distinct derivatives. Tests: `the_phones_more_menu_offers_more_photos_only_when_the_host_has_them`,
+    `another_page_is_offered_only_while_photos_follow_it`, and the bridge test requires the paged signature, the
+    library-total symbol and that the fetch has no `fetchLimit`. The three new sentences have rows in all six
+    catalogues.
+    - **The imported-photo cache is bounded (2026-11-28).** Paging wrote every derivative into `Cache/photos` forever.
+    `apps/sortlens-mobile/src/photos_cache.rs` keeps it inside `BUDGET_BYTES` (256 MiB, about six pages): `plan`
+    removes the oldest capture dates first — the bridge names each file `YYYY-MM-DD HH-MM-SS <id>`, so the names sort
+    like the clock — and stops as soon as the cache fits, while the newest dated derivative is never removed, so a
+    zero budget still leaves one preview; an undated name waits until every dated derivative has gone. `evict` counts
+    only regular files directly in that folder (`DirEntry::metadata` follows no symlink and descends no directory),
+    treats a missing folder as an empty cache, and counts an unremovable file instead of aborting. The host runs it
+    in `import_photo_library` before a page starts and only while no engine scan is running, so a derivative under a
+    scan is never removed; one page is the most the cache can exceed the budget by, and a failed pass does not refuse
+    the import. Tests: 7 new `photos_cache` tests (budget boundaries and early stop, newest-survives, undated order,
+    the pass's byte accounting and a spared directory, a missing folder, a symlink's target), 4 red first;
+    `cargo test -p sortlens-mobile` 39 pass, clippy/fmt and `cargo xtask mobile ios`/`android` pass. Not watched on the
+    simulator because exercising 256 MiB needs more disposable media than the policy test is worth; real-device
+    cache behaviour stays M10's.
+  - **The page a relaunch resumes is the page paging stopped on (2026-11-28).**
+    `apps/sortlens-mobile/src/photos_page.rs` stores the paging cursor — the assets the pages attempted plus the
+    library's own count when its last page finished — in `<data dir>/photo_page`, writing a temporary file and
+    renaming it over the old one, so a process the OS ends mid-write leaves the previous cursor; `read` treats an
+    unparseable or zero-offset file as no cursor rather than guessing an offset into someone's library. The host
+    reads it at launch (`App::new`), offers `More` → `Load more photos` only while Photos may still be read and the
+    saved count says a page follows, restores `import_offset` so that tap continues instead of starting over,
+    clears the file on `Add photos` (the newest page) and when the end of the library withdraws the row.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, `cargo xtask ios sim`) over the previous tick's 139
+    disposable assets: a clean container's first page wrote `120 139`; a relaunch showed 120 photos and the row
+    before any import tap; the tap read the remaining 19 (139 photos, cursor file gone); a further relaunch no
+    longer offered it — every Maestro step COMPLETED. Tests: 6 new `photos_page` tests (round trip, end and
+    shrunken library, revoked permission, unparseable files, the atomic replace leaving no temporary, clearing a
+    missing file), 3 red first; `cargo test -p sortlens-mobile` 45 pass, `cargo clippy -p sortlens-mobile
+    --all-targets -- -D warnings` and `cargo fmt -p sortlens-mobile -- --check` pass, `cargo xtask mobile` and
+    the full `cargo xtask ci` pass (Android and desktop builds unchanged). **Open:** cancellation, live
+    limited-selection changes, videos/RAW/HEIC and a real-device library (the offset seam this entry named is
+    closed by the next bullet).
+  - **A page starts after a photo, not after an index (2026-11-28).** `apps/sortlens-mobile/ios/photos.m` sorts
+    the library into one explicit total order — newest capture time first, ties broken by descending
+    `localIdentifier` — and pages by the *key* of the last asset the previous page attempted
+    (`sortlens_photos_export_page(directory, after_time, after_identifier, limit)`), so a library edited between
+    two pages neither skips a photo (the deletion case, where an offset starts one asset late) nor re-reads one
+    (the addition case). The finished page reports its key (`sortlens_photos_export_cursor`) and whether an asset
+    follows (`sortlens_photos_has_more`), so the offer is the library's current answer rather than a saved count.
+    `photos_page.rs` saves the key in a versioned four-line file (`sortlens-photo-page/2`) atomically; the
+    previous build's two-number offset file reads as no cursor, never as a key at epoch zero. Verified on the
+    booted iPhone 17 simulator (iOS 27.0): 120 photos of 139 imported, one disposable JPEG added to the library
+    (140, newest), `Load more photos` imported exactly 19 — derivative write times 120 at 16:32:55 and 19 at
+    16:33:41, so no first-page file was rewritten — the oldest derivative is present, the new photo is correctly
+    not imported (it is newer than the seam), and a relaunch offered no row. Tests: 45 in `sortlens-mobile`
+    (six `photos_page` against the new format, sixteen unparseable files including the old offset pair; the
+    whole-key rule and the off-iOS contract in `photos`), the `xtask` bridge test now pins the key signature and
+    both new symbols, clippy/fmt clean, `clang -fsyntax-only -Wall -Wextra` compiles the bridge,
+    `cargo xtask ci`, `mobile ios` and `mobile android` green. No real device
+    (the paired iPhone 15 is `unavailable`) and the deletion side of the seam is reasoned, not played, because
+    `simctl` cannot delete a Photos asset.
+  - **A running Photos import stops on the person's tap (2026-11-28).** The phone's `More` menu offers
+    `Cancel import` in place of `Load more photos` while `UiState::photo_importing`; the tap is
+    `Action::CancelPhotoImport` → `photos::cancel()` → the bridge's `sortlens_photos_cancel_export`,
+    which sets the flag, cancels PhotoKit's in-flight requests by ID, stops issuing, and skips writes not
+    started. State 3 maps to `Export::Cancelled`; the host never advances or saves the cursor and scans the
+    partial cache dir, and the cancellation notice is held until that scan's `Indexed n` notice so
+    `Import cancelled: n photo(s) were read from your library` lands last, with `n` from the new
+    `sortlens_photos_export_written` (the progress count also counts cancelled requests). Verified on the
+    booted iPhone 17 simulator (iOS 27.0) with 260 disposable assets, 120 newest 3600×2700 fixtures: with
+    the host CPU deliberately saturated so Maestro could reach the menu in time, `Add photos` → `More`
+    (screenshot: `Cancel import` beside `Reading your most re…` at 0 photos) → `Cancel import` →
+    `Import cancelled: 25 photo(s) were read from your library`; the container held 25 derivatives and no
+    `photo_page`, the grid read 25 photos, and the notice's 25 reconciles (an earlier run stopped at 16
+    derivatives while the progress count said 120, which added the written counter). Tests: the shell
+    menu test, the four-state mapping test, the catalogue rows, and the `xtask` bridge contract for the
+    cancel/written symbols and `cancelImageRequest`. 45 mobile tests, the bridge test, clippy/fmt and the
+    simulator-SDK clang compile pass, and full `cargo xtask ci`/`mobile` are green (the workspace clippy
+    caught the desktop's unhandled action arm). Not verified: a real device (the paired iPhone 15 is
+    `unavailable`), unloaded interaction timing, and cancel during an iCloud fetch (network is off).
+  - **An import says what it wrote, and names the videos it cannot show (2026-11-28).** The finished page's
+    notice took the export's attempted count, so 118 written derivatives still read `Imported 120 of 120`; it
+    now reads `photos::written()` through a four-variant `page_notice` (first page, later page, nothing
+    readable, end), so a later page that wrote nothing says `No photos were readable from your library`
+    rather than claiming the library ended. The bridge counts the library's videos once, on the page that
+    starts at the newest photo (`PHAssetMediaTypeVideo`, `g_library_videos`), and exports the count through
+    the new `sortlens_photos_library_videos`; the first page's sentence now ends `; {videos} video(s) not
+    shown in this build`, because the page reads images only. The sentence is held until every scan the page
+    queued has finished (`held_import_notice`, shared with the cancellation notice) — the frame that ends the
+    photos scan starts the Documents one, and the earlier flush landed between the two and was replaced.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2): one disposable 1-second H.264 clip added
+    with `xcrun simctl addmedia` beside the 260 disposable photos, a clean container's `Add photos` read 120
+    photos, the bell's newest row reads `Imported 120 of 120 photo(s); 1 video(s) not shown in this build`, and
+    a screenshot loop caught the same sentence as the toast in five consecutive 1206×2622 frames. Maestro
+    cannot assert it: the iOS accessibility tree carries the labelled interactive widgets, not painted notice
+    labels, so the flow asserts `120 photos` and the notice is proven by the frames. Tests: the write-count
+    test, the off-iOS zero for `library_videos`, the catalogue rows, and the `xtask` bridge contract for the
+    video fetch, its first-page guard and the new symbol. 46 mobile tests, the bridge test, clippy/fmt clean.
+    **Open:** playing a video (this build counts and names it) and a library of only videos.
+  - **What happened is in the accessibility tree, not only on the glass (2026-11-28).** The toast and the bell's
+    rows were painted labels with no node behind them — the last import's `assertVisible` failed while the
+    screenshots showed the sentence. Two causes, both egui's: an area is invisible on the frame it is first
+    measured and paints on the next; and a `Window` is focusable while `accesskit_ios` makes any node with a
+    click or focus action a leaf, so the bell's window hid every row inside it. `a11y::announce` gives a painted
+    sentence its own node (role `Label`, the sentence as its name, `Live::Polite`), the toast's area is
+    `Role::Alert`, and the bell is an anchored area rather than a window — same card, rows, ages, `Clear`, plus
+    `×` — so its history is reachable. Test `the_phones_notices_reach_the_ios_accessibility_tree` enables
+    AccessKit, requires the toast's sentence reachable from the window root on the painted frame with a polite
+    live region, then clears the toast and requires the bell's newest row and age reachable with only the bell
+    left; it applies the leaf rule to every ancestor, fails on the old window (only `Alerts` reached) and passes
+    on the area. `cargo test -p sortlens-ui` 306 pass, clippy and `cargo fmt` clean. **Open:** no simulator or
+    Maestro run this tick (the tree is proven in egui's published output, which is what `accesskit_winit`
+    publishes), and VoiceOver on a real device stays with M10.
+  - **A change to the Photos library reaches the phone without a relaunch (2026-11-28).** `More` offers
+    `Reload library` above `Load more photos` when PhotoKit says the library changed under the open app. The
+    bridge registers a `PHPhotoLibraryChangeObserver` at launch and counts notifications atomically; the host
+    turns that count into one event per change, polls it while it is idle (one wake a second), raises
+    `Your photo library changed while Sortlens was open.` once per unanswered change and sets the row. The row
+    is `Action::ReloadPhotoLibrary`, which refuses while a page runs or access is gone, forgets the cursor and
+    reads the newest page again, so a derivative already held is overwritten rather than duplicated; the
+    desktop says reading folders is its own path. The first simulator run earned three fixes: registering at
+    the first page missed the change in a session restored from its snapshot (the app makes no page on open),
+    one import stacked two sentences on the same change, and the earlier per-frame wake needed a page to have
+    run at least once. Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2): a clean install read
+    the newest 120 of 263 photos, `simctl terminate` + `launch` reopened from the snapshot (120 photos, no
+    page read), `simctl addmedia` added one 1600×1200 JPEG dated 2027-05-01 while the app was frontmost, the
+    bell held exactly one change row, `More` painted the reload above `Load more photos`, the tap read
+    `121 photos`, and the container held `2027-05-01 12-00-00 4561A0F7.jpg` beside the 120 earlier
+    derivatives. Tests: the change counter, the one-sentence decision, the shell menu test, the catalogue row
+    and the `xtask` bridge contract (observer, launch-time registration, readable count). 48 mobile tests, 307
+    shell tests, clippy/fmt and the simulator-SDK clang compile pass. **Open:** a real device, a change while
+    the app is backgrounded (the next frame reads the same count), an iCloud delivery (network is off), and the
+    next M3 gap — a deleted or edited photo keeps its old derivative, because the reload only overwrites the
+    newest page.
+  - **The phone removes the previews of photos its library no longer holds (2026-11-28).** The reload rewrote the
+    newest page but left a deleted photo's JPEG in `Cache/photos` for ever — an orphan with a catalog row of its
+    own. The newest page is the only fetch that walks the whole library, so `ios/photos.m` records the names
+    the library gives its photos there — the same `SortlensFileName(identifier, creationDate).jpg` the derivatives
+    are written under, NUL-separated — and exports `sortlens_photos_library_names(char *, int)`, which reports
+    the size it needs rather than truncating, so `photos::library_names()` asks again at 64 KiB or the reported
+    size. It answers `None` off iOS, with no newest page this process, no read access, a malformed list or an
+    empty library, and `photos_cache::prune` then removes nothing: it takes only a direct `.jpg` regular file
+    whose name the library does not carry, counts a failed removal instead of stopping, and survives a missing
+    directory. `App` runs it only when `reloading` — set only when a reload actually started, so `Add photos`
+    never deletes — and before the page's `scan_roots`, so the engine indexes what the cache now holds. The
+    page's sentence gains `; removed {n} photo(s) your library no longer has`, with a row in all six catalogues.
+    Verified on the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2) with disposable media: a fresh install
+    imported 120 photos; Maestro drove Photos to select and delete `2027-04-01 11-45-00 D0A1B26B`; the relaunch
+    raised the change notice; `More` → `Reload library` left the bell row ending `; removed 1 photo(s) your
+    library no longer has`, the cache diff lost exactly that preview and gained the 2026-12-01 one that entered
+    the vacated slot (120 files, 120 photos in the grid). Tests: four prune cases, the off-iOS `None`, the
+    sentence test, the catalogue rows, and `xtask`'s `the_newest_page_records_the_librarys_names_for_the_cache_to_compare`
+    (signature, needed-size answer, reset-then-build order before any request, the shared naming). 53 mobile
+    tests, the bridge tests, clippy/fmt and the simulator-SDK clang compile pass. **Open:** a re-cropped photo
+    keeps its old JPEG (its name does not change); a pruned preview's catalog row stays `missing` until a later
+    removal pass; and an empty library removes nothing.
+  - **A root left in a data container the install moved is forgotten at launch (2026-11-28).** `simctl install`
+    can move the app's data container while its catalog moves with it, and the catalog's roots are absolute paths
+    into the container that is gone: a reinstall left the dead `Documents` and `Cache/photos` beside the live ones
+    and the grid counted 240 photos (an earlier one 524). The engine cannot see a vanished root — `sync_root`
+    marks every file missing and keeps the root — so the host reconciles before it scans anything.
+    `places::app_container` recognises `…/Containers/Data/Application/<id>/…`;
+    `places::roots_in_previous_containers` returns only a root that is missing *and* names a container other than
+    this process's own, and `forget_previous_containers` drops those roots through the engine's audited
+    `remove_root` in `App::new`. A root merely absent from the current container (a restore in progress), a root
+    whose directory still exists, and a folder outside the sandbox shape are all kept for the person's own Remove;
+    the originals are never touched. Tests: the container-shape case, the narrow-drop case, and the red-first host
+    test `a_reinstall_that_moved_the_container_leaves_one_root_and_no_duplicate_photos` (a fixture is scanned
+    under `…/Application/OLD/Documents`, the container is renamed to NEW, the catalog's saved root proves stale,
+    is forgotten, and a rescan of NEW counts one photo under one root). 56 mobile tests, clippy with `-D warnings`
+    and the fmt check. A real reinstall in the booted iPhone 17 simulator (iOS 27.0, Xcode 27.2) moved the data
+    container `0B18ED70…`→`4B9EC75E…` while the moved snapshot still named both dead roots; the new build's launch
+    wrote two `removeRoot` ops (seq 246–247) and the Library read `0 photos`; Maestro tapped `Add photos` and asserted
+    `120 photos`, and the snapshot then held 2 roots (only the new container), 120 photos and no old-container path.
+    **Open:** a real device (the paired iPhone 15 is `unavailable`); a restore that brings back the same container
+    path is kept by design but not played.
+  - **A photo that appears below the page seam is read by the newest page (2026-11-28).** A photo selected in
+    Photos after the first page (a limited-selection edit) or imported with an old capture date sorts below the
+    saved cursor, and the newest page's 120 assets stop above it, so paging never read its derivative. The newest
+    page is the only fetch that sees the whole library at once, so `ios/photos.m` now compares it with the list
+    the previous newest page left — `g_library_names` in-process, `Cache/sortlens-library-names` after a
+    relaunch — builds the 120-asset window into `run`, and appends assets below the window whose names are not in
+    the previous list (or are still owed by a cancelled page), each part up to the same limit (at most 240 a
+    page); the cursor stays the window's last asset, so the seam is still the next page's resume point. The
+    snapshot is written only after the delta drains, so a cancel keeps the whole delta pending; a corrupt or
+    missing list means no delta. A
+    clean install on the booted iPhone 17 simulator read 120 of 264; a `simctl addmedia` JPEG dated 2001 then
+    left 121 photos with `2001-01-01 12-00-00 E3F74D14.jpg` and the cursor still naming `0A54A505…` (time
+    1796137200, more 1); two more pages reached 265 with no duplicate names and cleared the page file. A
+    terminate + relaunch, a second old JPEG dated 2002 and `Reload library` read exactly one new derivative to
+    266 photos, 266 names, the same seam and no duplicates. `xtask`'s
+    `a_photo_that_appears_below_the_seam_is_read_by_the_newest_page` pins the path, the parse-before-replace
+    order, the below-window/owed rule, the `run` iteration, the bound, the pending list, the seam and the save
+    order; 64 `xtask` and 56 mobile tests, clippy, fmt and the simulator-SDK clang compile pass. **Open:** a real
+    `PHAuthorizationStatusLimited` selection (the simulator has no photos-limited TCC service, so the old-date
+    asset is the equivalent), a real device, and a cancel landing inside a delta page.
+  - **Still open:** the Library / For You / Albums shell
+    once M5's albums exist; the Files folder proven by eye in the simulator (the two plist keys are
+    unit-tested, the folder itself has not been opened); running the targets on a device (a machine with the
+    Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,
+    playing videos and RAW/HEIC, a real-device library); an `.ipa` in the
+    release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
+    listing); and a release key that lets one APK update another in place (a release secret the owner can add).
 
 ### Phase 5 — Autonomous GitHub maintenance setup
 

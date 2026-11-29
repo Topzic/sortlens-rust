@@ -67,6 +67,9 @@
 	Culling stages decisions; nothing is trashed until you apply.	선별은 결정을 보류할 뿐, 적용 전에는 아무것도 휴지통으로 가지 않습니다.
 	Add Folder…	폴더 추가…
 	Not now	나중에
+	Add photos	사진 추가
+	No photos yet	아직 사진이 없습니다
+	Put photos in Sortlens in the Files app, then add them here.	파일 앱의 Sortlens에 사진을 넣은 다음 여기에서 추가하세요.
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG, HEIC, TIFF, PNG, WebP, GIF, 카메라 RAW, 동영상 — 포스터 프레임, 길이, 프레임 레이트
 	Indexing…	색인 중…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	지금까지 {folders}개 폴더의 파일 {files}개. 크기와 콘텐츠 키를 읽는 중이며 아무것도 이동하지 않습니다.
@@ -1162,3 +1165,20 @@
 	{path} has no tiles in its `tiles` table, so there is nothing to draw	{path} 의 `tiles` 테이블에 타일이 없어 그릴 것이 없습니다
 	Selected {n} photo(s) near {name} ({coordinates})	{name} 근처 사진 {n}장을 선택했습니다 ({coordinates})
 	Selected {n} photo(s) at {coordinates}	{coordinates}의 사진 {n}장을 선택했습니다
+	Photo access is off. Turn on Photos in Settings to use your library.	사진 접근이 꺼져 있습니다. 보관함을 사용하려면 설정에서 사진을 켜세요.
+	Photo access is limited to the photos you chose; change it in Settings.	사진 접근이 선택한 사진으로 제한되어 있습니다. 설정에서 변경할 수 있습니다.
+	Reading your most recent photos…	최근 사진을 읽는 중…
+	Imported {n} of {total} photo(s) from your library	보관함에서 사진 {total}장 중 {n}장을 가져왔습니다
+	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	사진 {total}장 중 {n}장을 가져왔습니다. 동영상 {videos}개는 이 빌드에서 표시되지 않습니다
+	No photos were readable from your library	보관함에서 읽을 수 있는 사진이 없습니다
+	Reading more photos from your library…	보관함에서 사진을 더 읽는 중…
+	Imported {n} more photo(s) from your library	보관함에서 사진 {n}장을 더 가져왔습니다
+	No more photos in your library	보관함에 더 이상 사진이 없습니다
+	Load more photos	사진 더 불러오기
+	Reload library	보관함 다시 불러오기
+	Your photo library changed while Sortlens was open.	Sortlens이 열려 있는 동안 사진 보관함이 변경되었습니다.
+	Cancel import	가져오기 취소
+	Stopping the import…	가져오기를 중지하는 중…
+	Import cancelled: {n} photo(s) were read from your library	가져오기를 취소했습니다. 보관함에서 사진 {n}장을 읽었습니다
+	Load more photos is the phone app's; the desktop reads folders	“사진 더 불러오기”는 휴대폰 앱의 기능입니다. 데스크톱은 폴더를 읽습니다
+	; removed {n} photo(s) your library no longer has	; 보관함에 없는 사진 {n}장의 미리보기를 삭제했습니다

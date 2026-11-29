@@ -67,6 +67,9 @@
 	Culling stages decisions; nothing is trashed until you apply.	篩選只會暫存決定，套用之前不會刪除任何東西。
 	Add Folder…	新增資料夾…
 	Not now	稍後
+	Add photos	加入照片
+	No photos yet	尚無照片
+	Put photos in Sortlens in the Files app, then add them here.	將照片放入「檔案」App 中的 Sortlens，然後在這裡加入。
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG、HEIC、TIFF、PNG、WebP、GIF、相機 RAW 與影片 — 海報畫格、長度與影格率
 	Indexing…	建立索引中…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	目前 {files} 個檔案、{folders} 個資料夾。正在讀取大小與內容鍵；不會移動任何東西。
@@ -1162,3 +1165,20 @@
 	{path} has no tiles in its `tiles` table, so there is nothing to draw	{path} 的 `tiles` 表沒有圖磚，因此沒有東西可繪製
 	Selected {n} photo(s) near {name} ({coordinates})	已選取 {name} 附近的 {n} 張相片（{coordinates}）
 	Selected {n} photo(s) at {coordinates}	已選取位於 {coordinates} 的 {n} 張相片
+	Photo access is off. Turn on Photos in Settings to use your library.	照片存取已關閉。若要使用你的圖庫，請在「設定」中開啟「照片」。
+	Photo access is limited to the photos you chose; change it in Settings.	照片存取僅限於你選擇的照片；可在「設定」中變更。
+	Reading your most recent photos…	正在讀取你最近的照片…
+	Imported {n} of {total} photo(s) from your library	已從你的圖庫匯入 {total} 張中的 {n} 張照片
+	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	已從你的圖庫匯入 {total} 張中的 {n} 張照片；{videos} 部影片在此版本中不會顯示
+	No photos were readable from your library	無法從你的圖庫讀取任何照片
+	Reading more photos from your library…	正在從你的圖庫讀取更多照片…
+	Imported {n} more photo(s) from your library	已從你的圖庫匯入另外 {n} 張照片
+	No more photos in your library	你的圖庫已沒有更多照片
+	Load more photos	載入更多照片
+	Reload library	重新載入圖庫
+	Your photo library changed while Sortlens was open.	Sortlens 開啟期間，你的照片圖庫已變更。
+	Cancel import	取消匯入
+	Stopping the import…	正在停止匯入…
+	Import cancelled: {n} photo(s) were read from your library	已取消匯入：已從你的圖庫讀取 {n} 張照片
+	Load more photos is the phone app's; the desktop reads folders	「載入更多照片」是手機應用程式的功能；桌面讀取資料夾
+	; removed {n} photo(s) your library no longer has	；已移除 {n} 張不在圖庫中的照片預覽

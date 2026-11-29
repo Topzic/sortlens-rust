@@ -67,6 +67,9 @@
 	Culling stages decisions; nothing is trashed until you apply.	選別は決定をためるだけで、適用するまで何も削除されません。
 	Add Folder…	フォルダーを追加…
 	Not now	後で
+	Add photos	写真を追加
+	No photos yet	写真はまだありません
+	Put photos in Sortlens in the Files app, then add them here.	「ファイル」App の Sortlens に写真を入れ、ここで追加してください。
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG、HEIC、TIFF、PNG、WebP、GIF、カメラRAW、動画 — ポスター画像・長さ・フレームレート
 	Indexing…	インデックス作成中…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	これまでに {files} ファイル、{folders} フォルダー。サイズと内容キーを読み取っています。何も移動しません。
@@ -1163,3 +1166,20 @@
 	{path} has no tiles in its `tiles` table, so there is nothing to draw	{path} の `tiles` テーブルにタイルがないため、描画するものがありません
 	Selected {n} photo(s) near {name} ({coordinates})	{name} 付近の写真を {n} 枚選択しました ({coordinates})
 	Selected {n} photo(s) at {coordinates}	{coordinates} の写真を {n} 枚選択しました
+	Photo access is off. Turn on Photos in Settings to use your library.	写真へのアクセスがオフです。ライブラリを使うには設定で「写真」をオンにしてください。
+	Photo access is limited to the photos you chose; change it in Settings.	写真へのアクセスは選択した写真のみです。設定で変更できます。
+	Reading your most recent photos…	最近の写真を読み込んでいます…
+	Imported {n} of {total} photo(s) from your library	ライブラリから {total} 枚中 {n} 枚の写真を取り込みました
+	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	{total} 枚中 {n} 枚の写真を取り込みました。{videos} 本の動画はこのビルドでは表示されません
+	No photos were readable from your library	ライブラリから読み込める写真がありませんでした
+	Reading more photos from your library…	ライブラリからさらに写真を読み込んでいます…
+	Imported {n} more photo(s) from your library	ライブラリからさらに {n} 枚の写真を取り込みました
+	No more photos in your library	ライブラリにこれ以上写真はありません
+	Load more photos	さらに写真を読み込む
+	Reload library	ライブラリを再読み込み
+	Your photo library changed while Sortlens was open.	Sortlens を開いている間に写真ライブラリが変更されました。
+	Cancel import	読み込みを中止
+	Stopping the import…	読み込みを停止しています…
+	Import cancelled: {n} photo(s) were read from your library	読み込みを中止しました。ライブラリから {n} 枚の写真を読み込みました
+	Load more photos is the phone app's; the desktop reads folders	「写真をさらに読み込む」はスマートフォンアプリの機能です。デスクトップはフォルダーを読み込みます
+	; removed {n} photo(s) your library no longer has	；ライブラリにない写真 {n} 枚のプレビューを削除しました

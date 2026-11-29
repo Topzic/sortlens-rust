@@ -10,18 +10,109 @@
 #![deny(unsafe_code)]
 
 pub mod entry;
+pub mod photos;
+pub mod photos_cache;
+pub mod photos_page;
 pub mod places;
 pub mod prefs;
 pub mod send;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use craft_settings::store::SettingsStore;
+use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
 use sortlens_ui::{Action, Thumbnails, UiState, apply as apply_theme, i18n};
 
 use crate::prefs::PhonePrefs;
 use crate::send::DesktopLink;
+
+/// The rectangle the shell may paint in: the window less the phone's safe-area insets, clipped to
+/// the window. A desktop reports no insets, so its layout is exactly the whole window.
+///
+/// The insets come from UIKit through egui-winit (the window's safeAreaInsets, which the host's
+/// scene bridge is what makes non-zero). A frame taken mid-rotation can name more than the window
+/// holds; the content then goes empty instead of inside out, because a backwards rectangle would
+/// paint away from the screen.
+fn content_rect(screen: Rect, insets: SafeAreaInsets) -> Rect {
+    let min = pos2(
+        (screen.min.x + insets.0.left.max(0.0)).min(screen.max.x),
+        (screen.min.y + insets.0.top.max(0.0)).min(screen.max.y),
+    );
+    let max = pos2(
+        (screen.max.x - insets.0.right.max(0.0)).max(min.x),
+        (screen.max.y - insets.0.bottom.max(0.0)).max(min.y),
+    );
+    Rect::from_min_max(min, max)
+}
+
+/// The strips the safe area takes from the top and bottom of the window, painted in the shell's
+/// chrome colour so the bars continue under the status bar and home indicator instead of ending.
+fn safe_bands(screen: Rect, insets: SafeAreaInsets) -> [Rect; 2] {
+    let top = (screen.min.y + insets.0.top.max(0.0)).min(screen.max.y);
+    let bottom = (screen.max.y - insets.0.bottom.max(0.0)).max(screen.min.y);
+    [
+        Rect::from_min_max(screen.min, pos2(screen.max.x, top)),
+        Rect::from_min_max(pos2(screen.min.x, bottom), screen.max),
+    ]
+}
+
+/// What a finished page should say about itself. The counts are derivatives the page wrote, not
+/// assets it attempted: an iCloud-only original or a decode that failed is not an imported photo.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PageNotice {
+    /// The first page wrote photos; the library's own video count rides along, because a photo grid
+    /// that silently omits them would present a video library as a short photo library.
+    First { wrote: u32, total: u32, videos: u32 },
+    /// A later page wrote photos.
+    More { wrote: u32 },
+    /// The page attempted photos and none could be read.
+    Unreadable,
+    /// A later page had no asset after its cursor.
+    End,
+}
+
+/// The sentence a finished page earns, decided from what the page wrote rather than what it
+/// attempted. A page of 120 attempts must not report 120 imports when two derivatives were never
+/// written, and a later page whose assets were all unreadable is not the end of the library.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn page_notice(written: u32, total: u32, first_page: bool, videos: u32) -> PageNotice {
+    if written > 0 {
+        if first_page {
+            PageNotice::First {
+                wrote: written,
+                total,
+                videos,
+            }
+        } else {
+            PageNotice::More { wrote: written }
+        }
+    } else if total == 0 && !first_page {
+        PageNotice::End
+    } else {
+        PageNotice::Unreadable
+    }
+}
+
+/// Forget catalog roots left under a data container this install no longer owns, and report how
+/// many photos left the catalog.
+///
+/// A reinstall can move the phone app's whole data container while its catalog moves with it, so
+/// the catalog's roots are absolute paths into a container that no longer exists. The engine cannot
+/// tell a vanished directory from an empty one — a scan of it marks every file missing and keeps
+/// the root — so the host drops those roots before it scans anything. Only roots
+/// [`places::roots_in_previous_containers`] proves stale are dropped; the person's originals were
+/// never touched, and the files under the live container are indexed by the scan that follows.
+fn forget_previous_containers(engine: &mut Engine, data_dir: &Path) -> usize {
+    let mut forgotten = 0;
+    for root in places::roots_in_previous_containers(engine.roots(), data_dir) {
+        if let Ok(count) = engine.remove_root(&root) {
+            forgotten += count;
+        }
+    }
+    forgotten
+}
 
 /// The application: one engine, one shell, one settings file.
 pub struct App {
@@ -32,6 +123,35 @@ pub struct App {
     thumbs: Thumbnails,
     /// The link to a paired desktop, built from the settings document the file reopens.
     link: DesktopLink,
+    /// The app's private directory, so the Photos import writes beside its catalog.
+    data_dir: PathBuf,
+    /// Whether the host is exporting the phone's photo library right now.
+    importing: bool,
+    /// Whether a tap raised the system prompt and the answer has not been read yet. Only iOS
+    /// raises that prompt; the field is kept on every build so the app struct stays one shape.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    awaiting_access: bool,
+    /// Folders waiting for the engine's one scan slot, in the order they were found.
+    deferred_roots: std::vec::IntoIter<PathBuf>,
+    /// Where the next page starts: the capture time and local identifier of the last asset a page
+    /// attempted, or `None` for the library's newest photos. A key rather than an offset, so a
+    /// library edited between two pages cannot move a photo across the seam.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    import_cursor: Option<photos::Cursor>,
+    /// The Photos library's change count as this host has answered it. PhotoKit keeps a running
+    /// count; comparing it with the last one read is what turns "the library changed" into a single
+    /// offer of a reload instead of a notice on every frame.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    photo_changes: photos::Changes,
+    /// Whether the page in flight is a reload: the newest page, read because the library changed.
+    /// Only a reload reconciles the cache with the library, because only a reload is the person's
+    /// answer to "your library changed" — and only its fetch covers the whole library.
+    reloading: bool,
+    /// The import's own sentence, held until the page's scan has said its count. The scan finishes
+    /// the page's work, so its `Indexed …` notice would otherwise replace the words that say what
+    /// the import did — including a cancelled page, and the videos a photo grid cannot show.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    held_import_notice: Option<String>,
 }
 
 impl App {
@@ -51,7 +171,15 @@ impl App {
         if let Some(text) = prefs::notice(&report) {
             ui.notice(text);
         }
-        let engine = match Engine::open(places::library_dir(&data_dir)) {
+        // Resume where the last page stopped. The saved count is a hint the next page proves, so
+        // the row is offered only while Photos may still be read and that count says a page
+        // follows; a cursor past the end, or a permission revoked in Settings, starts the next tap
+        // at the newest photo instead of at a page that no longer exists.
+        let resumed = photos_page::read(&data_dir).filter(|cursor| photos_page::offers_more(Some(cursor), photos::access().can_read()));
+        if resumed.is_some() {
+            ui.photo_more = true;
+        }
+        let mut engine = match Engine::open(places::library_dir(&data_dir)) {
             Ok(engine) => engine,
             Err(error) => {
                 ui.notice(i18n::fmt(
@@ -61,6 +189,9 @@ impl App {
                 Engine::new()
             }
         };
+        // A previous install's container can leave roots behind that can never be read again; they
+        // are dropped before anything scans, so the live library is not counted twice.
+        forget_previous_containers(&mut engine, &data_dir);
         let desktop = store.get().desktop.clone();
         Self {
             engine,
@@ -68,25 +199,372 @@ impl App {
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
             link: DesktopLink::open(&desktop.host, desktop.port, &desktop.token, &desktop.device),
+            data_dir,
+            importing: false,
+            awaiting_access: false,
+            deferred_roots: Vec::new().into_iter(),
+            import_cursor: resumed.map(|cursor| photos::Cursor {
+                time: cursor.time,
+                id: cursor.id,
+            }),
+            photo_changes: photos::Changes::new(),
+            reloading: false,
+            held_import_notice: None,
         }
     }
 
-    /// Begin indexing every folder on the device that holds the user's photographs.
+    /// Begin indexing the device's photographs. iOS asks PhotoKit for the library on this tap and
+    /// exports a bounded recent set; every platform then queues the app's own folders one at a time,
+    /// because the engine runs one scan at a time and a second begin_scan is refused.
     fn add_device_photos(&mut self) {
+        #[cfg(target_os = "ios")]
+        {
+            use photos::Access;
+            match photos::access() {
+                Access::NotDetermined => {
+                    // The system prompt is the feedback; the next frames read its answer and
+                    // continue the import without a second tap.
+                    self.awaiting_access = true;
+                    photos::request();
+                    return;
+                }
+                Access::Denied | Access::Restricted => {
+                    self.ui.photo_more = false;
+                    self.ui.photo_changed = false;
+                    self.ui
+                        .notice(i18n::tr("Photo access is off. Turn on Photos in Settings to use your library."));
+                    return;
+                }
+                Access::Limited => {
+                    self.ui
+                        .notice(i18n::tr("Photo access is limited to the photos you chose; change it in Settings."));
+                }
+                Access::Authorized | Access::Unavailable => {}
+            }
+            if photos::access().can_read() {
+                // This tap is the library's newest page; only `Load more photos` continues from
+                // where the last page stopped.
+                if !self.importing {
+                    self.import_cursor = None;
+                    // This tap is the newest page, so the saved cursor names a page that is no
+                    // longer where paging stopped: a relaunch mid-import must not resume at it.
+                    let _ = photos_page::clear(&self.data_dir);
+                }
+                self.import_photo_library();
+                if self.importing {
+                    return;
+                }
+            }
+        }
         let roots = places::photo_roots();
         if roots.is_empty() {
             self.ui.notice(i18n::tr("No photo folders on this device are readable yet"));
             return;
         }
-        for root in roots {
+        self.scan_roots(roots);
+    }
+
+    /// Start the bounded export of the most recent library photos. The derivatives go to the
+    /// cache folder; the end of the run is collected by `poll_import`.
+    #[cfg(target_os = "ios")]
+    fn import_photo_library(&mut self) {
+        if self.importing {
+            return;
+        }
+        let directory = places::photo_import_dir(&self.data_dir);
+        // Keep the cache inside its budget *before* the page is written: the pass then never
+        // races the export thread over the newest derivatives, and one page is the most the cache
+        // can exceed the budget by. A scan in progress is not interrupted on purpose — a
+        // derivative it has not read yet must not vanish under it — so the pass waits for the
+        // next tap in that window. A cache that cannot be tidied must not refuse the page.
+        if self.engine.scan_progress().is_none() {
+            let _ = photos_cache::evict(&directory, photos_cache::BUDGET_BYTES);
+        }
+        if photos::export_page(&directory, self.import_cursor.as_ref(), photos::IMPORT_LIMIT) {
+            // A new page is newer than a sentence still waiting for its scan to finish.
+            self.held_import_notice = None;
+            self.importing = true;
+            // The shell swaps the `More` menu's next-page row for `Cancel import` while this is
+            // true, so the person can stop a page of a large library that is taking a while.
+            self.ui.photo_importing = true;
+            if self.import_cursor.is_none() {
+                self.ui.notice(i18n::tr("Reading your most recent photos…"));
+            } else {
+                self.ui.notice(i18n::tr("Reading more photos from your library…"));
+            }
+        }
+    }
+
+    /// The phone's `More` row: read the next page, or say why this build cannot. The host owns the
+    /// import, so the shell's row never touches the cache.
+    #[cfg(target_os = "ios")]
+    fn load_more_photos(&mut self) {
+        self.import_photo_library();
+    }
+
+    /// A phone without PhotoKit (Android) has no library page to offer; the row is only ever shown
+    /// where the iOS host set the flag, so this is the named answer rather than a silent no-op.
+    #[cfg(not(target_os = "ios"))]
+    fn load_more_photos(&mut self) {
+        self.ui.notice(i18n::tr("That is not available on the phone yet"));
+    }
+
+    /// Read the system prompt's answer after a tap. A grant continues the import in the same
+    /// frame it is seen; a denial says what to change instead of pretending nothing happened.
+    #[cfg(target_os = "ios")]
+    fn poll_access(&mut self, ctx: &egui::Context) {
+        if !self.awaiting_access {
+            return;
+        }
+        match photos::access() {
+            photos::Access::NotDetermined => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
+            photos::Access::Authorized => {
+                self.awaiting_access = false;
+                self.import_photo_library();
+            }
+            photos::Access::Limited => {
+                self.awaiting_access = false;
+                self.ui
+                    .notice(i18n::tr("Photo access is limited to the photos you chose; change it in Settings."));
+                self.import_photo_library();
+            }
+            photos::Access::Denied | photos::Access::Restricted => {
+                self.awaiting_access = false;
+                self.ui.photo_more = false;
+                self.ui.photo_changed = false;
+                self.ui
+                    .notice(i18n::tr("Photo access is off. Turn on Photos in Settings to use your library."));
+            }
+            photos::Access::Unavailable => self.awaiting_access = false,
+        }
+    }
+
+    /// Queue folders for the engine, which accepts one scan at a time.
+    fn scan_roots(&mut self, roots: Vec<PathBuf>) {
+        self.deferred_roots = roots.into_iter();
+        self.start_next_scan();
+    }
+
+    /// Start the next queued folder when the engine's one scan slot is free.
+    fn start_next_scan(&mut self) {
+        if self.deferred_roots.len() == 0 || self.engine.scan_progress().is_some() {
+            return;
+        }
+        for root in self.deferred_roots.by_ref() {
             let text = root.to_string_lossy().to_string();
             match self.engine.begin_scan(text.clone()) {
                 Ok(()) => {
                     let folder = places::folder_name(&text);
                     self.ui.notice(i18n::fmt("Indexing {folder}…", &[("folder", &folder)]));
+                    return;
                 }
+                // A folder that vanished between listing it and scanning it is one notice; the
+                // next queued folder still gets its turn.
                 Err(error) => self.ui.notice(error.to_string()),
             }
+        }
+    }
+
+    /// Collect the end of the Photos export once. The derivatives land in the cache folder, then
+    /// the engine scans it and the app's own folders in order.
+    fn poll_import(&mut self, ctx: &egui::Context) {
+        if !self.importing {
+            return;
+        }
+        match photos::export_state() {
+            photos::Export::Running => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
+            photos::Export::Cancelled => {
+                // A cancelled page is not a page: the cursor stays where it was and nothing is
+                // saved, so the next tap re-reads the photographs this run did not reach. What it
+                // did write is a real derivative, so the cache folder is scanned like any page.
+                self.importing = false;
+                self.ui.photo_importing = false;
+                self.reloading = false;
+                let written = photos::written();
+                let n = i18n::count(u64::from(written));
+                self.held_import_notice = Some(i18n::fmt(
+                    "Import cancelled: {n} photo(s) were read from your library",
+                    &[("n", &n)],
+                ));
+                if written > 0 {
+                    self.scan_roots(vec![places::photo_import_dir(&self.data_dir)]);
+                }
+                ctx.request_repaint();
+            }
+            photos::Export::Finished => {
+                self.importing = false;
+                self.ui.photo_importing = false;
+                let total = photos::export_progress().1;
+                let written = photos::written();
+                let was_first_page = self.import_cursor.is_none();
+                let reloading = std::mem::take(&mut self.reloading);
+                // The bridge names the photo this page stopped after — attempted, whether or not it
+                // was readable — and the library's own answer decides whether one follows it. The
+                // key, not an offset, is what makes a library edited between two pages safe.
+                self.import_cursor = photos::export_cursor();
+                self.ui.photo_more = photos::has_more();
+                let mut sentence = match page_notice(written, total, was_first_page, photos::library_videos()) {
+                    PageNotice::First { wrote, total, videos } => {
+                        let n = i18n::count(u64::from(wrote));
+                        let all = i18n::count(u64::from(total));
+                        if videos > 0 {
+                            let videos = i18n::count(u64::from(videos));
+                            i18n::fmt(
+                                "Imported {n} of {total} photo(s); {videos} video(s) not shown in this build",
+                                &[("n", &n), ("total", &all), ("videos", &videos)],
+                            )
+                        } else {
+                            i18n::fmt("Imported {n} of {total} photo(s) from your library", &[("n", &n), ("total", &all)])
+                        }
+                    }
+                    PageNotice::More { wrote } => {
+                        let n = i18n::count(u64::from(wrote));
+                        i18n::fmt("Imported {n} more photo(s) from your library", &[("n", &n)])
+                    }
+                    PageNotice::Unreadable => i18n::tr("No photos were readable from your library").to_string(),
+                    PageNotice::End => i18n::tr("No more photos in your library").to_string(),
+                };
+                // A reload is the person's answer to a library that changed, so it is also where
+                // the previews of photos that no longer exist go. The pass runs before the scan
+                // below, so what the engine indexes is what the cache now holds.
+                if reloading && let Some(clause) = Self::prune_clause(self.reconcile_previews()) {
+                    sentence.push_str(&clause);
+                }
+                // The scan that follows would replace this sentence within the frame, so it is held
+                // until the page's work is done — the same rule a cancelled page already kept.
+                self.held_import_notice = Some(sentence);
+                let mut roots = Vec::new();
+                if written > 0 {
+                    roots.push(places::photo_import_dir(&self.data_dir));
+                }
+                if !self.ui.photo_more {
+                    // The end of the library ends this session's paging; a later tap starts at the
+                    // newest photos again rather than after a photo the library no longer holds.
+                    self.import_cursor = None;
+                    let _ = photos_page::clear(&self.data_dir);
+                } else if let Some(cursor) = &self.import_cursor {
+                    // Remember the page for the next launch; the saved key is what re-offers it. A
+                    // cursor that cannot be written only costs the resume, so it must not fail the
+                    // page that just read a person's photos.
+                    let saved = photos_page::Cursor {
+                        time: cursor.time,
+                        id: cursor.id.clone(),
+                        more: self.ui.photo_more,
+                    };
+                    let _ = photos_page::write(&self.data_dir, &saved);
+                }
+                roots.extend(places::photo_roots());
+                self.scan_roots(roots);
+                ctx.request_repaint();
+            }
+            photos::Export::Idle => {
+                self.importing = false;
+                self.ui.photo_importing = false;
+                self.reloading = false;
+            }
+        }
+    }
+
+    /// The sentence a change earns, if any: one per unanswered change, because PhotoKit can report a
+    /// single import as several changes and the pending row already offers the newest page, which
+    /// covers them all.
+    #[cfg(any(target_os = "ios", test))]
+    fn library_change_notice(already_offered: bool) -> Option<&'static str> {
+        if already_offered {
+            None
+        } else {
+            Some(i18n::tr("Your photo library changed while Sortlens was open."))
+        }
+    }
+
+    /// The library changed under the open app: say so once, and give the person the `More` menu's
+    /// `Reload library` row instead of rewinding paging behind their back. A change that lands
+    /// while a page is being read is left for the frame after the page finishes, because the page
+    /// fetched the library before the change and its own cursor must stand. A revoked permission
+    /// withdraws the offer: there is nothing left to reload.
+    ///
+    /// egui runs a frame on input or on a request, and a change can arrive while the phone is in
+    /// front (an iCloud import, another app's edit). One wake a second keeps the row honest without
+    /// a touch; the ask stops as soon as the row is up, so browsing after a change costs nothing.
+    #[cfg(target_os = "ios")]
+    fn watch_photo_library(&mut self, ctx: &egui::Context) {
+        if self.importing {
+            return;
+        }
+        if self.photo_changes.accept(photos::library_changes()) {
+            if photos::access().can_read() {
+                if let Some(sentence) = Self::library_change_notice(self.ui.photo_changed) {
+                    self.ui.photo_changed = true;
+                    self.ui.notice(sentence);
+                }
+            } else {
+                self.ui.photo_changed = false;
+                self.ui.photo_more = false;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        if !self.ui.photo_changed {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+
+    /// The clause a reload earns after its page: nothing when every preview still has its photo,
+    /// and the count of the previews that went when the person deleted photos in Photos. It is a
+    /// clause, not a sentence, because it rides on the page's own notice.
+    fn prune_clause(removed: u32) -> Option<String> {
+        if removed == 0 {
+            return None;
+        }
+        let n = i18n::count(u64::from(removed));
+        Some(i18n::fmt("; removed {n} photo(s) your library no longer has", &[("n", &n)]))
+    }
+
+    /// Remove the previews of photos the library no longer holds: the cache's names the library's
+    /// own list does not carry. No list — a build with no PhotoKit, no read access, no newest page
+    /// this process — removes nothing, and so does a list this build could not parse.
+    fn reconcile_previews(&self) -> u32 {
+        #[cfg(target_os = "ios")]
+        {
+            let Some(names) = photos::library_names() else {
+                return 0;
+            };
+            let directory = places::photo_import_dir(&self.data_dir);
+            match photos_cache::prune(&directory, &names) {
+                Ok(pruned) => pruned.removed,
+                Err(_) => 0,
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            0
+        }
+    }
+
+    /// Read the newest page again because the person asked for it after a change. This is the page
+    /// `Add photos` starts, so a derivative the phone already holds is overwritten rather than
+    /// duplicated; paging restarts at the newest photos because the saved cursor names a library
+    /// that is no longer the one on the phone. A refused or revoked permission clears the offer
+    /// instead of leaving a row that cannot keep its promise.
+    fn reload_photo_library(&mut self) {
+        self.ui.photo_changed = false;
+        #[cfg(target_os = "ios")]
+        {
+            if self.importing || !photos::access().can_read() {
+                self.ui.photo_more = false;
+                return;
+            }
+            self.import_cursor = None;
+            let _ = photos_page::clear(&self.data_dir);
+            self.import_photo_library();
+            // A reload is the page that reconciles the cache: when it finishes, the previews of
+            // photos the person deleted are removed. A tap that could not start a page (a revoked
+            // permission, one still running) is not a reload.
+            self.reloading = self.importing;
         }
     }
 
@@ -186,6 +664,17 @@ impl App {
                 self.link.cancel();
                 self.ui.notice(i18n::tr("Stopping the send…"));
             }
+            Action::LoadMorePhotos => self.load_more_photos(),
+            Action::ReloadPhotoLibrary => self.reload_photo_library(),
+            Action::CancelPhotoImport => {
+                // The bridge stops at the next request or write; the host collects the answer in
+                // `poll_import` and leaves the cursor alone. A cancel that arrives after the page
+                // already finished is harmless: the finished answer is still the true one.
+                if self.importing {
+                    photos::cancel();
+                    self.ui.notice(i18n::tr("Stopping the import…"));
+                }
+            }
             // The desktop's file dialogs, its sync server and its settings file have no phone
             // counterpart yet; each is named so a tap is never silent.
             _ => self.ui.notice(i18n::tr("That is not available on the phone yet")),
@@ -196,6 +685,16 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // The Photos export and the queued folder scans are the app's own work between frames; the
+        // shell only paints and polls the engine's scan result.
+        #[cfg(target_os = "ios")]
+        self.poll_access(&ctx);
+        self.poll_import(&ctx);
+        // After the page is collected, so a change heard while it ran is reported once the page that
+        // fetched the library before the change has finished.
+        #[cfg(target_os = "ios")]
+        self.watch_photo_library(&ctx);
+        self.start_next_scan();
         // The settings save on a debounce and the tick is what fires it; a phone that went idle
         // after a tap would otherwise hold the change in memory until the OS ends the process.
         let tick = self.store.tick(std::time::Instant::now());
@@ -211,10 +710,23 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         self.poll_link(&ctx);
-        let actions = sortlens_ui::show(ui, &mut self.ui, &mut self.engine, &mut self.thumbs);
+        // The window is the whole screen, and iOS paints its status bar and home indicator over
+        // it. Everything the shell lays out goes in the part a person can see, and the reserved
+        // strips are painted as the bars' chrome so the screen does not end in black bands.
+        let insets = ui.input(|input| input.safe_area_insets());
+        let screen = ui.max_rect();
+        self.ui.safe_bottom = insets.0.bottom.max(0.0);
+        let tokens = self.ui.theme.tokens();
+        ui.painter().rect_filled(screen, 0, tokens.bg);
+        for band in safe_bands(screen, insets) {
+            ui.painter().rect_filled(band, 0, tokens.chrome);
+        }
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, insets)));
+        let actions = sortlens_ui::show(&mut content, &mut self.ui, &mut self.engine, &mut self.thumbs);
         for action in actions {
             self.apply(&ctx, action);
         }
+        self.flush_held_import_notice(&ctx);
     }
 
     /// Every change is appended to the catalog's log as it is made, so the phone loses nothing when
@@ -226,6 +738,24 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Say what the import did after the page's scans have said what they indexed, so the notices
+    /// arrive in the order the work happened and the person's last message is the one about their
+    /// tap. A scan running — or a folder still queued behind it — keeps the sentence waiting (and
+    /// the frames coming), because the frame that ends one scan starts the next and its `Indexing …`
+    /// notice would replace the sentence a moment later.
+    fn flush_held_import_notice(&mut self, ctx: &egui::Context) {
+        if self.held_import_notice.is_none() {
+            return;
+        }
+        if self.engine.scan_progress().is_some() || self.deferred_roots.len() > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        if let Some(text) = self.held_import_notice.take() {
+            self.ui.notice(text);
+        }
+    }
+
     /// Write the link's current pairing into the settings document, the one place the token
     /// survives the OS ending the process.
     fn save_link(&mut self) {
@@ -285,7 +815,139 @@ pub fn run(options: eframe::NativeOptions, data_dir: PathBuf) -> eframe::Result 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use egui::{Rect, SafeAreaInsets, epaint::MarginF32, pos2, vec2};
+    use sortlens_engine::{Engine, Filter};
+    use sortlens_testkit::Fixture;
     use sortlens_ui::i18n;
+
+    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, places, safe_bands};
+
+    /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
+    /// window is the whole screen, but nothing readable may be painted in the bands iOS reserves.
+    #[test]
+    fn the_shell_is_laid_out_inside_the_phones_safe_area() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0));
+        let insets = SafeAreaInsets(MarginF32 {
+            top: 62.0,
+            bottom: 34.0,
+            left: 0.0,
+            right: 0.0,
+        });
+        let content = content_rect(screen, insets);
+        assert_eq!(content.min, pos2(0.0, 62.0));
+        assert_eq!(content.max, pos2(390.0, 810.0));
+        let [top, bottom] = safe_bands(screen, insets);
+        assert_eq!(top.height(), 62.0);
+        assert_eq!(bottom.height(), 34.0);
+        assert_eq!(top.min.y, 0.0);
+        assert_eq!(bottom.max.y, 844.0);
+    }
+
+    /// Rotation moves the notch to a side; a desktop reports zero insets and keeps its whole
+    /// window, bands and all.
+    #[test]
+    fn rotation_moves_the_insets_and_a_desktop_keeps_its_window() {
+        let landscape = Rect::from_min_size(pos2(0.0, 0.0), vec2(844.0, 390.0));
+        let insets = SafeAreaInsets(MarginF32 {
+            top: 0.0,
+            bottom: 21.0,
+            left: 62.0,
+            right: 62.0,
+        });
+        let content = content_rect(landscape, insets);
+        assert_eq!(content.min, pos2(62.0, 0.0));
+        assert_eq!(content.max, pos2(782.0, 369.0));
+
+        let desktop = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        assert_eq!(content_rect(desktop, SafeAreaInsets::default()), desktop);
+        assert!(
+            safe_bands(desktop, SafeAreaInsets::default())
+                .iter()
+                .all(|band| band.height() == 0.0)
+        );
+    }
+
+    /// A stale frame or a split-screen transition can report an inset larger than the window. The
+    /// layout must go empty rather than inside out, which would paint backwards.
+    #[test]
+    fn an_inset_larger_than_the_window_never_inverts_the_content_rect() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 200.0));
+        let insets = SafeAreaInsets(MarginF32 {
+            top: 300.0,
+            bottom: 300.0,
+            left: 400.0,
+            right: 0.0,
+        });
+        let content = content_rect(screen, insets);
+        assert!(content.width() >= 0.0, "{content:?}");
+        assert!(content.height() >= 0.0, "{content:?}");
+        for band in safe_bands(screen, insets) {
+            assert!(band.height() >= 0.0, "{band:?}");
+        }
+    }
+
+    /// A page's sentence counts the derivatives it wrote, not the assets it attempted: an
+    /// iCloud-only original is attempted and skipped, and calling it imported is a lie the notice
+    /// can avoid. A later page whose assets were all unreadable is not the end of the library.
+    #[test]
+    fn a_page_reports_the_photos_it_wrote_not_the_ones_it_attempted() {
+        assert_eq!(
+            page_notice(118, 120, true, 0),
+            PageNotice::First {
+                wrote: 118,
+                total: 120,
+                videos: 0
+            }
+        );
+        assert_eq!(
+            page_notice(120, 120, true, 3),
+            PageNotice::First {
+                wrote: 120,
+                total: 120,
+                videos: 3
+            },
+            "the first page carries the library's video count"
+        );
+        assert_eq!(page_notice(19, 19, false, 0), PageNotice::More { wrote: 19 });
+        assert_eq!(page_notice(0, 120, true, 0), PageNotice::Unreadable);
+        assert_eq!(
+            page_notice(0, 40, false, 0),
+            PageNotice::Unreadable,
+            "a later page whose assets were all unreadable is not the end of the library"
+        );
+        assert_eq!(page_notice(0, 0, false, 0), PageNotice::End);
+    }
+
+    /// A reload says how many previews went, and says nothing when the library still holds every
+    /// photo the cache does: a count of zero is not news the person needs.
+    #[test]
+    fn a_reload_says_how_many_previews_went() {
+        assert_eq!(crate::App::prune_clause(0), None, "nothing removed is nothing to add");
+        let one = crate::App::prune_clause(1).expect("one removed preview is news");
+        assert_eq!(one, "; removed 1 photo(s) your library no longer has");
+        assert!(
+            !one.contains("photo(s)") || one.contains("1 photo(s)"),
+            "the count is in the sentence: {one}"
+        );
+        let many = crate::App::prune_clause(12).expect("a page of deleted photos is news");
+        assert!(many.contains("12 photo(s)"), "the count is in the sentence: {many}");
+    }
+
+    /// One sentence per unanswered change: PhotoKit reports a single import as several changes, and
+    /// the row already up covers them all, so a second report must not stack a second sentence.
+    #[test]
+    fn a_pending_reload_absorbs_the_changes_it_already_answers() {
+        assert_eq!(
+            crate::App::library_change_notice(false),
+            Some(i18n::tr("Your photo library changed while Sortlens was open.")),
+            "the first change of a settled app is news"
+        );
+        assert_eq!(
+            crate::App::library_change_notice(true),
+            None,
+            "a second report of the same import must not stack another sentence on the row already up"
+        );
+    }
 
     /// Every route the phone host's own words take, read out of the files themselves: `i18n::tr(`
     /// literals and `i18n::fmt(` templates in `lib.rs`, `prefs.rs` and `send.rs`. The shell's
@@ -335,6 +997,18 @@ mod tests {
             "Sending {n} photo(s) to the desktop…",
             "Stopping the send…",
             "That is not available on the phone yet",
+            "Photo access is off. Turn on Photos in Settings to use your library.",
+            "Photo access is limited to the photos you chose; change it in Settings.",
+            "Reading your most recent photos…",
+            "Reading more photos from your library…",
+            "Imported {n} of {total} photo(s) from your library",
+            "Imported {n} of {total} photo(s); {videos} video(s) not shown in this build",
+            "Imported {n} more photo(s) from your library",
+            "No more photos in your library",
+            "No photos were readable from your library",
+            "Stopping the import…",
+            "Import cancelled: {n} photo(s) were read from your library",
+            "Your photo library changed while Sortlens was open.",
             "{n} photo(s) have something to suggest",
             "Paired with the desktop as {device}",
             "Pairing failed: {reason}",
@@ -400,5 +1074,56 @@ mod tests {
         assert!(!sent.contains("photo"), "no English noun is left: {sent}");
         assert_ne!(i18n::tr("Stopping the send…"), "Stopping the send…");
         i18n::set_current(english);
+    }
+
+    /// A reinstall can move the app's whole data container. The catalog moves with it, but its
+    /// roots are absolute paths into the container that is gone: left alone, the live library is
+    /// indexed again beside them and the grid counts every photo twice. The host drops only the
+    /// provably stale roots, and the live folder is scanned once.
+    #[test]
+    fn a_reinstall_that_moved_the_container_leaves_one_root_and_no_duplicate_photos() {
+        let fixture = Fixture::new("phone-moved-container");
+        let old_home = fixture.root().join("Containers/Data/Application/OLD");
+        let new_home = fixture.root().join("Containers/Data/Application/NEW");
+        let old_documents = old_home.join("Documents");
+        fixture.jpeg("Containers/Data/Application/OLD/Documents/trip.jpg", [24, 84, 148], 48, 48);
+        let mut engine = Engine::open(fixture.root().join("library")).expect("library opens");
+        scan(&mut engine, &old_documents);
+        assert_eq!(engine.count(&Filter::default()), 1);
+        assert_eq!(engine.roots().len(), 1);
+
+        // The install moved the container: the same files now live under NEW, while the root saved
+        // in the catalog still names OLD.
+        std::fs::rename(&old_home, &new_home).expect("the container moves");
+        let data_dir = new_home.join("Library/Application Support/Sortlens");
+        assert_eq!(
+            places::roots_in_previous_containers(engine.roots(), &data_dir).len(),
+            1,
+            "the saved root is under a container that is gone"
+        );
+        assert_eq!(forget_previous_containers(&mut engine, &data_dir), 1);
+        assert!(engine.roots().is_empty(), "the dead root left the catalog");
+
+        scan(&mut engine, &new_home.join("Documents"));
+        assert_eq!(engine.roots().len(), 1, "only the live container's root remains");
+        assert_eq!(engine.count(&Filter::default()), 1, "the photo is not counted twice");
+    }
+
+    /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
+    /// scan queue does.
+    fn scan(engine: &mut Engine, folder: &std::path::Path) {
+        engine
+            .run("library.addFolder", &serde_json::json!({ "path": folder.to_string_lossy() }))
+            .expect("scan starts");
+        loop {
+            if engine.poll().is_some() {
+                continue;
+            }
+            if engine.scan_progress().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            break;
+        }
     }
 }

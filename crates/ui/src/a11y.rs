@@ -83,6 +83,22 @@ pub fn live_line(ui: &mut Ui, text: &str, colour: Color32) -> egui::Response {
     response
 }
 
+/// Publish a sentence egui painted but did not name, as a polite live region.
+///
+/// A label inside an `Area` whose first frame was a sizing pass keeps no node in the accessibility
+/// tree, and a toast has no second chance: it is on the glass for four seconds. The bell's rows are
+/// painted inside the popover's own area for the same reason. Giving the response its own node — role,
+/// name and a polite live region — is what a screen reader has to land on; the visible label stays
+/// exactly the sentence painted, so sighted and spoken users read the same words.
+pub fn announce(ui: &Ui, response: &egui::Response, text: &str) {
+    let label = text.to_string();
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::Role::Label);
+        node.set_label(label);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+}
+
 /// Give a custom-drawn, clickable region a name, a role and a selected state.
 ///
 /// The grid, the cull strip and the contact sheets paint their own cells, which means egui knows nothing

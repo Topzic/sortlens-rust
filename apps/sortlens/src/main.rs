@@ -591,6 +591,12 @@ impl App {
             Action::SendPair { .. } | Action::SendTest { .. } | Action::SendForget | Action::SendToDesktop(..) | Action::SendCancel => self
                 .ui
                 .notice(i18n::tr("Send to desktop is the phone app's; this library is the desktop")),
+            // The phone's Photos rows are driven by its own host; a desktop library is a set of
+            // folders, so neither the paging row, the cancel row nor the reload row has anything to
+            // ask for here.
+            Action::LoadMorePhotos | Action::CancelPhotoImport | Action::ReloadPhotoLibrary => self
+                .ui
+                .notice(i18n::tr("Load more photos is the phone app's; the desktop reads folders")),
         }
     }
 }
@@ -829,6 +835,7 @@ mod tests {
             "Update checks switched off",
             "Removed {n} photos from {folder}",
             "Send to desktop is the phone app's; this library is the desktop",
+            "Load more photos is the phone app's; the desktop reads folders",
             "{n} photo(s) have something to suggest",
             // `sync.rs`: the server-supervision refusals and the binary it could not find.
             "The server is already running",

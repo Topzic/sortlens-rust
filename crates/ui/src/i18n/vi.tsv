@@ -67,6 +67,9 @@
 	Culling stages decisions; nothing is trashed until you apply.	Việc lọc ảnh chỉ giữ quyết định; không gì bị xóa cho tới khi bạn áp dụng.
 	Add Folder…	Thêm thư mục…
 	Not now	Để sau
+	Add photos	Thêm ảnh
+	No photos yet	Chưa có ảnh
+	Put photos in Sortlens in the Files app, then add them here.	Đặt ảnh vào Sortlens trong ứng dụng Tệp, rồi thêm tại đây.
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG, HEIC, TIFF, PNG, WebP, GIF, ảnh thô máy ảnh và video — khung hình xem trước, thời lượng và tốc độ khung hình
 	Indexing…	Đang lập chỉ mục…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	Đến nay {files} tệp trong {folders} thư mục. Đang đọc kích thước và khóa nội dung; không gì bị di chuyển.
@@ -1162,3 +1165,20 @@
 	{path} has no tiles in its `tiles` table, so there is nothing to draw	{path} không có ô bản đồ nào trong bảng `tiles`, nên không có gì để vẽ
 	Selected {n} photo(s) near {name} ({coordinates})	Đã chọn {n} ảnh gần {name} ({coordinates})
 	Selected {n} photo(s) at {coordinates}	Đã chọn {n} ảnh tại {coordinates}
+	Photo access is off. Turn on Photos in Settings to use your library.	Quyền truy cập ảnh đang tắt. Bật Ảnh trong Cài đặt để dùng thư viện của bạn.
+	Photo access is limited to the photos you chose; change it in Settings.	Quyền truy cập ảnh chỉ giới hạn ở những ảnh bạn đã chọn; thay đổi trong Cài đặt.
+	Reading your most recent photos…	Đang đọc những ảnh gần đây của bạn…
+	Imported {n} of {total} photo(s) from your library	Đã nhập {n} trong {total} ảnh từ thư viện của bạn
+	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	Đã nhập {n} trong {total} ảnh; {videos} video không được hiển thị trong bản dựng này
+	No photos were readable from your library	Không đọc được ảnh nào từ thư viện của bạn
+	Reading more photos from your library…	Đang đọc thêm ảnh từ thư viện của bạn…
+	Imported {n} more photo(s) from your library	Đã nhập thêm {n} ảnh từ thư viện của bạn
+	No more photos in your library	Thư viện của bạn không còn ảnh nào nữa
+	Load more photos	Tải thêm ảnh
+	Reload library	Tải lại thư viện
+	Your photo library changed while Sortlens was open.	Thư viện ảnh của bạn đã thay đổi trong khi Sortlens đang mở.
+	Cancel import	Hủy nhập
+	Stopping the import…	Đang dừng nhập…
+	Import cancelled: {n} photo(s) were read from your library	Đã hủy nhập: đã đọc {n} ảnh từ thư viện của bạn
+	Load more photos is the phone app's; the desktop reads folders	“Tải thêm ảnh” thuộc ứng dụng điện thoại; máy tính đọc thư mục
+	; removed {n} photo(s) your library no longer has	; đã xoá {n} ภาพตัวอย่างที่ไม่มีในคลังภาพแล้ว

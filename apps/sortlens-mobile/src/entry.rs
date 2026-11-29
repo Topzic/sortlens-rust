@@ -29,7 +29,26 @@ fn android_main(app: android_activity::AndroidApp) {
 pub extern "C" fn sortlens_ios_main() {
     let data_dir = crate::places::ios_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
-    if let Err(error) = crate::run(eframe::NativeOptions::default(), data_dir) {
+    if let Err(error) = crate::run(ios_native_options(), data_dir) {
         eprintln!("sortlens: {error}");
     }
+}
+
+/// eframe's default asks the GPU for wgpu's default limits, and the iOS Simulator's Metal adapter
+/// offers fewer (15 inter-stage shader variables against the default 16), so the default device
+/// request fails and the app quits at launch. Asking for the default limits clamped to what the
+/// adapter reports starts everywhere; a device that offers the defaults gets exactly them.
+#[cfg(target_os = "ios")]
+fn ios_native_options() -> eframe::NativeOptions {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    let request = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = request(adapter);
+        descriptor.required_limits = descriptor.required_limits.or_worse_values_from(&adapter.limits());
+        descriptor
+    });
+    let mut options = eframe::NativeOptions::default();
+    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+    options
 }

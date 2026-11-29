@@ -67,6 +67,9 @@
 	Culling stages decisions; nothing is trashed until you apply.	การคัดจะพักการตัดสินใจไว้ ไม่มีอะไรลงถังขยะจนกว่าคุณจะใช้
 	Add Folder…	เพิ่มโฟลเดอร์…
 	Not now	ไว้ก่อน
+	Add photos	เพิ่มรูปภาพ
+	No photos yet	ยังไม่มีรูปภาพ
+	Put photos in Sortlens in the Files app, then add them here.	ใส่รูปภาพไว้ใน Sortlens ในแอปไฟล์ แล้วเพิ่มจากที่นี่
 	JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate	JPEG, HEIC, TIFF, PNG, WebP, GIF, ไฟล์ดิบจากกล้อง และวิดีโอ — ภาพโปสเตอร์ ความยาว และอัตราเฟรม
 	Indexing…	กำลังทำดัชนี…
 	{files} files in {folders} folders so far. Reading sizes and content keys; nothing is moved.	ขณะนี้ {files} ไฟล์ใน {folders} โฟลเดอร์ กำลังอ่านขนาดและคีย์เนื้อหา ไม่มีการย้ายสิ่งใด
@@ -1164,3 +1167,20 @@
 	{path} has no tiles in its `tiles` table, so there is nothing to draw	{path} ไม่มีไทล์ในตาราง `tiles` จึงไม่มีอะไรให้วาด
 	Selected {n} photo(s) near {name} ({coordinates})	เลือกภาพ {n} ภาพใกล้ {name} ({coordinates})
 	Selected {n} photo(s) at {coordinates}	เลือกภาพ {n} ภาพที่ {coordinates}
+	Photo access is off. Turn on Photos in Settings to use your library.	การเข้าถึงรูปภาพปิดอยู่ เปิด “รูปภาพ” ในการตั้งค่าเพื่อใช้คลังภาพของคุณ
+	Photo access is limited to the photos you chose; change it in Settings.	การเข้าถึงรูปภาพจำกัดเฉพาะรูปที่คุณเลือก เปลี่ยนได้ในการตั้งค่า
+	Reading your most recent photos…	กำลังอ่านรูปภาพล่าสุดของคุณ…
+	Imported {n} of {total} photo(s) from your library	นำเข้า {n} จาก {total} รูปจากคลังภาพของคุณ
+	Imported {n} of {total} photo(s); {videos} video(s) not shown in this build	นำเข้า {n} จาก {total} รูป วิดีโอ {videos} รายการจะไม่แสดงในรุ่นนี้
+	No photos were readable from your library	ไม่มีรูปภาพที่อ่านได้จากคลังภาพของคุณ
+	Reading more photos from your library…	กำลังอ่านรูปเพิ่มเติมจากคลังภาพของคุณ…
+	Imported {n} more photo(s) from your library	นำเข้ารูปเพิ่มเติม {n} รูปจากคลังภาพของคุณ
+	No more photos in your library	ไม่มีรูปในคลังภาพของคุณอีกแล้ว
+	Load more photos	โหลดรูปเพิ่มเติม
+	Reload library	โหลดคลังภาพใหม่
+	Your photo library changed while Sortlens was open.	คลังภาพของคุณเปลี่ยนแปลงขณะที่ Sortlens เปิดอยู่
+	Cancel import	ยกเลิกการนำเข้า
+	Stopping the import…	กำลังหยุดการนำเข้า…
+	Import cancelled: {n} photo(s) were read from your library	ยกเลิกการนำเข้าแล้ว: อ่าน {n} รูปจากคลังภาพของคุณ
+	Load more photos is the phone app's; the desktop reads folders	“โหลดรูปเพิ่มเติม” เป็นของแอปบนโทรศัพท์ เดสก์ท็อปอ่านโฟลเดอร์
+	; removed {n} photo(s) your library no longer has	; ลบตัวอย่างภาพ {n} ภาพที่ไม่มีในคลังภาพแล้ว

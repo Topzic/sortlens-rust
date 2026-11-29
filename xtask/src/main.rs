@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod intake;
+mod ios;
 mod workflow;
 mod yaml;
 
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
         "clippy" => run("cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]),
         "test" => run("cargo", &["test", "--workspace"]),
         "mobile" => mobile(),
+        "ios" => ios_build(),
         "layers" => layers(),
         "roots" => roots(),
         "assets" => assets(),
@@ -86,6 +88,8 @@ fn help() {
   test     run the workspace tests
   mobile   check the phone app and the crates under it for Android and iOS (`mobile android|ios` for one),
            asking the CRAFT_FONTS_SCRIPTS trim a phone build embeds with
+  ios      build the iOS host bundle: `ios sim` also installs and launches it on the booted
+           simulator, `ios device` stops at an unsigned link for the device
   layers   enforce the dependency layering rules
   roots    enforce the crate-level lint header
   assets   enforce that every asset has a provenance entry
@@ -162,6 +166,25 @@ fn mobile() -> Result<(), String> {
             env.extend(android_cc_env(target)?);
         }
         run_env("cargo", &["check", "-p", "sortlens-mobile", "--target", target], &env)?;
+    }
+    Ok(())
+}
+
+/// Build the iOS host (SL-J10, M1): `cargo xtask ios [sim|device]`. The bundle metadata, the
+/// static-library link and the install/launch path live in `ios`; this only names the platform and
+/// refuses to pretend a non-macOS host can run Xcode.
+fn ios_build() -> Result<(), String> {
+    let platform = std::env::args().nth(2).unwrap_or_else(|| "sim".into());
+    let platform = ios::Platform::parse(&platform).ok_or_else(|| format!("ios builds a simulator or a device, not {platform}"))?;
+    if !cfg!(target_os = "macos") {
+        return Err("the iOS host needs macOS and Xcode; `cargo xtask mobile ios` type-checks it elsewhere".into());
+    }
+    let app = ios::build(platform)?;
+    println!("xtask: {}", app.display());
+    if platform == ios::Platform::Simulator {
+        ios::install_and_launch(&app)?;
+    } else {
+        println!("xtask: device bundle left unsigned; signing is the owner's identity, never this task");
     }
     Ok(())
 }

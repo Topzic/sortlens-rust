@@ -20,8 +20,8 @@ use craft_keymap::ui::{DialogState, FixedRow, Options as ShortcutOptions, Outcom
 use craft_keymap::{CommandRef, Keymap, Overrides, Profiles};
 use craft_ui::direction::{align2, end_panel, end_x, forward, start_align, start_panel, start_x};
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, Rect, RichText,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, PopupKind, Rect,
+    RichText, Sense, SetOpenCommand, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use sortlens_core::{ColorLabel, Flag, MediaKind, PhotoId};
 use sortlens_cull::gesture::Gesture;
@@ -283,6 +283,15 @@ pub enum Action {
     Notice(String),
     /// Ask the host for a folder to index.
     PickFolder,
+    /// Read the next page of the phone's Photos library. Only a phone whose host holds another page
+    /// offers it, so a desktop or Android tap can never arrive here.
+    LoadMorePhotos,
+    /// Stop the page of the phone's Photos library that is being read. Only a phone whose host is
+    /// exporting offers it; what was already written stays, and no cursor advances past it.
+    CancelPhotoImport,
+    /// Read the newest page of the phone's Photos library again because PhotoKit reported that the
+    /// library changed. The host owns the page and the cursor; the shell only asks.
+    ReloadPhotoLibrary,
     /// Rescan an already indexed root.
     Rescan(String),
     /// Remove a root from the library.
@@ -964,6 +973,22 @@ pub struct UiState {
     /// The bar's height when the host knows the frame's own title strip — macOS's traffic lights sit at a fixed
     /// fourteen points, so the app's bar shrinks to their row instead of centring its controls below them.
     pub title_bar_h: Option<f32>,
+    /// How much of the window's bottom edge the platform reserves for itself — a phone's home
+    /// indicator. The bars are laid out above it already, so anything anchored to the window's own
+    /// bottom edge (the notice toast) clears the same strip or lands inside the bar. Zero on a
+    /// desktop, where the window is the whole screen.
+    pub safe_bottom: f32,
+    /// Whether the host holds another page of the phone's Photos library. Only the iOS host sets
+    /// it; the phone's `More` menu offers the next page while it is true.
+    pub photo_more: bool,
+    /// Whether the host is reading a page of the Photos library right now. While it is true the
+    /// phone's `More` menu offers `Cancel import` in place of the next page, so the person can
+    /// stop a page of a large library without waiting for it.
+    pub photo_importing: bool,
+    /// Whether the Photos library changed while the app was open. Only the iOS host sets it, from
+    /// PhotoKit's change notifications; the phone's `More` menu then offers `Reload library`, so a
+    /// photo taken or imported elsewhere is reachable without closing the app.
+    pub photo_changed: bool,
     /// Which sidebar sections are folded open.
     pub sections: SidebarSections,
     /// The frame is the app's own, so the bar is the title bar and draws the window's three
@@ -1178,6 +1203,10 @@ pub struct UiState {
     /// Ask the photo search field for focus on the next frame: Esc out of the palette goes back to
     /// searching photographs.
     pub focus_search: bool,
+    /// Whether the phone's search screen is up. A 402-point bar cannot hold the desktop's field
+    /// beside its glyphs, so the glyph opens this instead: one field the width of the phone, with
+    /// `Cancel` to put it away and clear what it typed.
+    pub phone_search: bool,
     /// Where the search field was drawn last frame, so the palette hangs under it.
     pub palette_anchor: Option<egui::Rect>,
     /// The user's shortcut sets; the active one is what the runtime keymap loads.
@@ -1225,6 +1254,10 @@ impl UiState {
             right_tab: RightTab::Details,
             title_inset,
             title_bar_h: None,
+            safe_bottom: 0.0,
+            photo_more: false,
+            photo_importing: false,
+            photo_changed: false,
             sections: SidebarSections::default(),
             captions: false,
             settings_open: false,
@@ -1299,6 +1332,7 @@ impl UiState {
             palette_index: 0,
             palette_focus: false,
             focus_search: false,
+            phone_search: false,
             palette_anchor: None,
             profiles: Profiles::default(),
             keys: keymap::build(Overrides::new()),
@@ -1649,6 +1683,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.right_open = false;
     }
     state.narrow = narrow;
+    if !narrow {
+        // A window that grows past the phone has the bar's own field again, so the screen it needed
+        // goes away rather than hiding a desktop behind a phone-only sheet.
+        state.phone_search = false;
+    }
 
     // A photo can vanish under the selection — a delete, an emptied bin, a rescan that found the file gone.
     // Dropping it here, once, keeps the inspector from showing a photo that is no longer in the library.
@@ -1779,39 +1818,59 @@ fn paint_badge(ui: &Ui, response: &egui::Response, count: usize, colour: Color32
 /// Opening it marks everything read, which is why the badge is a count of *unread* notices rather than a
 /// total: a number that only goes up is a number people stop looking at.
 fn bell_popover(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
-    let mut open = state.bell_open;
-    egui::Window::new(tl!("Alerts"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(340.0)
+    // An anchored area, not a window: every window is focusable, and iOS makes a focusable node a leaf
+    // accessibility element — so every row painted inside one is unreachable by VoiceOver even though it
+    // is on the glass. The area is not focusable, so the history is a list a screen reader can walk, and
+    // `×`, Escape and the bell itself still close it.
+    egui::Area::new(egui::Id::unique("sortlens.bell"))
+        .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_TOP, vec2(-16.0, 52.0))
         .show(ui.ctx(), |ui| {
-            if state.notices.is_empty() {
-                ui.label(RichText::new(tl!("Nothing has happened yet")).size(11.5).color(t.text_muted));
-                return;
-            }
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for notice in &state.notices {
+            Frame::NONE
+                .fill(t.card)
+                .stroke(Stroke::new(1.0, t.border))
+                .corner_radius(t.corner())
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(340.0);
                     ui.horizontal(|ui| {
-                        let colour = match notice.kind {
-                            NoticeKind::Info => t.text,
-                            NoticeKind::Problem => t.reject,
-                        };
-                        ui.label(RichText::new(&notice.text).size(11.5).color(colour));
+                        ui.label(RichText::new(tl!("Alerts")).size(12.0).color(t.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let age = notice_age(notice.at.elapsed().as_secs());
-                            ui.label(RichText::new(age).size(10.5).color(t.text_faint));
+                            if ui.button(RichText::new("×").size(12.0).color(t.text_muted)).clicked() {
+                                state.bell_open = false;
+                            }
                         });
                     });
-                }
-            });
-            ui.separator();
-            if ui.button(RichText::new(tl!("Clear")).size(11.5)).clicked() {
-                state.clear_notices();
-            }
+                    if state.notices.is_empty() {
+                        ui.label(RichText::new(tl!("Nothing has happened yet")).size(11.5).color(t.text_muted));
+                        return;
+                    }
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for notice in &state.notices {
+                            ui.horizontal(|ui| {
+                                let colour = match notice.kind {
+                                    NoticeKind::Info => t.text,
+                                    NoticeKind::Problem => t.reject,
+                                };
+                                let row = ui.label(RichText::new(&notice.text).size(11.5).color(colour));
+                                // The popover's rows are painted inside an area that lays itself out
+                                // before it paints, so egui publishes no node of its own for them: a
+                                // person could see what happened and VoiceOver could not.
+                                crate::a11y::announce(ui, &row, &notice.text);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let age = notice_age(notice.at.elapsed().as_secs());
+                                    let stamp = ui.label(RichText::new(&age).size(10.5).color(t.text_faint));
+                                    crate::a11y::announce(ui, &stamp, &age);
+                                });
+                            });
+                        }
+                    });
+                    ui.separator();
+                    if ui.button(RichText::new(tl!("Clear")).size(11.5)).clicked() {
+                        state.clear_notices();
+                    }
+                });
         });
-    state.bell_open = open;
 }
 
 /// Every dialog, in the order they stack. Extracted so `show` stays a sequence of surfaces rather than a
@@ -1965,6 +2024,11 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
 }
 
 fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    // The phone's search is a screen of its own, so it replaces the bar rather than squeezing beside it.
+    if state.narrow && state.phone_search {
+        phone_search_bar(ui, state, t, engine);
+        return;
+    }
     // A window whose frame the app draws has no system title strip, so the bar is the only part of it
     // a person can take hold of, and without this the window cannot be put anywhere on the screen.
     //
@@ -2078,16 +2142,26 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                         state.toggle_left();
                     }
 
-                    // The field takes the room the glyphs left, and is left out when that is less than a word:
-                    // a phone has no keyboard, so the field is the way to search, and a sliver of one is not.
-                    let room = if state.narrow {
-                        (ui.available_width() - 8.0).max(0.0)
+                    // The field takes the room the glyphs left, and is left out when that is less than
+                    // a word — but a phone that dropped it had no way to search at all. The glyph opens a
+                    // screen whose field is the width of the phone, which is the reference's separate
+                    // affordance. The palette is the exception: it hangs from the bar's field, so a
+                    // hardware keyboard's ⌘K keeps it there.
+                    if state.narrow && !state.palette_open {
+                        if glyph_button(ui, t, crate::icons::Icon::Search, "Search photos", false).clicked() {
+                            state.phone_search = true;
+                            state.focus_search = true;
+                        }
                     } else {
-                        SEARCH_FIELD_MAX_WIDTH
-                    };
-                    if room >= SEARCH_FIELD_NARROW || !state.narrow {
-                        ui.add_space(8.0);
-                        search_field(ui, state, engine, room);
+                        let room = if state.narrow {
+                            (ui.available_width() - 8.0).max(0.0)
+                        } else {
+                            SEARCH_FIELD_MAX_WIDTH
+                        };
+                        if room >= SEARCH_FIELD_NARROW || !state.narrow {
+                            ui.add_space(8.0);
+                            search_field(ui, state, engine, room);
+                        }
                     }
                 });
             });
@@ -2210,6 +2284,9 @@ fn palette_hint() -> String {
 const SEARCH_FIELD_WIDTH: f32 = 240.0;
 const SEARCH_FIELD_MAX_WIDTH: f32 = 300.0;
 
+/// The phone's search screen's bar: a fingertip-wide field with room to breathe above the grid.
+const PHONE_SEARCH_BAR_H: f32 = 52.0;
+
 /// The first hint that fits `room`, or the shortest when none does.
 ///
 /// The list runs longest to shortest, so the answer keeps as much of the sentence as the field can
@@ -2324,6 +2401,61 @@ fn search_field(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, room: f32
     if state.collection_filter.is_none() {
         state.library_search = state.search.clone();
     }
+}
+
+/// The phone's search screen, in place of the bar: one field the width of the phone and a way out.
+///
+/// The bar's own field is dropped below `SEARCH_FIELD_NARROW` because a sliver of a field is not a
+/// field; that left a phone with no way to search. The bar's search glyph opens this instead. The
+/// query is the same `state.search` the desktop field writes, so the grid narrows as the person types,
+/// and `Cancel` is the screen's whole dismissal: close it and clear what it typed.
+fn phone_search_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+    // Wide enough for the word in every catalogue, and clear of the field so a thumb cannot miss it.
+    const CANCEL_W: f32 = 64.0;
+    egui::Panel::top("top_bar")
+        .exact_size(PHONE_SEARCH_BAR_H)
+        .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(10, 0)))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                let room = (ui.available_width() - CANCEL_W - 8.0).max(0.0);
+                // The question is a catalogue row and the field's accessible name: a hint is painted,
+                // not announced, and a phone's reader meets this box before it meets any photograph.
+                let hint = tl!("Search photos");
+                let field = ui.add_sized([room, 32.0], TextEdit::singleline(&mut state.search).hint_text(hint));
+                crate::a11y::name_field(ui, &field, hint);
+                if field.changed() {
+                    state.selection.clear();
+                    if state.collection_filter.is_none() {
+                        state.library_search = state.search.clone();
+                    }
+                }
+                if state.focus_search {
+                    // The glyph asks for the caret: a search screen that opens without the keyboard
+                    // is two taps for one job.
+                    field.request_focus();
+                    state.focus_search = false;
+                }
+                let enter = ui.input(|input| input.key_pressed(Key::Enter)) && field.has_focus();
+                state.palette_anchor = Some(field.rect);
+                ui.add_space(8.0);
+                let cancel = ui.add_sized(
+                    [CANCEL_W, 34.0],
+                    Button::new(RichText::new(tl!("Cancel")).size(15.0)).stroke(Stroke::NONE),
+                );
+                if cancel.clicked() {
+                    state.phone_search = false;
+                    state.search.clear();
+                    state.library_search.clear();
+                    state.selection.clear();
+                    state.focus_search = false;
+                    // No `remember_search`: Cancel abandons the query, so writing it first (the field
+                    // loses focus to this very button) would leave the folder remembering a search the
+                    // person just dismissed.
+                } else if (field.lost_focus() || enter) && !cancel.contains_pointer() {
+                    remember_search(state, engine);
+                }
+            });
+        });
 }
 
 /// The app mark, registered once per process and painted at the top-left.
@@ -2826,8 +2958,12 @@ fn notice_toast(ctx: &egui::Context, state: &UiState, t: &Tokens) {
     // dock is where the details of that same photo live, which a corner toast would sit on top of.
     egui::Area::new(egui::Id::unique("sortlens.notice"))
         .order(egui::Order::Middle)
-        .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -(t.bottom_bar_h + 12.0)))
+        .anchor(
+            egui::Align2::CENTER_BOTTOM,
+            vec2(0.0, -(phone_bar_h(state.narrow, t) + 12.0 + state.safe_bottom)),
+        )
         .interactable(false)
+        .role(egui::accesskit::Role::Alert)
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(t.card)
@@ -2839,14 +2975,26 @@ fn notice_toast(ctx: &egui::Context, state: &UiState, t: &Tokens) {
                     // longer than the window would run off the edge. One line, because a toast that
                     // re-wrapped as its own area grew would settle at whatever width the frame before
                     // it had left.
-                    ui.add(
-                        egui::Label::new(RichText::new(truncate(text, 70)).size(11.5).color(colour)).wrap_mode(egui::TextWrapMode::Extend),
-                    );
+                    let sentence = truncate(text, 70);
+                    let response =
+                        ui.add(egui::Label::new(RichText::new(&sentence).size(11.5).color(colour)).wrap_mode(egui::TextWrapMode::Extend));
+                    // The toast is the only report most failures ever give, and it is gone in four
+                    // seconds: it has to be in the tree on the frame it is painted.
+                    crate::a11y::announce(ui, &response, &sentence);
                 });
         });
 }
 
 fn bottom_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    // A phone gets a phone's bar. The desktop row is nine labelled tabs beside a rating pill, a density
+    // slider and a help glyph; at 402 points that row collapsed into a single dropdown naming the current
+    // destination, which is the desktop's bar wearing a phone. The phone's row is four fingertip
+    // destinations and `More`, whose list still holds every destination, so the shape changes and the
+    // reach does not.
+    if state.narrow {
+        phone_bar(ui, state, t, engine, actions);
+        return;
+    }
     egui::Panel::bottom("bottom_bar")
         .exact_size(t.bottom_bar_h)
         .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(10, 0)))
@@ -3012,6 +3160,213 @@ fn view_menu(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
         true,
     );
     response.on_hover_text(tl!("Every destination. The row returns when the window is wide enough."));
+    if let Some(view) = chosen {
+        match view.milestone() {
+            Some(milestone) => actions.push(Action::Notice(format!("{} arrives in {milestone}", view.label()))),
+            None => {
+                activate_view(state, engine, view);
+            }
+        }
+    }
+}
+
+/// The destinations a phone keeps in its bottom row, in the order the row paints them.
+///
+/// Four, not nine: a thumb reaches five columns of a 402-point phone without aiming, and the ones here are
+/// where browsing and reviewing start. The five this leaves out are still one tap away behind `More`, so
+/// the phone changes the shape of the navigation and not what the app can reach.
+const PHONE_TABS: [View; 4] = [View::Library, View::ForYou, View::Cull, View::Insights];
+
+/// The phone bar's height, in points: a fingertip's target, no taller, because the grid is the screen.
+const PHONE_TAB_H: f32 = 54.0;
+
+/// The height the bottom bar takes this frame, so anchored chrome clears the bar it is actually above.
+const fn phone_bar_h(narrow: bool, t: &Tokens) -> f32 {
+    if narrow { PHONE_TAB_H } else { t.bottom_bar_h }
+}
+
+/// The phone's bottom row: the four destinations above, then `More`.
+fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    egui::Panel::bottom("phone_bar")
+        .exact_size(PHONE_TAB_H)
+        .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(4, 0)))
+        .show(ui, |ui| {
+            let columns = PHONE_TABS.len() + 1;
+            let width = (ui.available_width() / columns as f32).floor();
+            ui.horizontal(|ui| {
+                // Flush against each other: a row of tabs is one control, and gaps between its columns
+                // would spend the width a tab needs on the seams between them.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for view in PHONE_TABS {
+                    phone_tab(ui, t, state, engine, view, width, actions);
+                }
+                phone_more(ui, t, state, engine, width, actions);
+            });
+        });
+}
+
+/// One fingertip destination: its glyph over its name, the whole column pressable and named.
+fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, view: View, width: f32, actions: &mut Vec<Action>) {
+    let selected = state.view == view;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PHONE_TAB_H), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected {
+        ui.painter().rect_filled(rect.shrink2(vec2(4.0, 5.0)), t.corner(), t.selection);
+    }
+    // The fill says chosen; the glyph stays the bar's own ink, the way the desktop row's icon does.
+    let colour = if selected { t.text } else { t.text_muted };
+    // Glyph over word, the phone's own order: a bottom row is read from arm's length, and a glyph beside a
+    // word at this width would leave both half the room they need.
+    let glyph = Rect::from_center_size(pos2(rect.center().x, rect.top() + 19.0), Vec2::splat(20.0));
+    crate::icons::paint(ui, view.icon(), glyph, colour);
+    ui.painter().text(
+        pos2(rect.center().x, rect.top() + 38.0),
+        Align2::CENTER_CENTER,
+        view_word(view),
+        t.font(10.5),
+        colour,
+    );
+    a11y::label_widget(ui, &response, egui::Role::Button, view_word(view), selected);
+    if response.clicked() {
+        match view.milestone() {
+            Some(milestone) => actions.push(Action::Notice(format!("{} arrives in {milestone}", view.label()))),
+            None => {
+                activate_view(state, engine, view);
+            }
+        }
+    }
+}
+
+/// `More`: the destinations the phone's row leaves out, behind the same list the collapsed desktop bar used.
+fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, width: f32, actions: &mut Vec<Action>) {
+    // Chosen while one of the destinations behind it is on screen, so the bar always says where the person
+    // is rather than showing five unchosen tabs beside the view they are actually looking at.
+    let behind = !PHONE_TABS.contains(&state.view);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PHONE_TAB_H), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if behind {
+        ui.painter().rect_filled(rect.shrink2(vec2(4.0, 5.0)), t.corner(), t.selection);
+    }
+    let colour = if behind { t.text } else { t.text_muted };
+    let glyph = Rect::from_center_size(pos2(rect.center().x, rect.top() + 19.0), Vec2::splat(20.0));
+    crate::icons::paint(ui, crate::icons::Icon::Chevron, glyph, colour);
+    ui.painter().text(
+        pos2(rect.center().x, rect.top() + 38.0),
+        Align2::CENTER_CENTER,
+        tl!("More"),
+        t.font(10.5),
+        colour,
+    );
+    let spoken = if behind {
+        format!("{}, now {}", tl!("More"), view_word(state.view))
+    } else {
+        tl!("More").to_string()
+    };
+    a11y::label_widget(ui, &response, egui::Role::Button, &spoken, behind);
+    let mut chosen = None;
+    let opened = response.clicked();
+    // A menu hangs from its button, and `Popup::menu` nests the popup's accessibility node under
+    // that button. On iOS a button with a click action is a leaf accessibility element, so
+    // `accesskit_ios` hides its descendants: the rows painted here never reached VoiceOver even
+    // though they were in egui's tree. Build the same menu without that nesting — the rows stay
+    // children of the window, while the button keeps its own name and action. The kind, layout,
+    // style, gap and frame below are what `Popup::menu` would have set. Leaving the anchor unset also
+    // drops arrow-key entry into this menu; touch and VoiceOver use their own focus, and the desktop's
+    // collapsed menu still calls `Popup::menu` and keeps its keyboard path.
+    Popup::new(
+        Popup::default_response_id(&response),
+        response.ctx.clone(),
+        &response,
+        response.layer_id,
+    )
+    .open_memory(opened.then_some(SetOpenCommand::Toggle))
+    .kind(PopupKind::Menu)
+    .layout(Layout::top_down(Align::Min))
+    .style(egui::containers::menu::menu_style)
+    .gap(0.0)
+    .width(width.max(170.0))
+    .frame(
+        Frame::NONE
+            .fill(t.card)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(8.0)
+            .inner_margin(Margin::same(4))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: t.shadow,
+            }),
+    )
+    .show(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+        for view in View::ALL {
+            let selected = state.view == view;
+            let row = ui.add(
+                Button::image_and_text(crate::icons::image(view.icon(), 13.0), RichText::new(view_word(view)).size(12.0))
+                    .image_tint_follows_text_color(true)
+                    .min_size(vec2(width.max(170.0) - 8.0, 40.0))
+                    .fill(if selected { t.selection } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE),
+            );
+            a11y::label_widget(ui, &row, egui::Role::Button, view_word(view), selected);
+            if row.clicked() {
+                chosen = Some(view);
+                ui.close();
+            }
+        }
+        // The library is a page at a time, so the end of what the phone holds is a request, not a
+        // dead end. A page in flight replaces the page rows with the one that stops it; a library
+        // that changed while the app was open offers its newest page again *above* the older one, so
+        // preferring the new photos never hides the photos paging had already reached. The shell
+        // still never imports, scans or touches the cache itself.
+        let mut photo_rows: Vec<(String, crate::icons::Icon, Action)> = Vec::new();
+        if state.photo_importing {
+            photo_rows.push((
+                tl!("Cancel import").to_owned(),
+                crate::icons::Icon::Close,
+                Action::CancelPhotoImport,
+            ));
+        } else {
+            if state.photo_changed {
+                photo_rows.push((
+                    tl!("Reload library").to_owned(),
+                    crate::icons::Icon::History,
+                    Action::ReloadPhotoLibrary,
+                ));
+            }
+            if state.photo_more {
+                photo_rows.push((
+                    tl!("Load more photos").to_owned(),
+                    crate::icons::Icon::Library,
+                    Action::LoadMorePhotos,
+                ));
+            }
+        }
+        if !photo_rows.is_empty() {
+            ui.add_space(4.0);
+            ui.separator();
+            for (label, icon, action) in photo_rows {
+                let row = ui.add(
+                    Button::image_and_text(crate::icons::image(icon, 13.0), RichText::new(&label).size(12.0))
+                        .image_tint_follows_text_color(true)
+                        .min_size(vec2(width.max(170.0) - 8.0, 40.0))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                );
+                a11y::label_widget(ui, &row, egui::Role::Button, &label, false);
+                if row.clicked() {
+                    actions.push(action);
+                    ui.close();
+                }
+            }
+        }
+    });
+    if opened {
+        // The frame that opened the list is followed by one that paints it, so nothing that reads the
+        // frame (the accessibility tree included) meets a bar whose menu has not been drawn yet.
+        ui.ctx().request_repaint();
+    }
     if let Some(view) = chosen {
         match view.milestone() {
             Some(milestone) => actions.push(Action::Notice(format!("{} arrives in {milestone}", view.label()))),
@@ -5803,6 +6158,10 @@ fn empty_library(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
             Empty::Add => welcome_add(ui, t, state, actions),
             Empty::Indexing => welcome_indexing(ui, t, engine),
             Empty::NoMatches { library } => empty_no_matches(ui, t, state, library),
+            // A phone has no toolbar to add a folder from, so dismissing the card must not leave the
+            // screen with no way back in: the quiet phone library keeps the one action. The desktop
+            // keeps its blank grid, where the toolbar's own Add Folder is always in reach.
+            Empty::Quiet if state.narrow && !scanning && roots == 0 && library == 0 => phone_add_prompt(ui, t, actions),
             Empty::Quiet => {}
         }
     });
@@ -5844,6 +6203,10 @@ const WELCOME_GLYPH_COLUMN: f32 = 16.0;
 
 /// Step one: what Sortlens does, and the one button worth pressing.
 fn welcome_add(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<Action>) {
+    if state.narrow {
+        welcome_add_phone(ui, t, state, actions);
+        return;
+    }
     ui.label(RichText::new(tl!("Welcome to Sortlens")).size(22.0).strong());
     ui.add_space(6.0);
     ui.label(
@@ -5912,6 +6275,89 @@ fn welcome_add(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<A
     );
 }
 
+/// The phone's first screen: one column the width of the phone, not the desktop card squeezed in.
+///
+/// The desktop card asks for a 420-point promise block inside a 402-point phone and starts its row of
+/// buttons at the block's left edge, which a screenshot shows as clipped icons and an `Add Folder…`
+/// whose border runs off the screen. A phone also has one obvious action rather than a folder dialog,
+/// so the column here says what a phone can do and gives the whole width to the two buttons a thumb
+/// presses: the primary one is 48 points tall and the quiet one 44.
+fn welcome_add_phone(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<Action>) {
+    let width = ui.available_width().min(420.0);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(tl!("Welcome to Sortlens")).size(26.0).strong());
+        ui.add_space(10.0);
+        ui.label(RichText::new(tl!("Your files stay put")).size(14.0).strong());
+        ui.label(
+            RichText::new(tl!("No upload, no rename, no moving. Sortlens only reads."))
+                .size(12.5)
+                .color(t.text_muted),
+        );
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(tl!("Put photos in Sortlens in the Files app, then add them here."))
+                .size(12.5)
+                .color(t.text_muted),
+        );
+        ui.add_space(18.0);
+        if ui
+            .add(
+                Button::new(RichText::new(tl!("Add photos")).size(15.0).color(t.accent_fg))
+                    .min_size(vec2(width, 48.0))
+                    .fill(t.accent),
+            )
+            .clicked()
+        {
+            actions.push(Action::PickFolder);
+        }
+        ui.add_space(8.0);
+        if ui
+            .add(
+                Button::new(RichText::new(tl!("Not now")).size(13.5))
+                    .min_size(vec2(width, 44.0))
+                    .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            state.welcome_dismissed = true;
+        }
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new(tl!(
+                "JPEG, HEIC, TIFF, PNG, WebP, GIF, camera raw and video — poster frame, length and rate"
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    });
+}
+
+/// The phone's quiet library: the card is dismissed, and the one action still has to be reachable.
+fn phone_add_prompt(ui: &mut Ui, t: &Tokens, actions: &mut Vec<Action>) {
+    let width = ui.available_width().min(420.0);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(tl!("No photos yet")).size(16.0).strong());
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(tl!("Put photos in Sortlens in the Files app, then add them here."))
+                .size(12.5)
+                .color(t.text_muted),
+        );
+        ui.add_space(12.0);
+        if ui
+            .add(
+                Button::new(RichText::new(tl!("Add photos")).size(13.5))
+                    .min_size(vec2(width, 44.0))
+                    .fill(t.card),
+            )
+            .clicked()
+        {
+            actions.push(Action::PickFolder);
+        }
+    });
+}
 /// Step two: what has been found so far, including the first thumbnails.
 fn welcome_indexing(ui: &mut Ui, t: &Tokens, engine: &Engine) {
     ui.label(RichText::new(tl!("Indexing…")).size(20.0).strong());
@@ -14569,6 +15015,623 @@ mod tests {
         // Dismissed over an empty library stays quiet rather than falling back to the wizard: the old
         // `unwrap_or(Welcome::Add)` made `Not now` a button that visibly did nothing.
         assert_eq!(canvas_empty(1, false, 0, 0, true), Empty::Quiet);
+    }
+
+    /// The phone the simulator runs: a 402×874 window whose safe areas leave this content rectangle.
+    ///
+    /// The host hands the shell a child `Ui` of exactly this rectangle, so a test that does the same
+    /// presses the geometry a thumb does — and the 420-point promise block the desktop card asks for
+    /// really is wider than the phone, which is how the clipped card in the screenshot happened.
+    const PHONE_SCREEN: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(402.0, 874.0));
+    const PHONE_CONTENT: Rect = Rect::from_min_max(pos2(0.0, 62.0), pos2(402.0, 840.0));
+
+    /// One frame of the whole shell on the phone. Returns the painting and the host-facing actions.
+    fn phone_frame(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(PHONE_SCREEN),
+                events,
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(PHONE_CONTENT));
+                    actions = show(&mut content, state, engine, thumbs);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        (output, actions)
+    }
+
+    /// A finger: move, press, release, and the frame after it. The dismissal a click makes is painted
+    /// by the frame after the release — the press animation asks the host for one — so the frame here
+    /// is what a phone shows a moment later, not a test-only courtesy.
+    fn phone_click(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        at: egui::Pos2,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let _ = phone_frame(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, actions) = phone_frame(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        (phone_frame(ctx, state, engine, thumbs, Vec::new()).0, actions)
+    }
+
+    /// The phone opens on a column its own width, with a thumb-sized action, and `Not now` works.
+    ///
+    /// The screenshot this replaces showed the desktop card clipped on both sides: a 420-point block
+    /// in a 402-point window, and a button row that started at the block's left edge. A screenshot
+    /// shows the words anyway, so this walks the painted text, requires every one of them inside the
+    /// phone, and then presses the quiet button through the shell the way the host does.
+    #[test]
+    fn the_phones_welcome_card_fits_the_window_and_its_not_now_button_dismisses_it() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-welcome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for needle in ["Welcome to Sortlens", "Your files stay put", "Add photos", "Not now"] {
+            let rect = label_at(&output, needle).unwrap_or_else(|| panic!("{needle} is painted"));
+            assert!(
+                rect.left() >= PHONE_CONTENT.left() - 0.5 && rect.right() <= PHONE_CONTENT.right() + 0.5,
+                "{needle} is painted inside the phone, not clipped at its edge: {rect:?}"
+            );
+        }
+        // The primary action is a 48-point row, not a caption that happens to be clickable.
+        let accent = Tokens::CHARCOAL.accent;
+        let button = all_shapes(&output)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == accent => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the phone paints one accent-filled button");
+        assert!(button.height() >= 44.0, "a thumb-sized primary action: {button:?}");
+        assert!(button.width() >= 300.0, "and the width of the phone, not a caption: {button:?}");
+
+        let at = label_at(&output, "Not now").expect("the card paints Not now").center();
+        let (after, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(state.welcome_dismissed, "a press on Not now is a press on the card (at {at:?})");
+        assert!(
+            label_at(&after, "Welcome to Sortlens").is_none(),
+            "and the dismissed card is not painted again"
+        );
+        assert!(
+            label_at(&after, "No photos yet").is_some(),
+            "the quiet phone library still says how to get photos in"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `Add photos` is the phone's one action, and it asks the host for the phone's photo folders.
+    #[test]
+    fn the_phones_add_photos_button_asks_for_the_phones_photo_folders() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let at = label_at(&output, "Add photos").expect("the card offers the action").center();
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::PickFolder),
+            "Add photos reads the phone's photo roots instead of opening a desktop folder dialog: {actions:?}"
+        );
+        assert!(!state.welcome_dismissed, "adding photos is not dismissing the card");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dismissing the card must not leave a phone with no way to add photos at all: a phone has no
+    /// toolbar, so the quiet library keeps the action the desktop keeps in its toolbar.
+    #[test]
+    fn a_phone_that_dismissed_the_card_still_has_a_way_to_add_photos() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.welcome_dismissed = true;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            label_at(&output, "Welcome to Sortlens").is_none(),
+            "the dismissed card stays dismissed"
+        );
+        assert!(label_at(&output, "No photos yet").is_some(), "the quiet phone says what it is");
+        let at = label_at(&output, "Add photos").expect("and still offers the action").center();
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::PickFolder),
+            "the quiet action is the same one: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone's bar is a row a thumb can reach, and `More` still holds every destination.
+    ///
+    /// What this replaces: at 402 points the desktop bar collapsed into one dropdown naming the current
+    /// destination, beside a rating pill, a help glyph and (until it collapsed) nine labelled tabs — the
+    /// desktop's bar wearing a phone. The phone's row is four fingertip destinations plus `More`, which
+    /// opens the same nine-item list, so no destination is lost by the phone's shape.
+    #[test]
+    fn the_phones_bar_is_a_thumb_row_that_still_reaches_every_destination() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-bar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+
+        // Every tab's word is painted in the bar at the foot of the phone, not somewhere in the canvas.
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        for word in ["Library", "For You", "Cull", "Insights", "More"] {
+            let rect = word_rects(&output, word)
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .unwrap_or_else(|| panic!("{word} is a word in the phone's bar"));
+            assert!(
+                rect.top() >= bar_top && rect.bottom() <= PHONE_CONTENT.bottom() + 0.5,
+                "{word} is painted inside the bar: {rect:?}"
+            );
+        }
+        // The chosen destination is a fingertip's target, not a caption: the selected tab's fill is
+        // taller than the 44-point minimum a thumb needs.
+        let selected = all_shapes(&output)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == Tokens::CHARCOAL.selection => Some(rect.rect),
+                _ => None,
+            })
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("the current destination is painted as chosen");
+        assert!(selected.height() >= 44.0, "a tab a thumb can hit: {selected:?}");
+
+        // A tap on a destination changes the destination.
+        let at = word_rects(&output, "For You")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("For You is a tab")
+            .center();
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(state.view, View::ForYou, "the tab opens its destination");
+
+        // And `More` still lists every destination — the five the row leaves out included.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&output, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let (after, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus"] {
+            assert!(label_at(&after, word).is_some(), "the menu behind More still holds {word}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's `More` menu is not nested inside the button that opens it.
+    ///
+    /// egui parents a popup's accessibility node under its trigger. That is fine on the desktop,
+    /// but `accesskit_ios` makes any node with a click action a leaf `UIAccessibilityElement`,
+    /// so every descendant of `More` is hidden from VoiceOver. The menu is built without that
+    /// parent: its rows stay reachable from the window, and no button sits above the menu.
+    #[test]
+    fn the_phones_more_menu_reaches_the_ios_accessibility_tree() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-more-accesskit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&output, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (after, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let update = after
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("the phone's frame publishes an accessibility tree");
+
+        let (menu_id, _) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::Menu)
+            .expect("More's menu is in the tree");
+
+        // This is the parent chain `accesskit_ios` filters on: a node with a click or focus
+        // action is a leaf, so anything below one is never exposed to VoiceOver.
+        let action_leaf = |node: &egui::accesskit::Node| {
+            node.supports_action(egui::accesskit::Action::Click) || node.supports_action(egui::accesskit::Action::Focus)
+        };
+        let (_, menu_node) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| id == menu_id)
+            .expect("the menu node is in the update");
+        assert!(!action_leaf(menu_node), "the menu itself must be a container, not an action leaf");
+        let mut cur = *menu_id;
+        while let Some((parent_id, parent)) = update.nodes.iter().find(|(_, node)| node.children().contains(&cur)) {
+            assert!(
+                !action_leaf(parent),
+                "the menu hangs below an action leaf ({:?}), which iOS never opens",
+                parent.role()
+            );
+            cur = *parent_id;
+        }
+
+        // The rows are reachable from the window root, not orphaned in the update.
+        let root = update.tree.as_ref().expect("the update names its tree").root;
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) {
+                stack.extend(node.children().iter().copied());
+            }
+        }
+        assert!(seen.contains(menu_id), "the menu is reachable from the window");
+        let labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(id, _)| seen.contains(id))
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus"] {
+            assert!(labels.iter().any(|label| label == word), "the menu names {word}: {labels:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every name a screen reader could reach from the window root in this frame.
+    ///
+    /// iOS never opens a node that carries a click or focus action: `accesskit_ios` makes it a leaf
+    /// `UIAccessibilityElement`, so a label painted inside one is invisible to VoiceOver even though it
+    /// is on the glass (that is how `More`'s rows were lost). This walks the published tree under the same
+    /// rule, so a test cannot pass on a name that hangs below a button.
+    fn spoken_labels(output: &egui::FullOutput) -> Vec<String> {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        let action_leaf = |node: &egui::accesskit::Node| {
+            node.supports_action(egui::accesskit::Action::Click) || node.supports_action(egui::accesskit::Action::Focus)
+        };
+        let mut reached = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![update.tree.as_ref().map_or(egui::accesskit::NodeId(0), |tree| tree.root)];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                continue;
+            };
+            if let Some(label) = node.label() {
+                reached.push(label.to_owned());
+            }
+            if action_leaf(node) {
+                continue;
+            }
+            stack.extend(node.children().iter().copied());
+        }
+        reached
+    }
+
+    /// The node a screen reader would reach under `label`, walked the same way as [`spoken_labels`].
+    fn spoken_node<'a>(output: &'a egui::FullOutput, label: &str) -> Option<&'a egui::accesskit::Node> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        let action_leaf = |node: &egui::accesskit::Node| {
+            node.supports_action(egui::accesskit::Action::Click) || node.supports_action(egui::accesskit::Action::Focus)
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![update.tree.as_ref().map_or(egui::accesskit::NodeId(0), |tree| tree.root)];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) else {
+                continue;
+            };
+            if node.label() == Some(label) {
+                return Some(node);
+            }
+            if action_leaf(node) {
+                continue;
+            }
+            stack.extend(node.children().iter().copied());
+        }
+        None
+    }
+
+    /// What just happened is spoken, from the toast and from the bell's history.
+    ///
+    /// The sentence was painted but never published, so VoiceOver read the screen as if the import had
+    /// said nothing — the phone's whole report of what it read from a library. The toast is the transient
+    /// half (four seconds); the bell's rows are the half a person can come back to.
+    #[test]
+    fn the_phones_notices_reach_the_ios_accessibility_tree() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-notice-accesskit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let sentence = "Imported 120 of 139 photo(s)";
+        state.notice_problem(sentence);
+        // A toast's area is invisible on the frame it is first laid out — egui measures before it
+        // paints — so the frame a person reads is the one after the raise, exactly as on the phone.
+        let _sizing = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        assert!(
+            spoken.iter().any(|label| label == sentence),
+            "the toast is in the tree, not only on the glass: {spoken:?}"
+        );
+        // A live region is what makes VoiceOver say it without being asked; a label that is merely
+        // in the tree is silent until someone navigates onto it, which a four-second toast never gets.
+        let toast = spoken_node(&output, sentence).expect("the toast is a node");
+        assert_eq!(toast.live(), Some(egui::accesskit::Live::Polite), "the toast is announced politely");
+
+        // Four seconds later the toast is gone and only the bell still holds the sentence. Ask for the
+        // frame after the popover opens: a window is invisible on the frame it is first measured.
+        state.notice = None;
+        state.bell_open = true;
+        let _sizing = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (after, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&after);
+        assert!(
+            spoken.iter().any(|label| label == sentence),
+            "the bell's newest row is spoken with the toast gone: {spoken:?}"
+        );
+        let age = notice_age(0);
+        assert!(spoken.contains(&age), "and its age is a row of its own ({age:?}): {spoken:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's `More` menu offers the next page of the Photos library only while the host says
+    /// one exists, and pressing it asks the host for that page as an action.
+    ///
+    /// The page is the host's work: a phone without PhotoKit, or at the end of its library, must not
+    /// show a promise the shell cannot keep, and a tap must be a request rather than a side effect.
+    #[test]
+    fn the_phones_more_menu_offers_more_photos_only_when_the_host_has_them() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-more-photos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&output, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (closed, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        assert!(
+            label_at(&closed, "Load more photos").is_none(),
+            "the menu offers a page the host does not hold"
+        );
+
+        state.photo_more = true;
+        let (opened, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let row = label_at(&opened, "Load more photos")
+            .expect("the row appears when the host holds another page")
+            .center();
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, row);
+        assert!(
+            actions.contains(&Action::LoadMorePhotos),
+            "the row asks the host for the page instead of importing itself: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's `More` menu offers `Reload library` when PhotoKit reported that the Photos
+    /// library changed, beside the older page rather than instead of it.
+    ///
+    /// A photo taken or imported in another app must be reachable without closing Sortlens, and the
+    /// pages paging had already reached must not disappear behind the newer offer. A page in flight
+    /// is still the one row that matters: stopping it comes first, because a reload during a page
+    /// would be a second export the host would have to refuse.
+    #[test]
+    fn the_phones_more_menu_offers_a_reload_when_the_library_changed() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-reload-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+
+        // The menu is opened once and repainted as the host's answer changes, the way it is while a
+        // page runs: every frame below sees the same open menu with the rows the host's flags name.
+        let (opened, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        assert!(
+            label_at(&opened, "Reload library").is_none(),
+            "the library has not changed, so there is nothing to reload"
+        );
+
+        // A change and another page at once: both rows, the newer one first, and neither hides the
+        // other.
+        state.photo_changed = true;
+        state.photo_more = true;
+        let (both, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let reload = label_at(&both, "Reload library")
+            .expect("the row appears when PhotoKit says the library changed")
+            .center();
+        let older = label_at(&both, "Load more photos")
+            .expect("the photos paging had already reached are still offered beside the newer ones")
+            .center();
+        assert!(
+            reload.y < older.y,
+            "the newest photos are offered above the older page: {reload:?} vs {older:?}"
+        );
+
+        // A page is being read: the row that stops it is the offer, and a reload waits for it.
+        state.photo_importing = true;
+        let (busy, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            label_at(&busy, "Reload library").is_none(),
+            "a reload during a page would be a second export the host would refuse"
+        );
+        assert!(
+            label_at(&busy, "Cancel import").is_some(),
+            "the running page is what can be acted on"
+        );
+
+        // The page is done and the change is still unanswered: the reload row is the tap, and it is
+        // a request rather than an import the shell performs itself.
+        state.photo_importing = false;
+        let (settled, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let reload = label_at(&settled, "Reload library")
+            .expect("the row waits while a page runs and comes back when it ends")
+            .center();
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, reload);
+        assert!(
+            actions.contains(&Action::ReloadPhotoLibrary),
+            "the row asks the host for the newest page instead of reading it itself: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the host is reading a page, the phone's `More` menu offers `Cancel import` in place
+    /// of the next page, and the tap is a request the host can honour.
+    ///
+    /// A page of a large library can take a while, so the useful row at that moment is the one that
+    /// stops it. A page in flight must not also promise another one, and the shell still only asks:
+    /// the host owns the export, the cursor and the cache.
+    #[test]
+    fn the_phones_more_menu_offers_cancel_while_the_host_is_importing() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-cancel-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // Nothing running, nothing held: neither row appears.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&output, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (closed, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        assert!(label_at(&closed, "Cancel import").is_none(), "there is no import to stop");
+
+        // A page is running and the host also holds another one: stopping is the row that matters.
+        state.photo_importing = true;
+        state.photo_more = true;
+        let (opened, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            label_at(&opened, "Load more photos").is_none(),
+            "a page already in flight is not also an offer of another"
+        );
+        let row = label_at(&opened, "Cancel import")
+            .expect("the row appears while the host is reading a page")
+            .center();
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, row);
+        assert!(
+            actions.contains(&Action::CancelPhotoImport),
+            "the row asks the host to stop the page instead of stopping it itself: {actions:?}"
+        );
+
+        // Once the host has collected the page, the next-page row comes back if it holds one. The
+        // cancel tap closed the menu, so the bar is opened again the way a person would.
+        state.photo_importing = false;
+        let (settled, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(label_at(&settled, "Cancel import").is_none(), "the page is no longer running");
+        let more = word_rects(&settled, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (reopened, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        assert!(
+            label_at(&reopened, "Load more photos").is_some(),
+            "the next page is offered again once the host is idle"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The three Welcome promises start with the icon set's own glyphs, aligned in one column.
@@ -26376,6 +27439,47 @@ mod tests {
             );
         }
 
+        // A phone's window is the whole screen but its content stops above the home indicator.
+        // The shell must place the message above the bar *and* out of that reserved strip: the
+        // window-bottom anchor that suits a desktop put it 22 points inside the bar here.
+        let phone = Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0));
+        let content = Rect::from_min_max(pos2(0.0, 62.0), pos2(390.0, 810.0));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.notice("Selected 2 photos");
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let mut settled = None;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(phone),
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                        let _ = show(&mut content_ui, &mut state, &mut engine, &mut thumbs);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            settled = Some(output);
+        }
+        let output = settled.expect("two frames were painted");
+        let toast = label_at(&output, "Selected 2 photos").expect("the phone paints the message");
+        let bar_top = content.max.y - tokens.bottom_bar_h;
+        assert!(
+            toast.bottom() <= bar_top,
+            "on the phone the message ({toast:?}) reaches into the bar, whose top is {bar_top}"
+        );
+        assert!(
+            toast.bottom() <= content.max.y,
+            "the message ({toast:?}) stays out of the home-indicator strip, which begins at {}",
+            content.max.y
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -27318,16 +28422,20 @@ mod tests {
         let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
 
         // The bar's glyphs, left to right, with the app mark left out: the mark is the only picture at the reading
-        // edge, and the field that takes the glyphs' room is text, not a picture.
+        // edge, and the field that takes the glyphs' room is text, not a picture. Search is the last thing the bar
+        // adds (so the leftmost of the trailing group), then the sidebar and the inspector follow it.
         let mut glyphs: Vec<Rect> = painted_pictures(&painted)
             .into_iter()
             .filter(|rect| rect.center().y < Tokens::CHARCOAL.top_bar_h && rect.left() > 40.0)
             .collect();
         glyphs.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        assert!(glyphs.len() >= 2, "a phone keeps a glyph for each dock: {glyphs:?}");
+        assert!(
+            glyphs.len() >= 3,
+            "a phone keeps a search glyph and a glyph for each dock: {glyphs:?}"
+        );
 
-        click_shell(&ctx, phone, glyphs[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(state.left_open, "the second glyph from the reading edge brings the sidebar back");
+        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.left_open, "the sidebar glyph brings the sidebar back");
         assert!(
             !state.right_open,
             "and the inspector it would have shared the screen with stays away"
@@ -27338,16 +28446,99 @@ mod tests {
             "the sidebar is painted, not merely ticked"
         );
 
-        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        click_shell(&ctx, phone, glyphs[2].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(state.right_open, "the next glyph brings the inspector back");
         assert_eq!(state.right_tab, RightTab::Details, "on the question it was left on");
         assert!(!state.left_open, "and the sidebar makes way for it");
 
-        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        click_shell(&ctx, phone, glyphs[2].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(
             !state.right_open,
             "the same glyph puts it away again, which is the only close button it needs"
         );
+        assert!(actions.is_empty(), "none of this asks the host for anything");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's search is a screen, not a sliver in the bar: the glyph opens one field the width
+    /// of the phone, typing lands in it, and Cancel puts the screen away and clears the query.
+    #[test]
+    fn the_phone_opens_a_full_width_search_field_that_cancel_clears() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        // A folder that already remembers a search: Cancel must abandon the phone's query without
+        // erasing that mark, which the field's focus loss would otherwise write before the click.
+        let root = dir.join("Photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let root_text = root.to_string_lossy().to_string();
+        let key = sortlens_engine::folder_key(&root_text);
+        let mut mark = engine.folder_mark(&key);
+        mark.search = Some("beach".into());
+        engine.set_folder_mark(&root_text, mark).expect("remembered search");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.root = Some(root_text);
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.narrow, "390 points is a phone");
+        assert!(!state.phone_search, "the search screen is not up until it is asked for");
+        assert!(
+            label_at(&painted, "Search photos").is_none(),
+            "the bar on a phone has no room for the field, which is why the glyph exists"
+        );
+
+        // The search glyph is the last thing the bar adds, so it is the leftmost of the trailing group.
+        let mut glyphs: Vec<Rect> = painted_pictures(&painted)
+            .into_iter()
+            .filter(|rect| rect.center().y < Tokens::CHARCOAL.top_bar_h && rect.left() > 40.0)
+            .collect();
+        glyphs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let glyph = *glyphs.first().expect("the bar carries a search glyph");
+        click_shell(&ctx, phone, glyph.center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.phone_search, "the glyph opens the search screen");
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let field = state.palette_anchor.expect("the screen records where its field is");
+        assert!(
+            field.width() >= 250.0,
+            "the field is the width of the phone less Cancel, not a sliver: {field:?}"
+        );
+        assert!(field.top() < PHONE_SEARCH_BAR_H, "the field lives in the search bar: {field:?}");
+        let cancel = label_at(&painted, "Cancel").expect("the screen has a way out");
+
+        // Typing lands in the field without another tap: the glyph asked for the caret.
+        let mut frame = |state: &mut UiState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), phone)),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(ui, state, &mut engine, &mut thumbs);
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut state, vec![egui::Event::Text("beach".into())]);
+        assert_eq!(state.search, "beach", "the phone's field is the one the keyboard reaches");
+
+        click_shell(&ctx, phone, cancel.center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(!state.phone_search, "Cancel puts the screen away");
+        assert!(state.search.is_empty(), "and clears the query it carried");
+        assert!(state.library_search.is_empty(), "with nothing remembered from it");
+        assert_eq!(
+            engine.folder_mark(&key).search.as_deref(),
+            Some("beach"),
+            "Cancel abandons the query instead of writing it over the folder's remembered search"
+        );
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(label_at(&painted, "Cancel").is_none(), "the bar is back, not the screen");
         assert!(actions.is_empty(), "none of this asks the host for anything");
         let _ = std::fs::remove_dir_all(&dir);
     }

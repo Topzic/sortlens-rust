@@ -52,6 +52,7 @@ scripts and AI agents.
 | [`docs/UX.md`](docs/UX.md) | The five surfaces, every screen, information architecture, keyboard map, themes, accessibility |
 | [`docs/USER_TESTING.md`](docs/USER_TESTING.md) | Click-through user stories for the live window, and the interface-polish stories that follow them |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Checkbox tracker per milestone, acceptance demos, backlog |
+| [`docs/MOBILE_PLAN.md`](docs/MOBILE_PLAN.md) | The phone-first replacement: evidence and limits, M0–M10 gates, and the current slice |
 | Fonts | egui's own faces by default; craft-fonts fallbacks when `CRAFT_FONTS_DIR` is set (see below) |
 | [`docs/TOOLING.md`](docs/TOOLING.md) | Deep audit: getartcraft.com, craft-libs, craft-fonts, craft-extensions, rustup, and the Sortlens repo |
 | [`docs/BEHAVIOUR.md`](docs/BEHAVIOUR.md) | Normative contracts: cull states, delete modes, XMP, scan identity, previews, crash safety |

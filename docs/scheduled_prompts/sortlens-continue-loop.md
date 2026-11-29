@@ -5,11 +5,11 @@ This file is the in-repo contract for the recurring scheduled task the owner cal
 DeepSeek Harness MCP scheduler used the same lease id). Reproduce the prompt body
 below into the scheduler's `prompt` field whenever the task is re-created; if the
 task is recreated with a new lease id, update the "Lease note" at the bottom of
-`docs/CHECKPOINT.md` to point at the new id, and replace the lease id here.
+`CHECKPOINT.md` to point at the new id, and replace the lease id here.
 
 ## Identity
 
-- **Title:** Sortlens: phone replacement loop (a.k.a. the continuous coder)
+- **Title:** Sortlens: build the phone replacement (a.k.a. the continuous coder)
 - **Lease id (live):** `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
 - **Stale lease ids:** `scheduled-task:command:mcp:c79b9a35-…:schedule-task:sortlens-continue-loop` — do not use.
 - **Cadence:** roughly every 30–60 minutes; the loop is bounded to one vertical
@@ -20,20 +20,23 @@ task is recreated with a new lease id, update the "Lease note" at the bottom of
 
 ## What changed in this revision
 
-The prompt that lived only in the scheduler kept updating `docs/MOBILE_PLAN.md`
-locally but never told the agent to commit, and the loop's exit path left the
-task disabled. As a result the doc accumulated correct content in the working
-tree but never landed in git, and the next tick could not pick up "what changed
-last run" from the repo. This revision:
+The earlier revision landed the commit-and-push rules in this file, but the
+**live scheduler prompt never received them**. It still told the agent "Do not
+commit or push unless the requested slice is isolated and clearly your work",
+so ticks kept writing `docs/MOBILE_PLAN.md` and phone source into the working
+tree and left it there. This revision:
 
 1. Makes the commit-and-push step **mandatory** and the last action of every
-   tick, before re-enabling the lease.
+   tick, before re-enabling the lease, and names it as the loop's deliverable.
 2. Tells the agent explicitly that `docs/MOBILE_PLAN.md` must be in git at the
    end of the tick and to add it on the first tick if it is still untracked.
-3. Keeps the existing safety, security and execution rules (lease, agent
+3. Adds a privacy rule: no Apple ID, Team ID, signing identity, provisioning
+   profile, device UDID/serial, real photo library or personal home path in a
+   commit; use `~` and disposable fixtures in committed text.
+4. Sanitizes the handoff path in this contract to `~/Documents/…` so the
+   scheduler no longer reproduces the owner's home directory.
+5. Keeps the existing safety, security and execution rules (lease, agent
    coordination, PhotoKit, simulated testing only, no signing credentials).
-4. Stops the "leave the task disabled on exit" pattern; disabled is now reserved
-   for the genuine "I cannot leave the tree clean" case named in STEP LAST.
 
 ## Prompt body (paste verbatim into the scheduler)
 
@@ -42,17 +45,17 @@ Work on the Rust-based Sortlens phone replacement requested by the owner,
 following docs/MOBILE_PLAN.md and SL-J10 in docs/ROADMAP.md. One bounded,
 tested vertical slice per run; this is implementation, not just a status
 report. The user's screenshots are design references; the handoff project at
-/Users/iancunningham/Documents/sortlens-mac-handoff-20260504-190347-main is the
-feature source but was inaccessible under macOS privacy restrictions. First
-check if it is accessible; if yes, audit real behavior and complete M0's
-evidence-backed parity matrix. If not, do not invent parity: report the
-exact OS error and make independent M1 platform/host progress instead. After
-M0, work through the plan in dependency order. Ship a dedicated phone-first
-experience, not the desktop shell squeezed onto a phone; preserve the Rust
-shared engine, data safety, Android and desktop behavior.
+~/Documents/sortlens-mac-handoff-20260504-190347-main is the feature source
+but was inaccessible under macOS privacy restrictions. First check if it is
+accessible; if yes, audit real behavior and complete M0's evidence-backed
+parity matrix. If not, do not invent parity: report the exact OS error and
+make independent M1 platform/host progress instead. After M0, work through
+the plan in dependency order. Ship a dedicated phone-first experience, not
+the desktop shell squeezed onto a phone; preserve the Rust shared engine,
+data safety, Android and desktop behavior.
 
 LEASE: STEP 0, before any other work: call list_scheduled_tasks and locate
-this exact task — `Sortlens: phone replacement loop` — whose id is
+this exact task — `Sortlens: build the phone replacement` — whose id is
 `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`.
 Disable it with update_scheduled_task enabled=false so a second tick cannot
 start while this one walks the plan. If the disable fails, stop; do not walk
@@ -66,19 +69,23 @@ uncommitted files. Existing apps/sortlens-mobile/src/entry.rs has an
 uncommitted iOS GPU-limits fix and other agents own other uncommitted slices
 in this tree; preserve and inspect them, and avoid editing anything whose
 ownership is unclear. If an active agent overlaps the intended slice,
-coordinate and choose a non-overlapping slice; silence is not agreement. Do
-not commit or push another agent's work — only commit work this tick
+coordinate and choose a non-overlapping slice; silence is not agreement.
+Do not commit or push another agent's work — only commit work this tick
 actually produced (the test, the slice, the doc delta, the CHECKPOINT entry
 and any other files this slice genuinely owns). The lease knows nothing
 about file ownership, so this rule is yours to enforce.
 
-SECURITY: the current remote code is plain HTTP with bearer tokens in phone
-settings. Never expose it to the public Internet, port-forward it, send
-credentials to an untrusted service, or claim secure access from anywhere.
-Secure transport, authenticated server identity, protected credential
-storage, revocation and network/deployment tests are explicit M8
-requirements. Avoid real user credentials and libraries in testing. Don't
-ask the user to paste secrets in chat.
+PRIVACY AND SECURITY: never commit Apple or personal information. That means
+no Apple ID, Apple Developer Team ID, signing identity or certificate,
+provisioning profile, device UDID or serial number, real photo library, real
+device app data, or personal home-directory path. Keep signing identities and
+profiles out of the repo, write `~` or a placeholder instead of `/Users/<name>`,
+and use disposable fixtures rather than the owner's photos. The current remote
+code is plain HTTP with bearer tokens in phone settings: never expose it to the
+public Internet, port-forward it, send credentials to an untrusted service, or
+claim secure access from anywhere. Secure transport, authenticated server
+identity, protected credential storage, revocation and network/deployment tests
+are explicit M8 requirements. Don't ask the user to paste secrets in chat.
 
 EXECUTION: read docs/MOBILE_PLAN.md and the git status, not screenshots,
 for the source of truth. Probe Xcode, simulator, devices and signing
@@ -100,23 +107,25 @@ DOC UPDATES — required every tick:
   corresponding numbered entry; CHECKPOINT entries are reserved for the
   tick that owns the slice and the gates that prove it.
 
-COMMIT AND PUSH — the heart of this revision:
-- Every tick that changed code, tests or docs must end with the changes
+COMMIT AND PUSH — mandatory every tick, the last action before the lease
+returns. This is the phone loop's deliverable:
+- Every tick that changed code, tests or docs must end with those changes
   committed on the current branch and pushed to origin, with `git push`
-  exit 0 confirmed. A slice that exists only in the working tree is not
-  finished, and the next tick will re-do it.
-- The first commit of this loop's lifetime must include `docs/MOBILE_PLAN.md`
-  (this file currently sits untracked in the working tree); commit it on
-  its own as the bootstrap commit if no other slice is ready, so the agent
-  has a tracked starting point.
-- Commit messages: "ci: …" or "fix: …" or "feat: …", in the repo's
+  exit 0 confirmed and `git log -1` showing the commit on the branch. A
+  slice that exists only in the working tree is not finished, and the next
+  tick will re-do it. The loop previously kept writing docs/MOBILE_PLAN.md
+  locally and never committed it; do not repeat that.
+- Phone, iOS, Android, shared UI, xtask and docs changes all belong in the
+  tick's commit. A tick that changed phone code and committed only docs has
+  not shipped.
+- Stage only the files this tick owns. Do not `git add -A`, do not commit
+  another agent's uncommitted work, and never force a clean tree.
+- Commit messages: "ci: …", "fix: …" or "feat: …", in the repo's
   established voice, naming the slice and the failing-then-passing test.
-- Do not commit other agents' uncommitted work; if it sits in git status,
-  leave it alone and proceed only with work this tick owns. If only
-  other agents' work is dirty and you have no own slice to ship, commit
-  nothing and report the overlap to the user.
 - Push to the configured remote (origin). If `git push` returns a
   non-fast-forward error, stop and report it; do not `--force`.
+- If only other agents' work is dirty and you produced no slice, commit
+  nothing and report the overlap to the user.
 
 END OF TICK (always):
 1. `git status` clean for files this tick owns. Other agents' files may
@@ -127,7 +136,7 @@ END OF TICK (always):
    enabled=true. Verify the result has a nextRunAt. Do this before your
    final reply, even when the tick only shipped docs.
 4. Leave the task disabled only when you cannot leave a clean tree this
-   tick owns (a stalled build, a force-push you cannot avoid, an external
+   tick owns (a stalled build, a push you cannot avoid, an external
    blocker). When you do, state the exact reason in the final reply.
 
 Finish by reporting the slice, tests, gates, files, push confirmation and
@@ -139,7 +148,9 @@ interruption; do not erase prior work.
 
 1. Update this file in the same commit that justifies the change (a behaviour
    change in the doc, a new safety rule, a new commit policy, etc.).
-2. Re-apply the new "Prompt body" verbatim to the MCP scheduler.
+2. Re-apply the new "Prompt body" verbatim to the MCP scheduler. If the live
+   prompt and this file disagree, the live prompt wins until it is re-applied —
+   which is exactly how the commit rule went missing once.
 3. Update the "Lease note" at the bottom of `CHECKPOINT.md` if the lease id,
    title or re-enable rule moved.
 4. Note the change in the next CHECKPOINT entry that ships work.

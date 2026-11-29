@@ -57,6 +57,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("pin", include_bytes!("../../../assets/icons/pin.svg")),
     ("reject", include_bytes!("../../../assets/icons/reject.svg")),
     ("rows", include_bytes!("../../../assets/icons/rows.svg")),
+    ("search", include_bytes!("../../../assets/icons/search.svg")),
     ("similar", include_bytes!("../../../assets/icons/similar.svg")),
     ("sliders", include_bytes!("../../../assets/icons/sliders.svg")),
     ("sparkle", include_bytes!("../../../assets/icons/sparkle.svg")),
@@ -144,6 +145,8 @@ pub enum Icon {
     Export,
     /// The media kind filter.
     Film,
+    /// Finding a photograph by name.
+    Search,
     /// The filter bar and its active count.
     Funnel,
     /// Edited photos.
@@ -158,7 +161,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
@@ -190,6 +193,7 @@ impl Icon {
         Self::Pin,
         Self::Reject,
         Self::Rows,
+        Self::Search,
         Self::Similar,
         Self::Sliders,
         Self::Sparkle,
@@ -236,6 +240,7 @@ impl Icon {
             Self::Pin => "pin",
             Self::Reject => "reject",
             Self::Rows => "rows",
+            Self::Search => "search",
             Self::Similar => "similar",
             Self::Sliders => "sliders",
             Self::Sparkle => "sparkle",

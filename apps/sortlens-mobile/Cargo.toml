@@ -29,6 +29,13 @@ eframe = { workspace = true }
 egui = { workspace = true }
 serde = { workspace = true }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+# VoiceOver: eframe's `accesskit` feature builds the AccessKit adapter for the window, and its iOS
+# backend (`accesskit_ios`) subclasses the view into a UIAccessibility element tree. It is iOS-only
+# because `accesskit_winit` rejects Android's native-activity backend: a workspace-wide enable hits
+# eframe's `compile_error!` and breaks the APK, so the Android table below must keep it out.
+eframe = { workspace = true, features = ["accesskit"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # The same version winit carries; the activity the host hands to `android_main`.
 android-activity = { version = "0.6", features = ["native-activity"] }
