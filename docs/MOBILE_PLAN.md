@@ -540,6 +540,26 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     receipt are still windows and one leaf each; the page is not yet modal in the tree (the bar and grid behind it
     remain reachable); the language radios still run off the right edge; a real device and a VoiceOver pass stay
     M10's.
+  - **Progress (2026-11-29, M2): the phone's record dialogs are pages, not windows.** Rename, the keyword rename,
+    the cull summary, the Batch applied receipt and the Moved receipt were still `egui::Window`s, and on iOS each
+    was one clickable leaf named after its title: `Save`, `Rename`, `Apply…`, `Keep culling`, `Discard`,
+    `Put them back` and `Done` were painted and unreachable to VoiceOver and Maestro. `crates/ui/src/shell.rs`
+    splits each into a caller and one shared body (`rename_body`, `tag_edit_body`, `summary_body`,
+    `receipt_body`, `move_receipt_body`) painted by the desktop window and the phone's `dialog_page` alike;
+    Cancel travels out as a flag rather than writing `state.tag_edit` from inside the body, and the summary's
+    `Keep culling`/`Discard`/`Jump to next` arms still write the page flag the caller then stores, so a thumb's
+    dismissal is not overwritten by the body. Test:
+    `the_phones_rename_keyword_summary_and_receipts_are_pages_the_tree_can_read` opens all five on a 402×874
+    phone with AccessKit enabled, requires each title to be a `Heading` and no `Close window` strip, reaches
+    `Close`, `Save`, `Cancel`, `Rename`, `Apply…`, `Keep culling`, `Discard`, `Put them back`,
+    `Recently Deleted` and `Done` from the window root under `accesskit_ios`'s leaf rule, and presses `Close`
+    to shut each — which also proves the receipt's Close clears the engine's receipt. Red first: it panicked at
+    `Rename collection names Close: ["IMG_0003.jpg", …, "More", "Insights", "Sortlens"]` — the window had hidden
+    every control.
+    **Open:** the shortcut editor and the suggest sheet are still windows and one leaf each (the editor is owned
+    by its own widget, and the suggest sheet hosts a results list that wants a scroll viewport of its own, so
+    both need a considered split rather than this mechanical one); the page is not yet modal in the tree; the
+    language radios still run off the right edge; a real device and a VoiceOver pass stay M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -815,6 +835,24 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    being reachable; (iii) wrap the language radios, which still run off the page's right edge on one row;
    (iv) the phone's VoiceOver reading order and a real-device pass, which stay M10's. Anything M0 needs still
    waits on access to the handoff folder.
+   **2026-11-29 (M2, record dialogs):** the handoff folder still answers `ls:
+   ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM), so M0
+   remains blocked and its parity matrix stays unwritten; this tick did not invent one. Rename, the keyword
+   rename, the cull summary, the Batch applied receipt and the Moved receipt now paint through the shared
+   `dialog_page` on a narrow screen, each with one body its desktop window also paints, so `Save`, `Rename`,
+   `Apply…`, `Keep culling`, `Discard`, `Put them back` and `Done` are elements the iOS tree reaches (M2
+   progress above). The next tickets in order: (i) the two remaining windows — the shortcut editor and the suggest
+   sheet — need the same page/body split, with the editor's own widget and the sheet's results viewport
+   considered rather than copied mechanically; (ii) make the open page modal in the tree so the bar and the grid
+   behind it stop being reachable; (iii) wrap the language radios, which still run off the page's right edge on
+   one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay M10's. Anything M0 needs
+   still waits on access to the handoff folder. Gates this tick: 313 `sortlens-ui` tests, `cargo clippy -p
+   sortlens-ui --all-targets -- -D warnings`, the fmt check, `cargo xtask ci`, `cargo xtask snapshot` (every
+   published output unchanged) and `cargo xtask mobile ios`. Not run: `cargo xtask mobile android` (this Mac has
+   no Android NDK) and `cargo xtask screenshots` (the known font-gap failure, and no committed baseline shows a
+   phone dialog). Xcode 27.2 (27B52) and the booted iPhone 17 simulator (iOS 27.0) are present; the paired
+   iPhone 15 is `unavailable` and one Apple Development identity exists, so the pages are verified in the tree
+   `accesskit_winit` hands to iOS, not in a device pass.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

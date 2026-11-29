@@ -11190,30 +11190,52 @@ fn rename_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
         return;
     };
     let mut open = true;
-    dialog_window(rename_title())
-        .collapsible(false)
-        .resizable(false)
-        .default_width(300.0)
-        .show(ui.ctx(), |ui| {
-            let field = ui.add(TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
-            field.request_focus();
-            let entered = ui.input(|input| input.key_pressed(Key::Enter));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if (ui.button(tl!("Save")).clicked() || entered) && !name.trim().is_empty() {
-                    match engine.rename_collection(id, &name) {
-                        Ok(()) => state.notice(renamed_notice(name.trim())),
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                    open = false;
-                }
-                if ui.button(tl!("Cancel")).clicked() {
-                    open = false;
-                }
-            });
-            let _ = t;
+    let mut save = false;
+    let mut cancel = false;
+    // A phone has no room for a floating window, and on iOS the window's own area is one leaf
+    // element that hides the field and both answers (see `dialog_page`). A narrow screen gets the
+    // page.
+    if state.narrow {
+        dialog_page(ui, t, rename_title(), "phone_rename", &mut open, |ui| {
+            rename_body(ui, &mut name, &mut save, &mut cancel);
         });
+    } else {
+        dialog_window(rename_title())
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ui.ctx(), |ui| {
+                rename_body(ui, &mut name, &mut save, &mut cancel);
+            });
+    }
+    if save && !name.trim().is_empty() {
+        match engine.rename_collection(id, &name) {
+            Ok(()) => state.notice(renamed_notice(name.trim())),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+        open = false;
+    }
+    if cancel {
+        open = false;
+    }
     state.rename_target = if open { Some((id, name)) } else { None };
+}
+
+/// The rename's field and its two answers, painted by the desktop window and the phone's page
+/// alike, so a phone row is never a copy that could drift from the desktop's.
+fn rename_body(ui: &mut Ui, name: &mut String, save: &mut bool, cancel: &mut bool) {
+    let field = ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY));
+    field.request_focus();
+    let entered = ui.input(|input| input.key_pressed(Key::Enter));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button(tl!("Save")).clicked() || entered {
+            *save = true;
+        }
+        if ui.button(tl!("Cancel")).clicked() {
+            *cancel = true;
+        }
+    });
 }
 
 /// The audit's headline, worded in the interface language from the catalog's own piece.
@@ -11564,46 +11586,22 @@ fn move_receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &En
     let mut open = true;
     let mut put_back = false;
     let mut done = false;
-    dialog_window(tl!("Moved"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(360.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(move_receipt_headline(receipt)).size(13.0).strong());
-            ui.label(
-                RichText::new(tl!("Ratings, labels and keywords travelled with the files."))
-                    .size(10.5)
-                    .color(t.text_muted),
-            );
-            ui.add_space(8.0);
-            for item in receipt.items.iter().take(4) {
-                ui.label(
-                    RichText::new(format!("{} → {}", item.old.rel, item.new.rel))
-                        .size(10.0)
-                        .color(t.text_faint),
-                );
-            }
-            if receipt.items.len() > 4 {
-                ui.label(
-                    RichText::new(crate::i18n::fmt(
-                        "and {n} more",
-                        &[("n", &format_count((receipt.items.len() - 4) as u64))],
-                    ))
-                    .size(10.0)
-                    .color(t.text_faint),
-                );
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new(tl!("Put them back")).size(12.0)).clicked() {
-                    put_back = true;
-                }
-                if ui.button(RichText::new(tl!("Done")).size(12.0)).clicked() {
-                    done = true;
-                }
-            });
+    // A phone has no room for a floating window, and on iOS the window's area is one leaf element
+    // that hides the file list and both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Moved"), "phone_move_receipt", &mut open, |ui| {
+            move_receipt_body(ui, t, receipt, &mut put_back, &mut done);
         });
+    } else {
+        dialog_window(tl!("Moved"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                move_receipt_body(ui, t, receipt, &mut put_back, &mut done);
+            });
+    }
     if put_back {
         actions.push(Action::UndoMove(id));
         done = true;
@@ -11611,6 +11609,44 @@ fn move_receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &En
     if done || !open {
         state.move_receipt = None;
     }
+}
+
+/// The Moved receipt's headline, file lines and two answers, on the desktop window and the phone's
+/// page alike.
+fn move_receipt_body(ui: &mut Ui, t: &Tokens, receipt: &sortlens_engine::moves::MoveReceipt, put_back: &mut bool, done: &mut bool) {
+    ui.label(RichText::new(move_receipt_headline(receipt)).size(13.0).strong());
+    ui.label(
+        RichText::new(tl!("Ratings, labels and keywords travelled with the files."))
+            .size(10.5)
+            .color(t.text_muted),
+    );
+    ui.add_space(8.0);
+    for item in receipt.items.iter().take(4) {
+        ui.label(
+            RichText::new(format!("{} → {}", item.old.rel, item.new.rel))
+                .size(10.0)
+                .color(t.text_faint),
+        );
+    }
+    if receipt.items.len() > 4 {
+        ui.label(
+            RichText::new(crate::i18n::fmt(
+                "and {n} more",
+                &[("n", &format_count((receipt.items.len() - 4) as u64))],
+            ))
+            .size(10.0)
+            .color(t.text_faint),
+        );
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.button(RichText::new(tl!("Put them back")).size(12.0)).clicked() {
+            *put_back = true;
+        }
+        if ui.button(RichText::new(tl!("Done")).size(12.0)).clicked() {
+            *done = true;
+        }
+    });
 }
 
 /// What happened recently, read from the op log.
@@ -12000,51 +12036,26 @@ fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
     let mut text = typing;
     let mut open = true;
     let mut commit = false;
-    dialog_window(tl!("Rename keyword"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(320.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "#{tag} appears on every photo it was added to.",
-                    &[("tag", &from)],
-                ))
-                .size(11.0)
-                .color(t.text_muted),
-            );
-            ui.add_space(6.0);
-            let field = ui.add(TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
-            field.request_focus();
-            if ui.input(|input| input.key_pressed(Key::Enter)) {
-                commit = true;
-            }
-            let exists = engine
-                .tag_vocabulary()
-                .into_iter()
-                .any(|(tag, _)| tag == text.trim().to_lowercase() && tag != from);
-            if exists {
-                ui.label(
-                    RichText::new(tl!("That keyword already exists; the two will be merged."))
-                        .size(10.5)
-                        .color(t.accent),
-                );
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let usable = !text.trim().is_empty() && text.trim() != from;
-                if ui
-                    .add_enabled(usable, Button::new(RichText::new(tl!("Rename")).size(12.0)))
-                    .clicked()
-                {
-                    commit = true;
-                }
-                if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
-                    state.tag_edit = None;
-                }
-            });
+    let mut cancel = false;
+    // A phone has no room for a floating window, and on iOS the window's area is one leaf element
+    // that hides the field and both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Rename keyword"), "phone_tag_edit", &mut open, |ui| {
+            tag_edit_body(ui, t, engine, &from, &mut text, &mut commit, &mut cancel);
         });
+    } else {
+        dialog_window(tl!("Rename keyword"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(320.0)
+            .show(ui.ctx(), |ui| {
+                tag_edit_body(ui, t, engine, &from, &mut text, &mut commit, &mut cancel);
+            });
+    }
+    if cancel {
+        open = false;
+    }
     if commit {
         match engine.rename_tag(&from, &text) {
             Ok(count) if count > 0 => {
@@ -12068,6 +12079,45 @@ fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
     } else {
         state.tag_edit = Some((from, text));
     }
+}
+
+/// The keyword rename's field and its two answers, on the desktop window and the phone's page alike.
+fn tag_edit_body(ui: &mut Ui, t: &Tokens, engine: &Engine, from: &str, text: &mut String, commit: &mut bool, cancel: &mut bool) {
+    ui.label(
+        RichText::new(crate::i18n::fmt("#{tag} appears on every photo it was added to.", &[("tag", from)]))
+            .size(11.0)
+            .color(t.text_muted),
+    );
+    ui.add_space(6.0);
+    let field = ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY));
+    field.request_focus();
+    if ui.input(|input| input.key_pressed(Key::Enter)) {
+        *commit = true;
+    }
+    let exists = engine
+        .tag_vocabulary()
+        .into_iter()
+        .any(|(tag, _)| tag == text.trim().to_lowercase() && tag != from);
+    if exists {
+        ui.label(
+            RichText::new(tl!("That keyword already exists; the two will be merged."))
+                .size(10.5)
+                .color(t.accent),
+        );
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let usable = !text.trim().is_empty() && text.trim() != from;
+        if ui
+            .add_enabled(usable, Button::new(RichText::new(tl!("Rename")).size(12.0)))
+            .clicked()
+        {
+            *commit = true;
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            *cancel = true;
+        }
+    });
 }
 
 /// The quit guard: what would be lost, and the two ways out.
@@ -12171,68 +12221,81 @@ fn summary_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Eng
     };
     let summary = session.summary();
     let mut open = state.summary_open;
-    dialog_window(tl!("Cull summary"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(340.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(cull_headline(&summary.headline_kind())).size(14.0).strong());
-            ui.add_space(8.0);
-            for (label, count) in [
-                (tl!("Picks"), summary.picks),
-                (tl!("Rejects"), summary.rejects),
-                (tl!("Deferred"), summary.deferred),
-                (tl!("Not judged"), summary.unjudged),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).size(11.5).color(t.text_muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format_count(count as u64)).size(11.5));
-                    });
-                });
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(cull_foot(summary.changed(), summary.deferred))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(summary.changed() > 0, Button::new(RichText::new(tl!("Apply…")).size(12.0)))
-                    .clicked()
-                {
-                    state.apply_open = true;
-                    state.summary_open = false;
-                }
-                if ui
-                    .add_enabled(summary.unjudged > 0, Button::new(RichText::new(tl!("Keep culling")).size(12.0)))
-                    .clicked()
-                {
-                    state.summary_open = false;
-                }
-                if ui
-                    .add_enabled(!summary.is_complete(), Button::new(RichText::new(tl!("Jump to next")).size(12.0)))
-                    .on_hover_text(tl!("Skip to the first photo without a decision"))
-                    .clicked()
-                {
-                    engine.cull_next_unjudged();
-                    state.summary_open = false;
-                }
-                if ui
-                    .button(RichText::new(tl!("Discard")).size(12.0))
-                    .on_hover_text(tl!("Drop every staged decision and restore the flags"))
-                    .clicked()
-                {
-                    engine.cull_clear();
-                    state.summary_open = false;
-                    state.notice(tl!("Cull discarded").to_string());
-                }
+    // A phone has no room for a floating window, and on iOS the window's area is one leaf element
+    // that hides every count and answer (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Cull summary"), "phone_summary", &mut open, |ui| {
+            summary_body(ui, state, t, engine, &summary);
+        });
+    } else {
+        dialog_window(tl!("Cull summary"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(340.0)
+            .show(ui.ctx(), |ui| {
+                summary_body(ui, state, t, engine, &summary);
+            });
+    }
+    state.summary_open = open;
+}
+
+/// The cull summary's counts and its four answers, on the desktop window and the phone's page alike.
+fn summary_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, summary: &sortlens_cull::Summary) {
+    ui.label(RichText::new(cull_headline(&summary.headline_kind())).size(14.0).strong());
+    ui.add_space(8.0);
+    for (label, count) in [
+        (tl!("Picks"), summary.picks),
+        (tl!("Rejects"), summary.rejects),
+        (tl!("Deferred"), summary.deferred),
+        (tl!("Not judged"), summary.unjudged),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(11.5).color(t.text_muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format_count(count as u64)).size(11.5));
             });
         });
-    state.summary_open = open;
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(cull_foot(summary.changed(), summary.deferred))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(summary.changed() > 0, Button::new(RichText::new(tl!("Apply…")).size(12.0)))
+            .clicked()
+        {
+            state.apply_open = true;
+            state.summary_open = false;
+        }
+        if ui
+            .add_enabled(summary.unjudged > 0, Button::new(RichText::new(tl!("Keep culling")).size(12.0)))
+            .clicked()
+        {
+            state.summary_open = false;
+        }
+        if ui
+            .add_enabled(!summary.is_complete(), Button::new(RichText::new(tl!("Jump to next")).size(12.0)))
+            .on_hover_text(tl!("Skip to the first photo without a decision"))
+            .clicked()
+        {
+            engine.cull_next_unjudged();
+            state.summary_open = false;
+        }
+        if ui
+            .button(RichText::new(tl!("Discard")).size(12.0))
+            .on_hover_text(tl!("Drop every staged decision and restore the flags"))
+            .clicked()
+        {
+            engine.cull_clear();
+            state.summary_open = false;
+            state.notice(tl!("Cull discarded").to_string());
+        }
+    });
 }
 
 /// The Batch applied receipt's headline in the reader's language, from the receipt's own piece —
@@ -12280,49 +12343,22 @@ fn receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Eng
     let mut restore = false;
     let mut show_bin = false;
     let mut done = false;
-    dialog_window(tl!("Batch applied"))
-        .open(&mut open)
-        .resizable(false)
-        .collapsible(false)
-        .default_width(360.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(receipt_headline(&receipt)).size(14.0).strong());
-            ui.label(RichText::new(receipt_detail(&receipt)).size(11.0).color(t.text_muted));
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "Batch {batch} · {n} file(s) kept on disk",
-                    &[("batch", &receipt.batch_id.to_string()), ("n", &format_count(receipt.kept as u64))],
-                ))
-                .size(10.5)
-                .color(t.text_faint),
-            );
-            if receipt.failed > 0 {
-                ui.label(
-                    RichText::new(crate::i18n::fmt(
-                        "{n} file(s) could not be handled",
-                        &[("n", &format_count(receipt.failed as u64))],
-                    ))
-                    .size(10.5)
-                    .color(t.reject),
-                );
-            }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(receipt.is_restorable(), Button::new(RichText::new(tl!("Put them back")).size(12.0)))
-                    .clicked()
-                {
-                    restore = true;
-                }
-                if ui.button(RichText::new(tl!("Recently Deleted")).size(12.0)).clicked() {
-                    show_bin = true;
-                }
-                if ui.button(RichText::new(tl!("Done")).size(12.0)).clicked() {
-                    done = true;
-                }
-            });
+    // A phone has no room for a floating window, and on iOS the window's area is one leaf element
+    // that hides every line and answer (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Batch applied"), "phone_receipt", &mut open, |ui| {
+            receipt_body(ui, t, &receipt, &mut restore, &mut show_bin, &mut done);
         });
+    } else {
+        dialog_window(tl!("Batch applied"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                receipt_body(ui, t, &receipt, &mut restore, &mut show_bin, &mut done);
+            });
+    }
     if restore {
         match engine.restore_batch(receipt.batch_id) {
             Ok(_) => {
@@ -12340,6 +12376,54 @@ fn receipt_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Eng
         engine.clear_receipt();
         state.receipt_open = false;
     }
+}
+
+/// The Batch applied receipt's lines and its three answers, on the desktop window and the phone's
+/// page alike.
+fn receipt_body(
+    ui: &mut Ui,
+    t: &Tokens,
+    receipt: &sortlens_engine::ApplyReceipt,
+    restore: &mut bool,
+    show_bin: &mut bool,
+    done: &mut bool,
+) {
+    ui.label(RichText::new(receipt_headline(receipt)).size(14.0).strong());
+    ui.label(RichText::new(receipt_detail(receipt)).size(11.0).color(t.text_muted));
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(crate::i18n::fmt(
+            "Batch {batch} · {n} file(s) kept on disk",
+            &[("batch", &receipt.batch_id.to_string()), ("n", &format_count(receipt.kept as u64))],
+        ))
+        .size(10.5)
+        .color(t.text_faint),
+    );
+    if receipt.failed > 0 {
+        ui.label(
+            RichText::new(crate::i18n::fmt(
+                "{n} file(s) could not be handled",
+                &[("n", &format_count(receipt.failed as u64))],
+            ))
+            .size(10.5)
+            .color(t.reject),
+        );
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(receipt.is_restorable(), Button::new(RichText::new(tl!("Put them back")).size(12.0)))
+            .clicked()
+        {
+            *restore = true;
+        }
+        if ui.button(RichText::new(tl!("Recently Deleted")).size(12.0)).clicked() {
+            *show_bin = true;
+        }
+        if ui.button(RichText::new(tl!("Done")).size(12.0)).clicked() {
+            *done = true;
+        }
+    });
 }
 
 fn settings_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
@@ -30632,6 +30716,163 @@ mod tests {
             phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
             assert!(!(case.is_open)(&state), "Close shuts {} (at {at:?})", case.title);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One phone page of the shell's record dialogs: a heading, not a window leaf, and every
+    /// control the dialog names reachable from the root under iOS's leaf rule.
+    fn assert_phone_page(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        title: &str,
+        controls: &[&str],
+        is_open: impl Fn(&UiState) -> bool,
+    ) {
+        let (output, _) = phone_frame(ctx, state, engine, thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        for control in controls {
+            assert!(spoken.iter().any(|label| label == control), "{title} names {control}: {spoken:?}");
+        }
+        let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+        let roles: Vec<egui::accesskit::Role> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(title))
+            .map(|(_, node)| node.role())
+            .collect();
+        assert!(
+            roles.contains(&egui::accesskit::Role::Heading),
+            "{title} is a page heading, not a window leaf: {roles:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Close window"),
+            "no desktop title strip on {title}: {spoken:?}"
+        );
+        let close = spoken_node(&output, "Close")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("{title} has a Close with bounds"));
+        assert!(
+            close.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && close.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+            "{title}'s Close is on the phone, not off its edge: {close:?}"
+        );
+        let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+        phone_click(ctx, state, engine, thumbs, at);
+        assert!(!is_open(state), "Close shuts {title} (at {at:?})");
+    }
+
+    /// The phone's rename, keyword rename, cull summary and both receipts are pages too.
+    ///
+    /// They were the last of the small `egui::Window` dialogs on a phone. `accesskit_ios`
+    /// publishes a window's area as one clickable leaf named after its title, so `Save`,
+    /// `Rename`, `Apply…`, `Put them back` and `Done` were painted and unreachable to VoiceOver
+    /// and to Maestro, which finds what the tree names. Each is opened on the 402×874 phone here,
+    /// its title required to be a `Heading` rather than a window leaf, its controls reached from
+    /// the root under that leaf rule, and the header's `Close` pressed to shut it.
+    #[test]
+    fn the_phones_rename_keyword_summary_and_receipts_are_pages_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-record-pages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-record-pages");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos are the cull");
+        engine.begin_cull(&ids).expect("cull");
+        engine.cull_decide(Decision::Pick);
+        engine.cull_decide(Decision::Reject);
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // Rename: the field and the two answers.
+        state.rename_target = Some((sortlens_core::CollectionId(1), "Summer".to_owned()));
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            rename_title(),
+            &["Close", "Save", "Cancel"],
+            |state| state.rename_target.is_some(),
+        );
+
+        // A keyword rename: the field, Rename and Cancel.
+        state.tag_edit = Some(("sky".to_owned(), "sky blue".to_owned()));
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            tl!("Rename keyword"),
+            &["Close", "Rename", "Cancel"],
+            |state| state.tag_edit.is_some(),
+        );
+
+        // The cull summary: its counts' rows, Apply…, Keep culling and Discard.
+        state.summary_open = true;
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            tl!("Cull summary"),
+            &["Close", "Apply…", "Keep culling", "Discard"],
+            |state| state.summary_open,
+        );
+
+        // Applying leaves a receipt: the Batch applied page, with its way back.
+        engine.cull_apply(sortlens_cull::trash::Mode::TagOnly).expect("apply");
+        assert!(engine.receipt().is_some(), "the apply left a receipt");
+        state.receipt_open = true;
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            tl!("Batch applied"),
+            &["Close", "Put them back", "Recently Deleted", "Done"],
+            |state| state.receipt_open,
+        );
+        assert!(engine.receipt().is_none(), "the page's Close clears the receipt");
+
+        // A move leaves its own receipt: the Moved page, with the way back.
+        let destination = dir.join("moved");
+        assert_eq!(engine.move_picks(&destination.to_string_lossy(), &ids[..1]).expect("move"), 1);
+        state.move_receipt = engine.move_receipts().last().map(|receipt| receipt.id);
+        assert!(state.move_receipt.is_some(), "the move left a receipt");
+        assert_phone_page(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            tl!("Moved"),
+            &["Close", "Put them back", "Done"],
+            |state| state.move_receipt.is_some(),
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2878,10 +2878,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     **Open:** the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move
     receipt are still windows; the page is not modal in the tree; the language radios run off the right edge; a
     real device and a VoiceOver pass stay M10's.
+  - **The phone's record dialogs are pages too (2026-11-29).** Rename, the keyword rename, the cull summary, the
+    Batch applied receipt and the Moved receipt were the next five `egui::Window`s; on iOS each was one clickable
+    leaf named after its title, so `Save`, `Rename`, `Apply…`, `Keep culling`, `Discard`, `Put them back`
+    and `Done` were painted and unreachable to VoiceOver and Maestro. `crates/ui/src/shell.rs` splits each into a
+    caller and one shared body (`rename_body`, `tag_edit_body`, `summary_body`, `receipt_body`,
+    `move_receipt_body`) painted by the desktop window and `dialog_page` alike; Cancel travels out as a flag
+    because the page writes its captured flag back after the body, and the summary's own arms still write that flag
+    rather than the state, so a thumb's dismissal is not overwritten. Test:
+    `the_phones_rename_keyword_summary_and_receipts_are_pages_the_tree_can_read` opens all five on a 402×874
+    phone with AccessKit enabled, requires a `Heading` title and no `Close window` strip, reaches `Close`,
+    `Save`, `Cancel`, `Rename`, `Apply…`, `Keep culling`, `Discard`, `Put them back`, `Recently
+    Deleted` and `Done` from the window root, presses `Close` to shut each, and proves the receipt's Close
+    clears the engine's receipt. Red first: `Rename collection names Close: ["IMG_0003.jpg", …, "Sortlens"]`.
+    **Open:** the shortcut editor and the suggest sheet are still windows (the editor is owned by its own widget and
+    the sheet hosts a results viewport, so both need a considered split); the page is not modal in the tree; the
+    language radios run off the right edge; a real device and a VoiceOver pass stay M10's.
   - **Still open:** the Library / For You / Albums shell
-    once M5's albums exist; the remaining phone dialogs' rows are one leaf each in the iOS accessibility tree
-    (the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move
-    receipt), so they need the page treatment Settings and the twelve above have now had; the open page
+    once M5's albums exist; the two remaining phone dialogs' rows are one leaf each in the iOS accessibility
+    tree (the shortcut editor and the suggest sheet), so they need the page treatment Settings and the
+    seventeen above have now had; the open page
     still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge;
     running the targets on a device (a machine with the
