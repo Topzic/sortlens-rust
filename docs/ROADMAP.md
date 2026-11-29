@@ -2845,10 +2845,28 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `shortcuts_dialog`, `suggest_dialog`, `receipt_dialog`, `summary_dialog`, `move_receipt_dialog`) are still
     windows and one leaf each; the open page is not modal in the tree; the language radios still run off the right
     edge; a real device and a VoiceOver pass (M10).
+  - **The phone's destructive confirmations are pages, not windows (2026-11-29).** The delete confirmation,
+    Recently Deleted, the empty-bin question and the folder/collection/keyword confirmation were still
+    `egui::Window`s, so `accesskit_ios` published each as one clickable leaf named after its title: `Move to the
+    Trash`, `Empty bin` and `Cancel` were painted and unreachable to VoiceOver and Maestro — the worst place
+    for that defect, since these are the questions asked before files move. `crates/ui/src/shell.rs` now splits
+    each into a caller and one shared body (`deleted_body`, `similar_delete_body`, `empty_bin_body`,
+    `confirm_action_rows`) painted by the desktop window and the phone's `dialog_page` alike, so the question a
+    thumb answers and the question a mouse answers are one implementation. Test:
+    `the_phones_destructive_confirmations_are_pages_the_tree_can_read` opens each question on a 402×874 phone
+    with AccessKit enabled, requires the title to be a `Heading` rather than a window leaf, requires `Close`,
+    both delete modes, `Empty bin` and `Cancel` to be reached from the window root under `accesskit_ios`'s leaf
+    rule, presses `Close` to shut each, and presses the folder question's own `Remove from library` to prove its
+    answer reaches `Action::RemoveRoot`. Red first: with the four page branches forced off it panicked at
+    `Recently Deleted names Close: ["Not now", "Add photos", "0 photos", …]` — the title and every control were
+    absent from the tree. **Open:** Export, Apply, the shortcut editor, Rename, Tag edit, the cull summary, the
+    receipt, the suggest sheet and the move receipt are still windows and one leaf each; the open page is not
+    modal in the tree; the language radios still run off the right edge; a real device and a VoiceOver pass (M10).
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the remaining phone dialogs' rows are one leaf each in the iOS accessibility tree
-    (Export, Apply, the shortcut editor and the confirm-style dialogs named above), so they need the page treatment
-    Settings and the four above have now had; the open page still needs to become modal in the tree, and the
+    (Export, Apply, the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the suggest sheet and
+    the move receipt), so they need the page treatment Settings and the nine above have now had; the open page
+    still needs to become modal in the tree, and the
     language radios need to wrap instead of running off the phone's right edge;
     running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the rest of M3 (a limited selection that reaches past the newest page,

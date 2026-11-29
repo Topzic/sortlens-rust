@@ -490,6 +490,32 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     still one leaf each; the page is not yet modal in the tree (the bar and grid behind it remain
     reachable); the language radios still run off the right edge. A real device and a VoiceOver pass
     stay M10's.
+  - **Progress (2026-11-29, M2): the phone's destructive confirmations are pages, not windows.**
+    The delete confirmation, Recently Deleted, the empty-bin question and the folder/collection/keyword
+    confirmation were still `egui::Window`s, and `accesskit_ios` publishes a window's area as one clickable
+    leaf named after its title: `Move to the Trash`, `Empty bin` and `Cancel` were on the glass and
+    unreachable to VoiceOver and Maestro — the worst place for that, since these are the questions asked
+    before files move. `crates/ui/src/shell.rs` now splits each into a caller and one shared body
+    (`deleted_body`, `similar_delete_body`, `empty_bin_body`, `confirm_action_rows`) painted by the
+    desktop window and the phone's `dialog_page` alike, so the question a thumb answers and the question a
+    mouse answers are one implementation. Test:
+    `the_phones_destructive_confirmations_are_pages_the_tree_can_read` opens each question on a 402×874
+    phone with AccessKit enabled, requires its title to be a `Heading` rather than a window leaf with no
+    `Close window` strip, requires `Close`, both delete modes, `Empty bin` and `Cancel` to be reachable
+    from the window root under `accesskit_ios`'s leaf rule, presses `Close` to shut each, and presses the
+    folder question's own `Remove from library` to prove its answer reaches `Action::RemoveRoot`. Red first:
+    with the four page branches forced off it panicked at `Recently Deleted names Close: ["Not now", "Add
+    photos", "0 photos", …]` — the title and every control inside it were absent from the tree.
+    Gates: 311 `sortlens-ui` tests pass, `cargo xtask ci` exits 0 (fmt, workspace clippy `-D warnings`, 1159
+    workspace tests, layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows), and
+    `cargo xtask mobile ios` type-checks the phone target. Not run: `cargo xtask mobile android` — this Mac
+    has no Android NDK — and `cargo xtask screenshots` — this Mac has the known font-gap failure and no
+    committed baseline shows a phone dialog; the pages are verified in the tree `accesskit_winit` hands to
+    iOS, not on a simulator.
+    **Open:** Export, Apply, the shortcut editor, Rename, Tag edit, the cull summary, the receipt, the
+    suggest sheet and the move receipt are still windows and one leaf each; the page is not yet modal in the
+    tree (the bar and grid behind it remain reachable); the language radios still run off the right edge; a
+    real device and a VoiceOver pass stay M10's.
   - **A change to the Photos library reaches the phone without a relaunch (2026-11-28, M3 progress).** `More`
     offers `Reload library` above `Load more photos` while `UiState::photo_changed`. The bridge registers a
     `PHPhotoLibraryChangeObserver` when the app launches — not at the first page, which the first simulator run
@@ -741,6 +767,18 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    the bar and the grid behind it stop being reachable; (iii) wrap the language radios, which still run off the
    page's right edge on one row; (iv) the phone's VoiceOver reading order and a real-device pass, which stay
    M10's. Anything M0 needs still waits on access to the handoff folder.
+   **2026-11-29 (M2, destructive confirmations):** the handoff folder still answers `ls:
+   ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS TCC EPERM), so M0
+   remains blocked and its parity matrix stays unwritten; this tick did not invent one. The delete
+   confirmation, Recently Deleted, the empty-bin question and the folder/collection/keyword confirmation now
+   paint through the shared `dialog_page` on a narrow screen, each with one body its desktop window also
+   paints, so `Move to the Trash`, `Empty bin` and `Cancel` are elements the iOS tree reaches (M2 progress
+   above). The next tickets in order: (i) the remaining windows — Export, Apply, the shortcut editor,
+   Rename, Tag edit, the cull summary, the receipt, the suggest sheet and the move receipt — each needs the
+   same page/body split; (ii) make the open page modal in the tree so the bar and the grid behind it stop
+   being reachable; (iii) wrap the language radios, which still run off the page's right edge on one row;
+   (iv) the phone's VoiceOver reading order and a real-device pass, which stay M10's. Anything M0 needs still
+   waits on access to the handoff folder.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

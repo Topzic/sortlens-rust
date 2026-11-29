@@ -1936,7 +1936,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
         export_dialog(ui, state, t, engine, actions);
     }
     similar_delete_dialog(ui, state, t, engine);
-    confirm_action_dialog(ui, state, engine, actions);
+    confirm_action_dialog(ui, state, t, engine, actions);
     if state.suggest_open {
         suggest_dialog(ui, state, t, engine, actions);
     }
@@ -10551,87 +10551,99 @@ fn bin_row(batch: &sortlens_cull::trash::DeletedBatch) -> (String, String) {
 
 fn deleted_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
     let mut open = state.deleted_open;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide every restore row inside it (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Recently Deleted"), "phone_deleted", &mut open, |ui| {
+            deleted_body(ui, state, t, engine);
+        });
+        state.deleted_open = open;
+        return;
+    }
     dialog_window(tl!("Recently Deleted"))
         .open(&mut open)
         .resizable(true)
         .collapsible(false)
         .default_width(420.0)
-        .show(ui.ctx(), |ui| {
-            let batches: Vec<(u64, String, String)> = engine
-                .deleted_batches()
-                .iter()
-                .rev()
-                .map(|batch| {
-                    let (summary, when) = bin_row(batch);
-                    (batch.id, summary, when)
-                })
-                .collect();
-            if batches.is_empty() {
-                hint(ui, t, tl!("Nothing has been deleted yet."));
-                ui.add_space(4.0);
+        .show(ui.ctx(), |ui| deleted_body(ui, state, t, engine));
+    state.deleted_open = open;
+}
 
-                ui.label(
-                    RichText::new(tl!("Applying a cull batch lists it here so you can put it back."))
-                        .size(10.5)
-                        .color(t.text_faint),
-                );
-                return;
-            }
-            let mut restore = None;
-            let mut forget = None;
-            for (id, summary, when) in batches {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(summary).size(12.0).color(t.text));
-                        ui.label(RichText::new(when).size(10.5).color(t.text_faint));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(RichText::new(tl!("Forget")).size(11.0))
-                            .on_hover_text(tl!("Drop the restore record; the files stay where they are"))
-                            .clicked()
-                        {
-                            forget = Some(id);
-                        }
-                        if ui.button(RichText::new(tl!("Restore")).size(11.0)).clicked() {
-                            restore = Some(id);
-                        }
-                    });
-                });
-                ui.separator();
-            }
-            if let Some(id) = restore {
-                match engine.restore_batch(id) {
-                    Ok(count) => state.notice(crate::i18n::fmt("Restored {n} photo(s)", &[("n", &format_count(count as u64))])),
-                    Err(error) => state.notice_problem(error.to_string()),
-                }
-            }
-            if let Some(id) = forget {
-                match engine.forget_batch(id) {
-                    Ok(files) => state.notice(crate::i18n::fmt(
-                        "Forgot a batch of {n} file(s)",
-                        &[("n", &format_count(files as u64))],
-                    )),
-                    Err(error) => state.notice_problem(error.to_string()),
-                }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
+/// Every restore row the bin holds, on the desktop window and on the phone's page alike.
+fn deleted_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+    let batches: Vec<(u64, String, String)> = engine
+        .deleted_batches()
+        .iter()
+        .rev()
+        .map(|batch| {
+            let (summary, when) = bin_row(batch);
+            (batch.id, summary, when)
+        })
+        .collect();
+    if batches.is_empty() {
+        hint(ui, t, tl!("Nothing has been deleted yet."));
+        ui.add_space(4.0);
+
+        ui.label(
+            RichText::new(tl!("Applying a cull batch lists it here so you can put it back."))
+                .size(10.5)
+                .color(t.text_faint),
+        );
+        return;
+    }
+    let mut restore = None;
+    let mut forget = None;
+    for (id, summary, when) in batches {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(summary).size(12.0).color(t.text));
+                ui.label(RichText::new(when).size(10.5).color(t.text_faint));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button(RichText::new(tl!("Empty bin…")).size(11.0))
-                    .on_hover_text(tl!("Forget every restore record; files on disk are untouched"))
+                    .button(RichText::new(tl!("Forget")).size(11.0))
+                    .on_hover_text(tl!("Drop the restore record; the files stay where they are"))
                     .clicked()
                 {
-                    state.empty_bin_open = true;
+                    forget = Some(id);
+                }
+                if ui.button(RichText::new(tl!("Restore")).size(11.0)).clicked() {
+                    restore = Some(id);
                 }
             });
-            ui.label(
-                RichText::new(tl!("Files sent to the system Trash are restored from the Trash itself."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
         });
-    state.deleted_open = open;
+        ui.separator();
+    }
+    if let Some(id) = restore {
+        match engine.restore_batch(id) {
+            Ok(count) => state.notice(crate::i18n::fmt("Restored {n} photo(s)", &[("n", &format_count(count as u64))])),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+    }
+    if let Some(id) = forget {
+        match engine.forget_batch(id) {
+            Ok(files) => state.notice(crate::i18n::fmt(
+                "Forgot a batch of {n} file(s)",
+                &[("n", &format_count(files as u64))],
+            )),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui
+            .button(RichText::new(tl!("Empty bin…")).size(11.0))
+            .on_hover_text(tl!("Forget every restore record; files on disk are untouched"))
+            .clicked()
+        {
+            state.empty_bin_open = true;
+        }
+    });
+    ui.label(
+        RichText::new(tl!("Files sent to the system Trash are restored from the Trash itself."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
 }
 
 /// Ask before emptying the bin: the records are the only way back.
@@ -10704,43 +10716,55 @@ fn similar_delete_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
     let ids = state.selection.ids();
     let mut open = true;
     let mut close = false;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide the delete modes and both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Delete selected photos"), "phone_delete_selected", &mut open, |ui| {
+            similar_delete_body(ui, state, t, engine, &ids, &mut close);
+        });
+        state.similar_delete_open = open && !close;
+        return;
+    }
     dialog_window(tl!("Delete selected photos"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(380.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(delete_count(ids.len())).size(13.0).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(tl!("What happens to them")).size(11.0).color(t.text_muted));
-            for mode in DeleteMode::ALL {
-                if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
-                    state.delete_mode = mode;
-                }
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!ids.is_empty(), Button::new(RichText::new(tl!("Delete")).size(12.0)))
-                    .clicked()
-                {
-                    match engine.delete_photos(&ids, state.delete_mode.mode()) {
-                        Ok(report) => {
-                            state.notice(delete_notice(report.applied.len(), report.failed.len()));
-                            state.selection.clear();
-                        }
-                        Err(error) => state.notice_problem(error.to_string()),
-                    }
-                    close = true;
-                }
-                if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
-                    close = true;
-                }
-            });
-        });
+        .show(ui.ctx(), |ui| similar_delete_body(ui, state, t, engine, &ids, &mut close));
     state.similar_delete_open = open && !close;
+}
+
+/// What a delete would do, its mode choices and its two answers, on the window and the page alike.
+fn similar_delete_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ids: &[PhotoId], close: &mut bool) {
+    ui.label(RichText::new(delete_count(ids.len())).size(13.0).strong());
+    ui.add_space(6.0);
+    ui.label(RichText::new(tl!("What happens to them")).size(11.0).color(t.text_muted));
+    for mode in DeleteMode::ALL {
+        if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
+            state.delete_mode = mode;
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!ids.is_empty(), Button::new(RichText::new(tl!("Delete")).size(12.0)))
+            .clicked()
+        {
+            match engine.delete_photos(ids, state.delete_mode.mode()) {
+                Ok(report) => {
+                    state.notice(delete_notice(report.applied.len(), report.failed.len()));
+                    state.selection.clear();
+                }
+                Err(error) => state.notice_problem(error.to_string()),
+            }
+            *close = true;
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            *close = true;
+        }
+    });
 }
 
 /// The title a destructive row's confirmation carries: the row's own words, so the question and
@@ -10770,37 +10794,59 @@ fn confirm_action_body(action: &ConfirmAction) -> String {
 /// The folder row, a collection and a keyword each used to vanish on the click that chose them.
 /// One dialog for all three keeps the question in one place, and keeps the answer's count and
 /// wording the same as the receipt that follows it.
-fn confirm_action_dialog(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, actions: &mut Vec<Action>) {
+fn confirm_action_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let Some(action) = state.confirm_action.clone() else {
         return;
     };
     let mut open = true;
     let mut close = false;
-    dialog_window(confirm_action_title(&action))
+    let title = confirm_action_title(&action);
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide the sentence and both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, &title, "phone_confirm_action", &mut open, |ui| {
+            confirm_action_rows(ui, state, engine, actions, &action, &mut close);
+        });
+        if !open || close {
+            state.confirm_action = None;
+        }
+        return;
+    }
+    dialog_window(title)
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(360.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(RichText::new(confirm_action_body(&action)).size(12.0));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new(confirm_action_title(&action)).size(12.0)).clicked() {
-                    match &action {
-                        ConfirmAction::RemoveFolder(root) => actions.push(Action::RemoveRoot(root.clone())),
-                        ConfirmAction::DeleteCollections(ids) => delete_collections_now(state, engine, ids),
-                        ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, tag),
-                    }
-                    close = true;
-                }
-                if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
-                    close = true;
-                }
-            });
-        });
+        .show(ui.ctx(), |ui| confirm_action_rows(ui, state, engine, actions, &action, &mut close));
     if !open || close {
         state.confirm_action = None;
     }
+}
+
+/// The sentence and the two answers a destructive row's confirmation carries, on the window and the page alike.
+fn confirm_action_rows(
+    ui: &mut Ui,
+    state: &mut UiState,
+    engine: &mut Engine,
+    actions: &mut Vec<Action>,
+    action: &ConfirmAction,
+    close: &mut bool,
+) {
+    ui.label(RichText::new(confirm_action_body(action)).size(12.0));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.button(RichText::new(confirm_action_title(action)).size(12.0)).clicked() {
+            match action {
+                ConfirmAction::RemoveFolder(root) => actions.push(Action::RemoveRoot(root.clone())),
+                ConfirmAction::DeleteCollections(ids) => delete_collections_now(state, engine, ids),
+                ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, tag),
+            }
+            *close = true;
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            *close = true;
+        }
+    });
 }
 
 /// What an export left behind, kept as the pieces a receipt is written from rather than as a
@@ -11019,24 +11065,55 @@ fn empty_bin_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut E
     let batch_count = engine.deleted_batches().len();
     let files: usize = engine.deleted_batches().iter().map(|batch| batch.items.len()).sum();
     let mut open = state.empty_bin_open;
+    let mut dismissed = false;
+    // A phone has no room for a floating window, and on iOS a window's own area is one leaf element
+    // that would hide both answers (see `dialog_page`). A narrow screen gets the page.
+    if state.narrow {
+        dialog_page(ui, t, tl!("Empty the rejects bin?"), "phone_empty_bin", &mut open, |ui| {
+            empty_bin_body(ui, state, t, engine, batch_count, files, &mut dismissed);
+        });
+        if dismissed {
+            open = false;
+        }
+        state.empty_bin_open = open;
+        return;
+    }
     dialog_window(tl!("Empty the rejects bin?"))
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(360.0)
         .show(ui.ctx(), |ui| {
-            ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "{batches} batch(es), {files} file(s) will lose their restore record.",
-                    &[
-                        ("batches", &format_count(batch_count as u64)),
-                        ("files", &format_count(files as u64)),
-                    ],
-                ))
-                .size(12.0),
-            );
-            ui.add_space(4.0);
-            ui.label(
+            empty_bin_body(ui, state, t, engine, batch_count, files, &mut dismissed)
+        });
+    if dismissed {
+        open = false;
+    }
+    state.empty_bin_open = open;
+}
+
+/// How much a bin-emptying would forget and what it never touches, on the window and the page alike.
+fn empty_bin_body(
+    ui: &mut Ui,
+    state: &mut UiState,
+    t: &Tokens,
+    engine: &mut Engine,
+    batch_count: usize,
+    files: usize,
+    dismissed: &mut bool,
+) {
+    ui.label(
+        RichText::new(crate::i18n::fmt(
+            "{batches} batch(es), {files} file(s) will lose their restore record.",
+            &[
+                ("batches", &format_count(batch_count as u64)),
+                ("files", &format_count(files as u64)),
+            ],
+        ))
+        .size(12.0),
+    );
+    ui.add_space(4.0);
+    ui.label(
                 // One literal rather than a continued one: the catalogue audit reads a key by its
                 // opening and closing quote, and a key split across lines would demand a row no
                 // translator could write.
@@ -11046,22 +11123,20 @@ fn empty_bin_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut E
                 .size(10.5)
                 .color(t.text_muted),
             );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(batch_count > 0, Button::new(RichText::new(tl!("Empty bin")).size(12.0)))
-                    .clicked()
-                {
-                    let (batches, files) = engine.forget_all_batches();
-                    state.notice(forgotten_notice(batches, files));
-                    state.empty_bin_open = false;
-                }
-                if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
-                    state.empty_bin_open = false;
-                }
-            });
-        });
-    state.empty_bin_open = open;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(batch_count > 0, Button::new(RichText::new(tl!("Empty bin")).size(12.0)))
+            .clicked()
+        {
+            let (batches, files) = engine.forget_all_batches();
+            state.notice(forgotten_notice(batches, files));
+            *dismissed = true;
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            *dismissed = true;
+        }
+    });
 }
 
 /// Renaming a collection: the smallest dialog, and its words are the shell's own.
@@ -30280,6 +30355,125 @@ mod tests {
             phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
             assert!(!(case.is_open)(&state), "Close shuts {} (at {at:?})", case.title);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A destructive question is a page too, so its answer is a target before anything moves.
+    ///
+    /// Recently Deleted, the delete confirmation, the empty-bin question and the folder/collection/
+    /// keyword confirmation were `egui::Window`s. `accesskit_ios` publishes a window's area as one
+    /// clickable leaf named after its title, so the words that answer it — `Move to the Trash`,
+    /// `Empty bin`, `Cancel` — were on the glass and unreachable to VoiceOver and to Maestro, which
+    /// finds what the tree names. Each is opened on a 402×874 phone here, its title required to be a
+    /// `Heading` rather than a window, its answers reached from the window root under iOS's leaf rule,
+    /// and its header's `Close` pressed to shut it.
+    #[test]
+    fn the_phones_destructive_confirmations_are_pages_the_tree_can_read() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        struct Case {
+            title: &'static str,
+            controls: &'static [&'static str],
+            open: fn(&mut UiState),
+            is_open: fn(&UiState) -> bool,
+        }
+        let cases = [
+            Case {
+                title: "Recently Deleted",
+                controls: &["Close"],
+                open: |state| state.deleted_open = true,
+                is_open: |state| state.deleted_open,
+            },
+            Case {
+                title: "Delete selected photos",
+                controls: &["Close", "Move to the Trash", "Tag only, move nothing", "Cancel"],
+                open: |state| state.similar_delete_open = true,
+                is_open: |state| state.similar_delete_open,
+            },
+            Case {
+                title: "Empty the rejects bin?",
+                controls: &["Close", "Empty bin", "Cancel"],
+                open: |state| state.empty_bin_open = true,
+                is_open: |state| state.empty_bin_open,
+            },
+            Case {
+                title: "Remove from library",
+                controls: &["Close", "Cancel"],
+                open: |state| state.confirm_action = Some(ConfirmAction::RemoveFolder("/tmp/photos".to_owned())),
+                is_open: |state| state.confirm_action.is_some(),
+            },
+        ];
+
+        for case in cases {
+            (case.open)(&mut state);
+            let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+            let spoken = spoken_labels(&output);
+            for control in case.controls {
+                assert!(
+                    spoken.iter().any(|label| label == control),
+                    "{} names {control}: {spoken:?}",
+                    case.title
+                );
+            }
+            let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+            let roles: Vec<egui::accesskit::Role> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(case.title))
+                .map(|(_, node)| node.role())
+                .collect();
+            assert!(
+                roles.contains(&egui::accesskit::Role::Heading),
+                "{} is a page heading, not a window leaf: {roles:?}",
+                case.title
+            );
+            assert!(
+                !spoken.iter().any(|label| label == "Close window"),
+                "no desktop title strip on {}: {spoken:?}",
+                case.title
+            );
+            let close = spoken_node(&output, "Close")
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{} has a Close with bounds", case.title));
+            assert!(
+                close.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && close.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+                "{}'s Close is on the phone, not off its edge: {close:?}",
+                case.title
+            );
+            let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
+            phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+            assert!(!(case.is_open)(&state), "Close shuts {} (at {at:?})", case.title);
+        }
+
+        // And the answer itself is a control, not only a word: the folder question's own button
+        // reaches the host's action list on the frame a thumb presses it.
+        state.confirm_action = Some(ConfirmAction::RemoveFolder("/tmp/photos".to_owned()));
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let update = output.platform_output.accesskit_update.as_ref().expect("the page publishes a tree");
+        let answer = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("Remove from library"))
+            .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.bounds().is_some())
+            .and_then(|(_, node)| node.bounds())
+            .expect("the page's own answer is a button with bounds");
+        let at = pos2(((answer.x0 + answer.x1) / 2.0) as f32, ((answer.y0 + answer.y1) / 2.0) as f32);
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::RemoveRoot(root) if root == "/tmp/photos")),
+            "the answer reaches the host: {actions:?}"
+        );
+        assert!(state.confirm_action.is_none(), "the answer closes the question");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
