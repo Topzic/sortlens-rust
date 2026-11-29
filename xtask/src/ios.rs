@@ -758,7 +758,11 @@ mod tests {
         assert!(HOST_SOURCES.contains(&"main.m"));
         assert!(HOST_SOURCES.contains(&"photos.m"), "the bridge is not compiled into the host");
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/sortlens-mobile/ios/photos.m");
-        let bridge = std::fs::read_to_string(path).expect("ios/photos.m exists and is the PhotoKit bridge");
+        // A Windows checkout converts the bridge's line endings, and the registration assertion below
+        // matches whole lines: read the source as the same text on every host.
+        let bridge = std::fs::read_to_string(path)
+            .expect("ios/photos.m exists and is the PhotoKit bridge")
+            .replace("\r\n", "\n");
         for symbol in [
             "sortlens_photos_authorization_status",
             "sortlens_photos_request_authorization",
