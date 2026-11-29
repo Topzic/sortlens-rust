@@ -1,5 +1,27 @@
 # Checkpoint
 
+## 2026-11-28 (hundred-and-ninety-sixth) — the phone loop's scheduler now commits, and its tree landed
+
+- **Why it came up.** The live `Sortlens: build the phone replacement` scheduler prompt had drifted from
+  `docs/scheduled_prompts/sortlens-continue-loop.md`: it still said "Do not commit or push unless the requested
+  slice is isolated and clearly your work", so ticks wrote `docs/MOBILE_PLAN.md` and phone source and left the
+  tree dirty. The owner asked for the loop to commit and push the phone work.
+- **What shipped.** The live prompt was replaced with the in-repo contract (lease, mandatory commit+push as the
+  last action, doc-update and privacy rules) and the task was left disabled until the tree landed; it is
+  re-enabled after the push. `docs/scheduled_prompts/sortlens-continue-loop.md` records this revision, the
+  real title and the `~/Documents/…` handoff path.
+- **The landing.** `c878251` committed the 274-file working tree (the PhotoKit bridge, cache, paging, phone
+  shell/search/bar, `vendor/winit`, `xtask ios`, i18n and docs) and pushed it to `origin/main`; `HEAD` and
+  `origin/main` both read `c878251`. Earlier ticks' shared work is included because the owner asked for the
+  whole current tree, not a per-owner split.
+- **Privacy.** The audit found no Apple ID, Developer Team ID, signing identity or certificate, provisioning
+  profile, device UDID or serial, real photo library or photo data in the tree. Personal home paths in
+  `CHECKPOINT.md`, `docs/MOBILE_PLAN.md`, `apps/sortlens-mobile/src/places.rs` and `crates/core/src/volume.rs`
+  became `~/…` or `/Users/example/…`; `cargo fmt --all -- --check` passes.
+- **Open.** The M3 agent for "photos below the page seam" was still running its verification when the tree
+  landed; if it writes afterward, those files are the next tick's to commit. Next slice: the M3/M5 work named
+  in `docs/MOBILE_PLAN.md`.
+
 ## 2026-11-28 (hundred-and-ninety-fifth) — the phone forgets a root the install left in a dead container
 
 - **Why it came up.** The handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main:
@@ -33,9 +55,9 @@
 - **Open.** A real device (the paired iPhone 15 is `unavailable`); a restore that brings back the same container path is
   kept by design but not played. Next slice: a limited PhotoKit selection that reaches past the newest page, so a photo
   chosen after the first page is not left unimported.
-- **Tree and lease.** The tree is shared and dirty with earlier ticks' uncommitted mobile, shell, i18n, `vendor/winit`,
-  `xtask/src/ios.rs` and `photos*` work, so this slice's files were left uncommitted rather than staging over them:
-  nothing was staged, committed or pushed. The `sortlens-continue-loop` lease was disabled before the work and is
+- **Tree and lease.** The tree was shared and dirty with earlier ticks' mobile, shell, i18n, `vendor/winit`,
+  `xtask/src/ios.rs` and `photos*` work; this slice's files were part of the owner-requested landing in `c878251`
+  (see the hundred-and-ninety-sixth entry). The `sortlens-continue-loop` lease was disabled before the work and is
   re-enabled as the last action, with `nextRunAt` verified.
 ## 2026-11-28 (hundred-and-ninety-fourth) — the phone forgets previews of photos that are gone
 
@@ -10771,11 +10793,12 @@ uncommitted on `main`, and this tick's files join it rather than staging over it
 that pile first; do not `git clean` or `git checkout .`, which would erase the whole phone loop.
 
 **Lease note.** The live lease is `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
-(the "continuous coder" — `Sortlens: phone replacement loop`); the old `c79b9a35` id is stale. The full in-repo
+(the "continuous coder" — `Sortlens: build the phone replacement`); the old `c79b9a35` id is stale. The full in-repo
 contract this scheduler is reproducing (commit-and-push-last rules, lease, safety, security, the
 `docs/MOBILE_PLAN.md` doc-update obligation and the bootstrap commit that adds the doc to git) lives at
 `docs/scheduled_prompts/sortlens-continue-loop.md`; re-apply that prompt body to the scheduler when the lease
-moves. Each tick disables that exact id at STEP 0 and re-enables the same id after the slice is committed and
+moves. The live prompt was re-applied on 2026-11-28 after the previous one was found to still forbid commits
+(the hundred-and-ninety-sixth entry). Each tick disables that exact id at STEP 0 and re-enables the same id after the slice is committed and
 pushed, checking the returned `nextRunAt`. The previously-disabled-on-exit behaviour is gone — disabled now
 means "I cannot leave a clean tree this tick owns"; a tick that just shipped a slice re-enables.
 
