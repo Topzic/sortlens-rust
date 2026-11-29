@@ -1742,24 +1742,32 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         }
     }
     command_palette(ui, state, &t, engine, &mut actions);
-    top_bar(ui, state, &t, engine, &mut actions);
-    bottom_bar(ui, state, &t, engine, &mut actions);
-    if state.left_open {
-        left_panel(ui, state, &t, engine, &mut actions);
-    }
-    // The strip is the far-right edge and the panel body sits inside it — on a desktop. On a phone the
-    // strip stands down while the inspector is put away: 30 points of a 390-point screen is a tenth of
-    // the grid, spent on a tool the bar's own inspector glyph offers, and a rail beside no panel is
-    // decoration. While the sheet is open the rail keeps its post, because then it is the tab switcher.
-    if !state.narrow || state.right_open {
-        right_tools(ui, state, &t);
-    }
-    if state.right_open {
-        right_panel(ui, state, &t, engine);
+    // A phone looking at a photograph drops the shell: decision 6 in docs/MOBILE_PLAN.md, and what the
+    // old app's viewer did. The title strip, the tab bar, the docks and the far-edge rail are all ways
+    // back to a library that is not the subject here, and each one costs the picture room. A narrow
+    // desktop window is untouched: it reports no bottom inset, so it never asks for this.
+    let photo = photo_mode(state);
+    if !photo {
+        top_bar(ui, state, &t, engine, &mut actions);
+        bottom_bar(ui, state, &t, engine, &mut actions);
+        if state.left_open {
+            left_panel(ui, state, &t, engine, &mut actions);
+        }
+        // The strip is the far-right edge and the panel body sits inside it — on a desktop. On a phone the
+        // strip stands down while the inspector is put away: 30 points of a 390-point screen is a tenth of
+        // the grid, spent on a tool the bar's own inspector glyph offers, and a rail beside no panel is
+        // decoration. While the sheet is open the rail keeps its post, because then it is the tab switcher.
+        if !state.narrow || state.right_open {
+            right_tools(ui, state, &t);
+        }
+        if state.right_open {
+            right_panel(ui, state, &t, engine);
+        }
     }
     // On a phone an open dock is the screen, so the canvas is not painted behind it: a grid squeezed into the
     // sliver beside a sheet is a grid nobody can read, and the sheet is one glyph away from being put away.
-    if !(state.narrow && (state.left_open || state.right_open)) {
+    // The photograph is the one canvas that paints whatever a dock's flag says — it is the screen.
+    if photo || !(state.narrow && (state.left_open || state.right_open)) {
         canvas(ui, state, &t, engine, thumbs, &mut actions);
     }
     notice_toast(ui.ctx(), state, &t);
@@ -4629,7 +4637,120 @@ fn canvas_status(total: usize, selected: usize) -> String {
     }
 }
 
+/// A phone looking at a photograph: the picture is the screen.
+///
+/// Width alone is not the signal — a narrow desktop window is still a window and keeps its bars —
+/// so this asks for the device's own bottom inset, the same value the toast uses to clear a home
+/// indicator. A phone reading a photo loses the shell: decision 6 in `docs/MOBILE_PLAN.md`, after
+/// the old app's viewer. A compare is not here yet: two panes need their own slice, and the desktop
+/// detail view still paints that one honestly.
+/// Whether the shell is on a phone: narrow, and reporting the bottom inset a home indicator needs.
+///
+/// The width alone cannot say — a narrow desktop window is still a window — and the inset is what the
+/// host answers instead of a platform name, so a test can stand where a phone stands.
+fn on_phone(state: &UiState) -> bool {
+    state.narrow && state.safe_bottom > 0.0
+}
+
+fn photo_mode(state: &UiState) -> bool {
+    on_phone(state) && state.view == View::Detail
+}
+
+impl UiState {
+    /// Whether a photograph owns the screen, for a host that paints the strips outside the safe area.
+    ///
+    /// The shell cannot paint there — the host laid it out inside the insets — so the host asks after
+    /// the frame is painted and fills those strips with the photograph's own black instead of chrome.
+    #[must_use]
+    pub fn photo_field(&self) -> bool {
+        photo_mode(self)
+    }
+}
+
+/// The phone's photograph: the picture on a black field, and the one control that leaves it.
+///
+/// Slice one of decision 6. The shell's bars are not painted at all (see `show`), and neither are
+/// the detail footer's facts, Previous/Next, keywords, suggestions and histogram: the frame is
+/// fitted inside the safe area the host carved out, on black rather than the canvas colour, so a
+/// portrait frame's letterbox reads as the viewer's margin. `Back` is the beginning of the fading
+/// strip the next slice adds; until it fades, it stays where a thumb reaches.
+fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, t.corner(), Color32::BLACK);
+    let Some(id) = state.selection.primary() else {
+        state.view = View::Library;
+        return;
+    };
+    let Some(photo) = engine.photo(id).cloned() else {
+        state.view = View::Library;
+        return;
+    };
+    // The picture is a control's worth of tree even though it has no controls: a viewer whose only
+    // element said "Back to the grid" would read as an empty screen to VoiceOver.
+    let preview = ui.allocate_rect(area, Sense::hover());
+    crate::a11y::label_widget(
+        ui,
+        &preview,
+        egui::Role::Image,
+        &format!("Preview of {}", crate::a11y::describe_photo(&photo)),
+        false,
+    );
+    let fitted = fit_rect(area, aspect_of(&photo));
+    match thumbs.sharp_or_blur(ui.ctx(), &photo, 2000) {
+        Some((texture, _tier)) => {
+            let uv = cover_uv(texture.size_vec2(), fitted.size());
+            ui.painter()
+                .with_clip_rect(area.intersect(ui.clip_rect()))
+                .image(texture.id(), fitted, uv, cached_tint(&photo));
+        }
+        None => {
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                tl!("Loading preview…"),
+                t.font(11.0),
+                t.text_faint,
+            );
+        }
+    }
+    // The way out: a glass chip in the corner a thumb reaches, drawn over the picture rather than
+    // beside it — there are no bars left for it to sit under, and a white button on a photograph of
+    // a white wall is a hole. Named for the place it goes, not the word on it: read aloud, "Back"
+    // alone is a direction with no destination.
+    let back = Rect::from_min_size(area.min + vec2(12.0, 12.0), vec2(78.0, 36.0));
+    let response = ui.allocate_rect(back, Sense::click());
+    let veil = if response.is_pointer_button_down_on() { 200 } else { 150 };
+    let radius = back.height() / 2.0;
+    ui.painter().rect_filled(back, radius, Color32::from_black_alpha(veil));
+    ui.painter()
+        .rect_stroke(back, radius, Stroke::new(1.0, Color32::from_white_alpha(48)), StrokeKind::Inside);
+    ui.painter()
+        .text(back.center(), Align2::CENTER_CENTER, tl!("Back"), t.font(13.0), Color32::WHITE);
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, tl!("Back to the grid"), false);
+    if response.clicked() {
+        state.view = View::Library;
+    }
+    // The next frame in order is decoded before it is asked for, as the detail view does: the swipe
+    // that will page is the next slice, and the picture should not arrive grey when it lands.
+    if let Some(next) = engine.neighbour(&state.filter(), state.sort, id, 1)
+        && let Some(next) = engine.photo(next)
+        && next.key != photo.key
+    {
+        thumbs.prefetch(next, 1600);
+    }
+}
+
 fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    // A photograph on a phone is the canvas: no gutter, no view title, no filter strip, and black
+    // rather than the canvas colour, so the letterbox around a portrait frame is the viewer's own.
+    // Everything this function normally paints above the photograph is a way back to a library the
+    // person has already left; `photo_view` paints the one control that is.
+    if photo_mode(state) {
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(Color32::BLACK))
+            .show(ui, |ui| photo_view(ui, t, state, engine, thumbs));
+        return;
+    }
     // A phone's margin is narrower: at 390 points a 14-point gutter on every side is 7% of the grid,
     // and a photograph that spans eight more points is worth more than the air around it.
     let gutter: i8 = if state.narrow { 10 } else { 14 };
@@ -4957,6 +5078,14 @@ fn cell_gestures(
             state.selection.extend(&order, photo.id);
         } else {
             state.selection.replace(photo.id);
+        }
+        // A phone has no second click to teach, and the old app opened a photograph on one tap: a
+        // grid where a tap selects and only a double tap shows the picture is a desktop habit on a
+        // device without one. The selection is still set above, so Back lands on the photo the person
+        // was looking at. Selecting several on a phone waits for its own gesture (the plan's open
+        // question); ⌘- and ⇧-click keep their desktop meanings and are never taken as a tap.
+        if on_phone(state) && !modifiers.command && !modifiers.shift {
+            open_detail(state);
         }
         state.right_tab = RightTab::Details;
     }
@@ -30924,6 +31053,87 @@ mod tests {
             &["Close", "Put them back", "Done"],
             |state| state.move_receipt.is_some(),
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone looking at a photograph gives it the screen.
+    ///
+    /// Opening a photo on the 402×874 phone used to paint the shell around it: the title strip, the
+    /// four-destination tab bar with its `More`, and the detail footer's `Previous`/`Next` under a
+    /// picture that had whatever was left. Someone brought the old app's viewer up as the thing to
+    /// match, so the phone's photograph is now the whole screen, the shell stands down, and one
+    /// control says how to leave.
+    #[test]
+    fn the_phones_photograph_is_the_whole_screen() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-photo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-photo");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        // The phone reports its home-indicator inset; that is what tells the shell a device is
+        // looking, not a narrow desktop window, which keeps its bars.
+        state.safe_bottom = 34.0;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The way in is one tap on the picture, not the desktop's select-then-double-click: the old
+        // app opened a photo on a tap, and a phone has no second click to teach.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph (at {cell_at:?})");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "and leaves it selected behind the viewer");
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        assert!(
+            !spoken.iter().any(|label| label == "More"),
+            "the phone's tab bar is gone while a photo is looked at: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Previous" || label == "Next"),
+            "the detail footer is gone while a photo is looked at: {spoken:?}"
+        );
+        assert_eq!(state.view, View::Detail, "the photo is still the view");
+        let back = spoken_node(&output, "Back to the grid")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the viewer names how to leave: {spoken:?}"));
+        assert!(
+            back.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && back.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+            "the way out is on the phone: {back:?}"
+        );
+        let at = pos2(((back.x0 + back.x1) / 2.0) as f32, ((back.y0 + back.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(state.view, View::Library, "Back returns to the grid (at {at:?})");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

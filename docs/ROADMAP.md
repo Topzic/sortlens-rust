@@ -2908,6 +2908,21 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     overflow) on a tap, moves the footer's facts, keywords, suggestions and histogram into an Info sheet, and
     draws swipe review's keep/reject/skip/undo row over the photo. Recorded as decision 6 in
     `docs/MOBILE_PLAN.md` with a five-slice order that now runs ahead of the remaining dialog pages.
+  - **Shipped 2026-11-29 (the phone's photograph is the whole screen):** `on_phone` in
+    `crates/ui/src/shell.rs` is narrow **and** a bottom safe inset — the inset is what separates a phone from a
+    narrow desktop window, which keeps its bars — and `photo_mode` is `on_phone` **and** `View::Detail`.
+    `show` stands down the title strip, the tab bar, the docks and the far-edge rail; `canvas` paints a
+    zero-gutter `CentralPanel` on black through `photo_view`, which fits the frame inside the host's safe area,
+    prefetches the next photo and paints one glass `Back` named `Back to the grid`. The host paints the
+    safe-area strips in the picture's black after the shell has painted, so the field reaches the phone's
+    edges. A phone now opens a photograph on one tap (`cell_gestures`), as the old app did; a desktop keeps
+    select-then-double-click. Red first: `the_phones_photograph_is_the_whole_screen` panicked at `the detail
+    footer is gone while a photo is looked at: ["Jump to IMG_0003.jpg", …, "Next", "Previous", … "More, now
+    Detail", …]`; it now taps the cell named `IMG_0001.jpg`, finds `More` and `Previous`/`Next` absent,
+    `Back to the grid` on the phone, and the view back at `View::Library` after pressing it. Verified on the
+    booted iPhone 17 simulator: a Maestro tap opened the viewer and a tap on `Back to the grid` returned to
+    the Library. Still open: the fading strip, the Info sheet, paging and zoom, and a thumb's multi-select
+    gesture now that a tap opens.
   - **Still open:** the Library / For You / Albums shell
     once M5's albums exist; the shortcut editor's rows are one leaf each in the iOS accessibility
     tree, so it needs the page treatment Settings, the suggest sheet and the

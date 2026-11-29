@@ -1,5 +1,45 @@
 # Checkpoint
 
+## 2026-11-29 (hundred-and-ninety-ninth) — the phone's photograph is the whole screen
+
+- **Why it came up.** The owner's verdict on the phone build was that the browsing shell should stay (it is
+  the desktop's, so switching is cheap) but that *viewing* a photo should feel like the old Sortlens app,
+  where the picture is the screen and the chrome gets out of the way. The plan recorded that as decision 6
+  and ordered five viewer slices ahead of the dialog polish; this is slice 1, and the same turn read the
+  handoff folder, which the owner's TCC grant had just opened.
+- **What shipped.** `crates/ui/src/shell.rs` gains `on_phone` (narrow **and** a bottom safe inset — the inset
+  is what tells a phone from a narrow desktop window), `photo_mode` (`on_phone` **and** `View::Detail`),
+  `photo_view` (the frame fitted inside the safe area on a black field, the next photo prefetched, one glass
+  `Back` named `Back to the grid`, and an `Image` node naming the picture so the screen is not empty to
+  VoiceOver), and `UiState::photo_field` for the host. `show` stands the title strip, the tab bar, the docks
+  and the far-edge rail down under a photograph; `canvas` paints a zero-gutter `CentralPanel` on black.
+  `apps/sortlens-mobile` paints the strips outside the safe area after the shell, in the picture's black
+  instead of bar chrome, so the field reaches the phone's edges (iOS turned the clock white by itself).
+  `cell_gestures` opens a photograph on **one** tap on a phone, as the old app did, while a desktop keeps
+  click-to-select and double-click-to-open; the tap still sets the selection, so `Back` lands on the photo.
+- **Red first.** `the_phones_photograph_is_the_whole_screen` (402×874, `safe_bottom = 34`) taps the grid cell
+  named `IMG_0001.jpg`, then requires the tree to have no `More`, no `Previous`/`Next`, and a `Back to the
+  grid` whose bounds are on the phone, and presses it to get back to `View::Library`. Before the change it
+  panicked at `the detail footer is gone while a photo is looked at: ["Jump to IMG_0003.jpg", …, "Next",
+  "Previous", … "More, now Detail", …]` — the bars and the footer were all still painted over the picture.
+- **Verified.** 315 `sortlens-ui` tests, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, and
+  `cargo xtask ci` are green. On the booted iPhone 17 simulator (iOS 27.0, `cargo xtask ios sim`) a Maestro
+  flow launched the app, tapped the first tile once, asserted `Back to the grid`, tapped it, and asserted
+  `Library`; the 1206×2622 screenshots show the black field, the glass `Back` and the white clock, then the
+  grid again. The first two attempts failed because the tap landed a point above the tile and because
+  Maestro screenshotted before the first frame — not because of the shell.
+- **What the handoff folder says.** `~/Documents/sortlens-mac-handoff-20260504-190347-main` now lists: an Expo
+  / React Native TypeScript project, screens under `ios-app/app/` (`viewer.tsx` 1,994 lines, `grid.tsx`,
+  `swipe.tsx`, the tabs), `ios-app/src/components/` (`Glass`, `SwiftGlass`, `PhotoInfoSheet`), a `frontend/`
+  desktop and a `backend/`. `viewer.tsx` is the reference the next slices are matched against: a full-screen
+  pager, `chromeVisible` toggled by a tap that fails past 8 points of travel, a 260 ms `CHROME_TAP_DELAY`,
+  glass chrome against `useSafeAreaInsets`, a relative-date title (`Today 3:42 PM`, `Yesterday`, a weekday), a
+  filmstrip and a 48-point toolbar, and landscape chrome that shrinks to fit. Recorded in `docs/MOBILE_PLAN.md`
+  under M0; the rest of the audit (grid semantics, albums, search, the data model, the backend) is still to do.
+- **Open.** Slices 2–5 of decision 6 (fading strip, Info sheet, swipe paging and the review row, zoom);
+  `View::Compare` intentionally keeps the desktop layout on the phone; and because a tap now opens a photo,
+  the phone has no gesture left that builds a multi-photo selection — the slice after the viewer must choose
+  between a long-press and a Select control in the bar. A real device and a VoiceOver pass stay M10's.
 ## 2026-11-29 (hundred-and-ninety-eighth) — the launch report hears the app leave and come back
 
 - **Why it came up.** The report could say a launch reached Rust and why it died, but not that the app had been
