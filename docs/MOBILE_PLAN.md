@@ -87,7 +87,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     server browser (gap, M8); route filters and two sorts → local filter strip/sort menu, not
     remote (partial, unverified); years/months/days grouping → no phone date-section timeline
     (gap, M5); tap and drag selection plus a selection overflow → tap/held selection, the held
-    drag and export, no selection overflow (partial; (7) above); recycle-bin restore/delete-all → desktop
+    drag, export and the run's own page (Favorite/Unfavorite, Add to Collection, Restore in Rejects;
+    no Share or Delete) (partial; (7) above); recycle-bin restore/delete-all → desktop
     receipts exist, phone parity not audited (unknown). The Library tab's timeline is audited next.
   - **The Library tab's timeline audited (2026-11-29).** `ios-app/app/(tabs)/index.tsx` (580 lines) is the
     Library tab, and its photographs are a *server's*: rows come from `useBrowse`/`api` with bearer headers
@@ -1781,6 +1782,36 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   `CRAFT_FONTS_DIR` font-gap failure). **Still open:** the handoff's edge auto-scroll (88-point
   zones, 10→120 px/frame over 1.6 s), its pinch ladder, and the selection's overflow menu. Next:
   the selection's overflow menu, then edge auto-scroll.
+- **Progress (2026-11-30, M2's grid selection): the run's ellipsis opens its own page.**
+  The overflow half of decision 6's (7). `PhoneSelectionPage` in `crates/ui/src/shell.rs` is the
+  handoff's action sheet (`showPhotoSelectionMenu` in
+  `ios-app/src/utils/photoSelectionMenu.ts`): the selection bar grows the handoff's three-dot
+  ellipsis (named `More`) on its trailing edge, and a tap opens a page titled with the run's count.
+  Its rows are the ones the local engine can back: `Favorite`/`Unfavorite` is the handoff's own
+  five-star rating (5 unless every selected frame is already at 5, then 0), `Add to Collection`
+  lists the library's collections and adds the run through `Engine::add_to_collection`, `Restore`
+  appears in the Rejects scope and clears the flag and leaves the run as `restoreSelected` does,
+  and `Cancel` closes the page. Escape and the host's back unwind Collections → Actions → closed
+  before the run itself. `Share` and `Delete` are absent rather than faked: the bar's `Export…`
+  writes a copy, and no local affordance deletes arbitrary photographs outside a cull batch's
+  Trash receipt. Two catalogue rows (`Favorite`, `Unfavorite`) joined all six TSVs. Tests: the red
+  run failed at `left: None, right: Some(Actions)` because the page's post-paint assignment
+  dropped an untouched page; the first full-suite run then caught the new back handling consuming
+  the viewer's `system_back` before the viewer saw it, and both are fixed.
+  `the_phones_selection_overflow_favorites_the_run_and_adds_it_to_a_collection` opens the page
+  from the bar, rates both frames 5, reopens it to read `Unfavorite`, proves Escape closes the page
+  but keeps the run, passes the empty picker, creates `Keepers` and adds both frames, and
+  `the_phones_selection_overflow_restores_the_rejects_scope` restores two rejected frames and
+  leaves the mode. **Still open:** the handoff's edge auto-scroll (88-point zones, 10→120 px/frame
+  over 1.6 s) and its pinch ladder. Next: edge auto-scroll. Gates this tick: the two tests red then
+  green, all 344 `sortlens-ui` tests, `cargo fmt --all -- --check`, `cargo clippy -p sortlens-ui
+  --all-targets -- -D warnings`, the full `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask
+  a11y`, `cargo xtask docs` and `cargo xtask mobile` (both phone targets, with `ANDROID_HOME`
+  pointed at the installed SDK), all exit 0. `cargo xtask deny` could not run: `cargo-deny` is not
+  installed on this Mac (`xtask: cargo-deny is not installed; run: cargo install cargo-deny
+  --locked`), so that check is unverified this tick. Not run: `cargo xtask screenshots` (the known
+  unset-`CRAFT_FONTS_DIR` font-gap failure) and a real-device interaction pass, since a simulator
+  screenshot is not one.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1806,8 +1837,9 @@ Android's back key as Escape) dismisses to the grid, the viewer's top layer clos
 zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-30** — a held finger or the bar's
 `Select` starts a run, a tap ticks or unticks, a drag from the hold paints the range to the cell
 under the finger (and rubs it out when it started on a ticked cell), the bar counts it and exports
-it, and `Cancel`, Escape or the system back drops it; edge auto-scroll and the selection's
-overflow menu remain (the M2 progress above). **(8) done 2026-11-29** — an open
+it, `Cancel`, Escape or the system back drops it, and the bar's ellipsis opens the run's own page
+(Favorite/Unfavorite, Add to Collection, Restore in the Rejects scope), which unwinds before the
+run; edge auto-scroll remains (the M2 progress above). **(8) done 2026-11-29** — an open
 page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back
 itself, so nothing behind it is reachable (the M2 progress above). **(9) done 2026-11-30** — the top
 strip names the photograph under the position, as the handoff's `viewerChromeLabels` does: the local
@@ -1837,9 +1869,8 @@ catalog and opening the grid with that kind as its only filter (M0 and M5 above)
 Places and login audits landed 2026-11-30** (M0 above): the album page's `People` row cannot be
 backed — the list is server face groups and `crates/engine`/`crates/core` have no faces — and
 `login.tsx` is a username/password gate over the handoff's plaintext server, so neither ships before
-M8. **Next: the selection's overflow menu** (the handoff's ellipsis), then edge auto-scroll for a
-drag that reaches past the screen, and the server client and its login and People screens follow
-M8's transport and credential storage, not before it.
+M8. **Next: edge auto-scroll** for a drag that reaches past the screen, then the server client and
+its login and People screens follow M8's transport and credential storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1850,8 +1881,8 @@ title, the filmstrip and the zoom's `doubleTapScale`/`maxScale` — and against 
 against screenshots. The way in is settled with (1): a phone opens a photograph on one tap, and a
 desktop keeps select-then-double-click. (7) starts a multi-photo run from a held finger or the bar's
 `Select`, and a finger that keeps moving paints the range to the cell under it, inside the mode too
-after the handoff's shorter 120 ms hold; edge auto-scroll and the selection's overflow menu are what
-remain. The handoff folder now reads, so
+after the handoff's shorter 120 ms hold; the run's ellipsis now opens its own page, and edge
+auto-scroll is what remains. The handoff folder now reads, so
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on

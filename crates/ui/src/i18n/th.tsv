@@ -613,6 +613,8 @@
 	Up next	ต่อไป
 	Session complete	เซสชันเสร็จสมบูรณ์
 	Pick	เลือก
+	Favorite	รายการโปรด
+	Unfavorite	เอารายการโปรดออก
 	Reject	ตัดออก
 	Defer	เลื่อน
 	{name} leaves the sidebar. Nothing on disk is deleted.	{name} จะออกจากแถบด้านข้าง ไม่มีไฟล์ใดถูกลบบนดิสก์

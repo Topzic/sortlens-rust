@@ -961,6 +961,17 @@ struct PhoneDrag {
     order: Vec<PhotoId>,
 }
 
+/// Which view the phone's selection overflow is showing: the handoff's action sheet, or the
+/// collections its `Add to Collection` row opens. `None` while the page is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneSelectionPage {
+    /// The run's own actions: Favorite/Unfavorite, Add to Collection, Restore in the rejects scope,
+    /// then Cancel.
+    Actions,
+    /// Every collection the library holds, each row adding the run to it.
+    Collections,
+}
+
 /// Everything the shell remembers between frames.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -1051,6 +1062,9 @@ pub struct UiState {
     /// `selectionMode`: a long press or the bar's `Select` starts it, a tap ticks or unticks, and an
     /// empty run or `Cancel` leaves it (decision 6's next slice in `docs/MOBILE_PLAN.md`).
     pub phone_selecting: bool,
+    /// The phone selection's overflow page, the handoff's ellipsis: decision 6's (7). `None` while
+    /// the page is closed; the run it acts on is [`Self::selection`].
+    pub phone_selection_page: Option<PhoneSelectionPage>,
     /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
     /// a selection is read on the frame it is due. `None` while no finger is on a cell.
     phone_press: Option<(PhotoId, f64)>,
@@ -1397,6 +1411,7 @@ impl UiState {
             photo_drag_from: None,
             system_back: false,
             phone_selecting: false,
+            phone_selection_page: None,
             phone_press: None,
             phone_drag: None,
             phone_long_pressed: false,
@@ -1857,26 +1872,32 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_albums = false;
         state.phone_places = false;
         state.phone_stats = false;
+        state.phone_selection_page = None;
         state.phone_place = None;
     }
     // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
     // opening search, growing past the phone, or a back gesture puts the mode away. The run itself
     // goes with it, the way the handoff's `exitSelection` drops both.
-    if state.phone_selecting
-        && (!on_phone(state)
-            || state.view != View::Library
-            || state.phone_search
-            || std::mem::take(&mut state.system_back)
-            || ui.input(|input| input.key_pressed(Key::Escape)))
-    {
+    // While the run's page is up, a back belongs to the page: it closes that first and the run stays
+    // ticked, the way one Escape dismisses the handoff's action sheet alone. The host's flag is left
+    // for the page handler below rather than consumed here.
+    let close_run = state.phone_selecting
+        && state.phone_selection_page.is_none()
+        && (std::mem::take(&mut state.system_back) || ui.input(|input| input.key_pressed(Key::Escape)));
+    if state.phone_selecting && (!on_phone(state) || state.view != View::Library || state.phone_search || close_run) {
         state.phone_selecting = false;
         state.phone_drag = None;
+        state.phone_selection_page = None;
         state.selection.clear();
     }
 
     // A photo can vanish under the selection — a delete, an emptied bin, a rescan that found the file gone.
     // Dropping it here, once, keeps the inspector from showing a photo that is no longer in the library.
     state.selection.retain(|id| engine.photo(id).is_some());
+    if state.selection.is_empty() {
+        // The page names the run it acts on; an emptied run has no page to name.
+        state.phone_selection_page = None;
+    }
 
     let had_photos = engine.stats().total;
     if let Some(done) = engine.poll() {
@@ -2127,6 +2148,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.phone_stats {
         phone_stats_page(ui, state, t, engine);
     }
+    // The selection's overflow is a page over the grid, never over a photograph: the run it acts on
+    // is the grid's, and the viewer opens with the mode already put away.
+    if state.phone_selection_page.is_some() {
+        phone_selection_menu_page(ui, state, t, engine);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -2208,6 +2234,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || state.phone_albums
         || state.phone_places
         || state.phone_stats
+        || state.phone_selection_page.is_some()
         || state.tag_edit.is_some()
         || state.quit_open
         || state.settings_open
@@ -2236,6 +2263,15 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
 fn dismiss_top_window(state: &mut UiState) -> bool {
     if state.photo_info_open {
         state.photo_info_open = false;
+        return true;
+    }
+    // The selection's overflow unwinds one view at a time: Add to Collection returns to the run's
+    // actions, and the actions then close, leaving the run itself alone until a second back.
+    if let Some(page) = state.phone_selection_page {
+        state.phone_selection_page = match page {
+            PhoneSelectionPage::Actions => None,
+            PhoneSelectionPage::Collections => Some(PhoneSelectionPage::Actions),
+        };
         return true;
     }
     if state.confirm_action.take().is_some() {
@@ -3631,6 +3667,21 @@ fn phone_selection_row(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
     ui.horizontal_centered(|ui| {
         a11y::live_line(ui, &selection_count_text(state.selection.len()), t.text_muted);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The handoff's ellipsis, on the trailing edge of the run's own bar. Right-to-left lays
+            // the first widget here at the right edge, so it is painted before the export to its left.
+            let (more_rect, more) = ui.allocate_exact_size(vec2(40.0, 34.0), Sense::click());
+            let more = more.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if more.is_pointer_button_down_on() {
+                ui.painter().circle_filled(more_rect.center(), 17.0, t.selection);
+            }
+            for dx in [-5.0, 0.0, 5.0] {
+                ui.painter().circle_filled(more_rect.center() + vec2(dx, 0.0), 1.6, t.text);
+            }
+            a11y::label_widget(ui, &more, egui::Role::Button, tl!("More"), false);
+            if more.clicked() {
+                state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+            }
+            ui.add_space(8.0);
             let export = ui.add_enabled(
                 !state.selection.is_empty(),
                 Button::new(RichText::new(tl!("Export…")).size(12.0))
@@ -3650,6 +3701,113 @@ fn phone_selection_row(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
             }
         });
     });
+}
+
+/// One fingertip row on a selection page: the handoff's action-sheet row, full width and tall
+/// enough for a thumb, with the words the tree names.
+fn selection_page_row(ui: &mut Ui, t: &Tokens, label: &str) -> bool {
+    ui.add_sized(
+        vec2(ui.available_width(), 44.0),
+        Button::new(RichText::new(label).size(14.0))
+            .fill(t.card)
+            .stroke(Stroke::new(1.0, t.border)),
+    )
+    .clicked()
+}
+
+/// The selection's overflow page: decision 6's (7), the handoff's ellipsis over a run.
+///
+/// `grid.tsx` opens `showPhotoSelectionMenu` (`ios-app/src/utils/photoSelectionMenu.ts`) with
+/// `Share`, `Add to Collection`, `Favorite`/`Unfavorite`, `Delete` and `Cancel`, and in the recycle
+/// bin `Restore` and `Delete`. This page carries the rows the local engine can back honestly:
+/// `Favorite`/`Unfavorite` is the handoff's own five-star rating (it sets `star_rating` to 5 or 0 and
+/// calls the run favorited when every frame is at 5), `Add to Collection` lists the collections the
+/// library already holds, and `Restore` appears in the rejects scope where the handoff's recycle bin
+/// has it. `Share` and `Delete` are absent rather than faked: the bar's `Export…` already writes a
+/// copy and no local affordance deletes arbitrary photographs outside a cull batch's Trash receipt.
+///
+/// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open flag
+/// and a page cannot close itself from inside its own body.
+fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+    if !state.narrow {
+        state.phone_selection_page = None;
+        return;
+    }
+    let Some(step) = state.phone_selection_page else {
+        return;
+    };
+    let ids = state.selection.ids();
+    if ids.is_empty() {
+        state.phone_selection_page = None;
+        return;
+    }
+    let mut open = true;
+    let mut cancelled = false;
+    let mut next = None;
+    let mut favorite = None;
+    let mut restore = false;
+    let mut add_to = None;
+    match step {
+        PhoneSelectionPage::Actions => {
+            let title = selection_count_text(ids.len());
+            dialog_page(ui, t, &title, "phone_selection_actions", &mut open, |ui| {
+                let all_favorite = ids.iter().all(|id| engine.photo(*id).is_some_and(|photo| photo.rating >= 5));
+                let label = if all_favorite { tl!("Unfavorite") } else { tl!("Favorite") };
+                if selection_page_row(ui, t, label) {
+                    favorite = Some(if all_favorite { 0 } else { 5 });
+                }
+                ui.add_space(6.0);
+                if selection_page_row(ui, t, tl!("Add to Collection")) {
+                    next = Some(PhoneSelectionPage::Collections);
+                }
+                if state.flag_filter == Some(Flag::Reject) {
+                    ui.add_space(6.0);
+                    if selection_page_row(ui, t, tl!("Restore")) {
+                        restore = true;
+                    }
+                }
+                ui.add_space(6.0);
+                if selection_page_row(ui, t, tl!("Cancel")) {
+                    cancelled = true;
+                }
+            });
+        }
+        PhoneSelectionPage::Collections => {
+            dialog_page(ui, t, tl!("Add to Collection"), "phone_selection_collections", &mut open, |ui| {
+                let collections = engine.collections();
+                if collections.is_empty() {
+                    hint(ui, t, tl!("No collections yet"));
+                    return;
+                }
+                for collection in collections {
+                    if selection_page_row(ui, t, &collection.name) {
+                        add_to = Some(collection.id);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        }
+    }
+    state.phone_selection_page = if open && !cancelled { next.or(Some(step)) } else { None };
+    if let Some(stars) = favorite {
+        rate_selection(state, engine, stars);
+        state.phone_selection_page = None;
+    }
+    if restore {
+        // The handoff's `restoreSelected` refreshes the bin and leaves the run: the restored frames
+        // are no longer in the rejects scope this page was acting in.
+        flag_selection(state, engine, Flag::None);
+        state.phone_selection_page = None;
+        state.phone_selecting = false;
+        state.selection.clear();
+    }
+    if let Some(collection) = add_to {
+        match engine.add_to_collection(&ids, collection) {
+            Ok(_) => state.notice(tl!("Added to collection")),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+        state.phone_selection_page = None;
+    }
 }
 
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
@@ -8100,6 +8258,7 @@ fn open_detail(state: &mut UiState) {
     state.compare = None;
     state.view = View::Detail;
     state.phone_selecting = false;
+    state.phone_selection_page = None;
     state.phone_drag = None;
     state.right_tab = RightTab::Details;
     // A phone opens the viewer with its chrome showing, as the old app did; the first frame stamps
@@ -35506,6 +35665,146 @@ mod tests {
             "and the selection bar is gone: {:?}",
             spoken_labels(&empty)
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The handoff's selection ellipsis: a run's own page with the actions the local engine backs.
+    ///
+    /// `photoSelectionMenu.ts` titles the sheet with the count and offers `Favorite`/`Unfavorite`
+    /// (the handoff's five-star rating), `Add to Collection`, `Delete` and `Cancel`, and draws
+    /// `Restore`/`Delete` in the recycle bin. This test walks the local rows that exist: the
+    /// favorite rating both ways, the collection picker including its empty state, and a back that
+    /// leaves the page before it leaves the run.
+    #[test]
+    fn the_phones_selection_overflow_favorites_the_run_and_adds_it_to_a_collection() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-selection-menu");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let second = middle(&held, "IMG_0002.jpg");
+        let (two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert_eq!(state.selection.len(), 2);
+
+        // The bar's ellipsis opens the run's page, which stands the shell down.
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&two, "More"));
+        assert_eq!(state.phone_selection_page, Some(PhoneSelectionPage::Actions));
+        for word in ["2 selected", "Favorite", "Add to Collection", "Cancel"] {
+            assert!(says(&menu, word), "the page names {word}: {:?}", spoken_labels(&menu));
+        }
+        assert!(
+            !says(&menu, "Library"),
+            "the page stands the shell down: {:?}",
+            spoken_labels(&menu)
+        );
+
+        // Favorite is the handoff's five stars, and the page closes over a run that stays ticked.
+        let _ = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Favorite"));
+        assert_eq!(engine.photo(ids[0]).expect("photo").rating, 5, "the first frame is favorited");
+        assert_eq!(engine.photo(ids[1]).expect("photo").rating, 5, "and the second");
+        assert_eq!(state.phone_selection_page, None, "the choice closes the page");
+        assert!(state.phone_selecting, "the run stays in its mode");
+        assert_eq!(state.selection.len(), 2, "and keeps both frames");
+        let (after, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&after, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&after));
+        assert!(!says(&after, "Add to Collection"), "the page is gone: {:?}", spoken_labels(&after));
+
+        // Every frame at five stars, so the page offers the inverse.
+        let (again, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&after, "More"));
+        assert!(
+            says(&again, "Unfavorite"),
+            "a favorited run can be unfavorited: {:?}",
+            spoken_labels(&again)
+        );
+
+        // A back belongs to the page: it closes that and leaves the run alone.
+        let escape = |pressed| egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (backed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![escape(true), escape(false)]);
+        assert_eq!(state.phone_selection_page, None, "the back closes the page");
+        assert!(state.phone_selecting, "not the run's mode");
+        assert_eq!(state.selection.len(), 2, "nor its frames");
+        assert!(says(&backed, "2 selected"), "the bar is back: {:?}", spoken_labels(&backed));
+
+        // Add to Collection lists the library's collections, and says so when it has none.
+        let (reopened, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&backed, "More"));
+        let (empty, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&reopened, "Add to Collection"));
+        assert_eq!(state.phone_selection_page, Some(PhoneSelectionPage::Collections));
+        assert!(label_at(&empty, "No collections yet").is_some(), "the empty picker says why");
+        let keepers = engine.create_collection("Keepers").expect("collection");
+        let (listed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&listed, "Keepers"),
+            "the picker lists the collection: {:?}",
+            spoken_labels(&listed)
+        );
+        let _ = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&listed, "Keepers"));
+        assert_eq!(state.phone_selection_page, None, "adding closes the page");
+        assert_eq!(state.selection.len(), 2, "and keeps the run");
+        let (kept, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&kept, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&kept));
+        let members = engine
+            .page(
+                &Filter {
+                    collection: Some(keepers),
+                    ..Filter::default()
+                },
+                Sort::Natural,
+                0,
+                10,
+            )
+            .photos
+            .len();
+        assert_eq!(members, 2, "both frames are in the collection");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The recycle-bin half of the handoff's sheet: in the rejects scope the run's page offers
+    /// `Restore`, which clears the flag and leaves the run because the frames leave the scope.
+    #[test]
+    fn the_phones_selection_overflow_restores_the_rejects_scope() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-selection-restore");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        engine.flag(&ids[..2], Flag::Reject).expect("reject the first two");
+        state.flag_filter = Some(Flag::Reject);
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg, reject");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let (two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&held, "IMG_0002.jpg, reject"));
+        assert_eq!(state.selection.len(), 2);
+
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&two, "More"));
+        for word in ["Restore", "Favorite", "Add to Collection", "Cancel"] {
+            assert!(says(&menu, word), "the rejects page names {word}: {:?}", spoken_labels(&menu));
+        }
+        let _ = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Restore"));
+        assert_eq!(engine.photo(ids[0]).expect("photo").flag, Flag::None, "the first frame is back");
+        assert_eq!(engine.photo(ids[1]).expect("photo").flag, Flag::None, "and the second");
+        assert_eq!(state.phone_selection_page, None, "the choice closes the page");
+        assert!(!state.phone_selecting, "the restored frames leave the run's scope");
+        assert!(state.selection.is_empty());
+        let (back, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&back, "Library"), "the grid's bar is back: {:?}", spoken_labels(&back));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

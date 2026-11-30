@@ -2260,6 +2260,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     before M8's transport and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
     opens the Info sheet from that line, its grid now paints a selection range from a held drag,
+    its selection bar now opens the run's own overflow page (Favorite/Unfavorite as the handoff's
+    five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
+    scope; Share and Delete wait on a host share sheet and the cull receipt path),
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
