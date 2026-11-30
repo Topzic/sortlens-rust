@@ -158,11 +158,18 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     auto-upload persists a mode and album and registers a background task. **Mapped here:** the phone's
     `Albums` page (`phone_albums_page`, reached from `More`) carries the local half — Folders and
     Collections, counts, favourites first and the grid scope each row opens — because those are what the
-    shared engine holds; it honours a collection's saved sort/search. **Gaps, explicit:** no People &
-    Places, Media Types, Utilities or Keywords rows; no create/upload/auto-upload menu; local roots and
-    collections rather than the server's `RegisteredFolder`/`Collection`; Favourites, Picks, Recents and
-    the Recycling Bin have no row of their own (their filters exist in the sidebar); media-type rows and
-    tag chips are unported. The page's evolution is tracked under M5 below.
+    shared engine holds; it honours a collection's saved sort/search. **The `Keywords` section, read from
+    its own source on 2026-11-29:** its tags are `api.listTags({ limit: 40 })` chipped in server order
+    inside `styles.chips` — a wrapped row eight points apart (751–757) — where each chip is
+    `styles.chip` (758–765): a hairline-bordered capsule with a sixteen-point radius, twelve points of
+    side padding and seven above and below, holding the name at 13 points and `usage_count` at 11 in the
+    secondary colour six points after it. A chip's tap is an `openBrowse` carrying the tag as its title and
+    its `tags_filter`, and `tags.length === 0` paints a plain `No tags yet` instead of the chips
+    (622–644). **Gaps,
+    explicit:** no People & Places or Media Types rows; no create/upload/auto-upload menu; local roots
+    and collections rather than the server's `RegisteredFolder`/`Collection`; the media-type rows are
+    unported. The `Utilities` rows and the keyword chips are ported over the local catalog's own
+    questions and vocabulary (M5 progress below), and that page's evolution is tracked under M5 too.
   - **The search tab audited (2026-11-29): `search.tsx` searches the Mac's library, and its Recents
     page is a page of its own.** `ios-app/app/(tabs)/search.tsx` (473 lines) takes its chrome from
     `src/search/SearchChromeContext.tsx`: `query` is what the field holds, `submitted` is what the grid
@@ -1426,9 +1433,10 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   untouched. The red test `the_phones_albums_page_lists_scopes_and_opens_one` first failed to find `Albums`
   in `More` and now reads the page's `Folders`, `Collections`, `Field notes, 1` and `photos, 3`, opens the
   collection to one grid cell and the folder back to three, and closes on Escape. Still M5's: search, For
-  You, the handoff's server-only sections (People & Places, Media Types, Utilities, Keywords), the
-  create/upload/auto-upload menu and the server semantics, each after its own audit; the phone's people
-  page remains M7/M5 work, and M7's map canvas is not on the phone's path (its places page landed 2026-11-29).
+  You, the handoff's server-only sections (People & Places, Media Types, Utilities — its Keywords chips
+  landed 2026-11-29), the create/upload/auto-upload menu and the server semantics, each after its own
+  audit; the phone's people page remains M7/M5 work, and M7's map canvas is not on the phone's path (its
+  places page landed 2026-11-29).
   **Progress (2026-11-29): the phone's search screen is the handoff's Recents page, and its results
   name their count.** The audit above (`search.tsx`, `recentSearches.ts`, `SearchChromeContext.tsx`)
   is the reference. On a narrow screen with `phone_search` up, `crates/ui/src/shell.rs` now paints
@@ -1532,6 +1540,70 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    scrolls every row. Gates this tick: the targeted test, 335 `sortlens-ui` tests, clippy, fmt and
    the full `cargo xtask ci` exit 0. Next: the album page's server-only sections
    and the server client; a real-device VoiceOver pass stays M10's.
+   **Progress (2026-11-29): the phone's Albums page chips the library's keywords.** The audit above
+   (`(tabs)/albums.tsx` 622–644 and `styles.chips`/`styles.chip` 751–765) is the reference, and the
+   page now closes with a `Keywords` section over `engine.tag_vocabulary()` — the engine's own
+   densest-first order, which is the order the handoff's `listTags({ limit: 40 })` arrives in, capped at
+   the same forty by `PHONE_KEYWORD_CHIPS`. Each chip is `keyword_chip`: a hairline capsule at
+   `t.card` with the handoff's sixteen-point radius, twelve points of side padding and seven above and
+   below, the name at 13 points and its count at 11 in the muted colour six points after it, and a
+   hover fill. The words are painted rather than labels, for `nav_row`'s reason — a label inside the
+   capsule would take the pointer's hover and with it the chip's click — and the chip's one accessory
+   name carries both, `beach, 2 photos` / `harbour, 1 photo` through the shared `photos_sentence`.
+   The section's heading count is the library's whole vocabulary while the chips stop at the handoff's
+   limit, exactly as the handoff caps its own list. A tap is a new `AlbumScope::Keyword` arm: it clears
+   the root, folder, collection, selection, typed search and library search, sets `tag_filters = vec![tag]`
+   and lands on `View::Library`, the same stand-down the For You album card makes. A library with no
+   keywords paints the catalogue's existing `No keywords yet.` rather than the handoff's `No tags yet`
+   — the app's own word for tags, already translated in all six catalogues, so this slice adds no
+   untranslated literal. The red test `the_phones_albums_page_chips_keywords_and_opens_one` first read
+   `the page names the section: [... "Collections", "photos, 3" ...]`; it now opens `More` → `Albums`
+   on an untagged library to read `Keywords` and `No keywords yet.`, tags two frames `beach` and the
+   third `harbour`, reopens the page to read `beach, 2 photos` and `harbour, 1 photo`, taps the chip
+   and checks the page is put away, `tag_filters == ["beach"]`, no root, no collection, no typed search,
+   `View::Library`, two cells in the engine's page, both beach cells in the tree and the harbour frame
+   absent. Gates this tick: the targeted test, 336 `sortlens-ui` tests, the fmt check, and `cargo
+   xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios` each exit 0, plus the Android check
+   (`cargo xtask mobile android`) exit 0 once `ANDROID_HOME` names the SDK — this shell exports no NDK
+   variable, and without one cc-rs cannot find the NDK's clang.
+   **Progress (2026-11-29): the phone's Albums page lists the handoff's `Utilities` rows over the
+   local questions.** The audit above (`(tabs)/albums.tsx` 581–620) is the reference. The page now
+   puts a `Tools` section of six rows, in the handoff's order, between `Collections` and
+   `Keywords`: `Insights` (its `Stats`), `Cull` (its `Swipe`), `Rated` (its `Favorites`, a
+   star floor of one), `Recents` (its `sort: exif_date, order: desc`), `Picks` and `Rejects`
+   (its `Picks` and `Recycling Bin`). Each row names the page or question the app already has, so
+   the section adds no untranslated literal and no second word for one destination; the heading is
+   the catalogue's own `Tools`, already translated in all six catalogues. A tap is a new
+   `AlbumScope::Tool` arm: like a keyword chip it first clears the root, folder, collection,
+   selection, typed search, library search and tag filters, because a Stats page or a cull queue
+   narrowed to one folder would answer a smaller question than the row asked; then `Insights` opens
+   the one-column `phone_stats` page, `Cull` calls `open_cull` so the review queue starts, the two
+   flag rows call `apply_source`, and `Recents` applies `Source::All`, drops the all-selected flag
+   and sorts `Sort::Newest`. The red test
+   `the_phones_albums_page_lists_utilities_and_opens_them` read
+   `the page names Tools: ["No keywords yet.", …, "Collections", "photos, 3", …]`; it now opens
+   `More` → `Albums` on a three-frame library with one star, one pick and one reject to read
+   `Tools`, `Insights`, `Cull`, `Rated`, `Recents`, `Picks` and `Rejects`, then taps each in
+   turn and checks the star floor with its one starred cell, `flag_filter` for both flags with their
+   one cell each, `Sort::Newest` over every frame with nothing selected for Recents, `phone_stats`
+   for Insights, and `View::Cull` with a live `engine.cull()` queue for Cull.
+   **Landed with this slice:** the previous run's uncommitted `Keywords` chips and their notes (the
+   progress block above and the `crates/ui/src/shell.rs` code it describes) were left in the working
+   tree when that run stopped before its commit; this run re-read them, re-ran their test green, and
+   lands them in the same commit rather than leaving them to be redone.
+   Gates this tick: the targeted test red then green, 337 `sortlens-ui` tests, the fmt check,
+   `cargo xtask ci` (workspace clippy, workspace tests, a11y, docs and the rest) exit 0,
+   `cargo xtask snapshot` exit 0, `cargo xtask mobile ios` exit 0, and `cargo xtask mobile
+   android` exit 0 with `ANDROID_HOME=~/Library/Android/sdk` (the earlier note that this shell
+   found no NDK is stale on this box). Not run: `cargo xtask screenshots` (opt-in GPU baselines,
+   the known font-gap failure) and a real-device interaction pass; Xcode 27.2 and the booted
+   iPhone 17 simulator (iOS 27.0) are present, but simulator screenshots would not stand in for
+   one.
+   **Still gaps, by the audit:** People & Places and Media Types have no row, the create/upload
+   /auto-upload menu is unported, the `Recents` row uses the app's capture-time order rather than the
+   handoff's server `exif_date` param, and every section reads the local catalog because the phone's
+   server client is M8 work. Next: `Media Types` once the catalog's kinds are checked, then People &
+   Places, which needs face groups the engine does not have (per the M0 audit).
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1568,8 +1640,14 @@ feed's cards, floors, subtitle and empty sentence (M0 and M5 above). **The place
 2026-11-29** — `places.tsx` is a server map whose clustering is screen-space, and the phone now ships its
 places as rows, the same clusters read instead of pinned (M0 and M5 above). **The stats screen's audit
 landed 2026-11-29** — `stats.tsx` is the Mac's server dashboard, and the phone now ships its overview,
-highlights and distributions as cards read from the local catalog (M0 and M5 above). **Next: the album
-hierarchy's server-only sections** (people, places, media types, keywords) and the server client.
+highlights and distributions as cards read from the local catalog (M0 and M5 above). **The album page's
+Keywords section landed 2026-11-29** — the chips the handoff asks its server for, read instead from the
+engine's own vocabulary, capped at the handoff's forty, each opening the grid scoped to its tag (M0 and M5
+above). **The album page's `Utilities` rows landed 2026-11-29** — the handoff's Stats, Swipe, Favorites,
+Recents, Picks and Recycling Bin as the app's `Insights`, `Cull`, `Rated`, `Recents`, `Picks` and
+`Rejects` (M0 and M5 above). **Next: `Media Types`** once the catalog's kinds are checked, then People &
+Places, which waits on the face groups the engine does not have. The server client follows its M8
+transport work, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1583,8 +1661,10 @@ desktop keeps select-then-double-click. (7) now starts a multi-photo run from a 
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
-2026-11-29, and the places screen and stats joined them with their phone pages the same day; the server
-client and the albums page's server-only sections are the screens still to audit.
+2026-11-29, and the places screen and stats joined them with their phone pages the same day; the album
+page's Keywords chips and `Utilities` rows landed 2026-11-29 (M5 above), and the server client and the
+album page's remaining server-only sections — People & Places and Media Types — are what is still to
+audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

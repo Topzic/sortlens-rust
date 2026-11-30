@@ -14492,6 +14492,56 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
 enum AlbumScope {
     Folder(String, sortlens_engine::FolderMark),
     Collection(sortlens_engine::Collection),
+    Keyword(String),
+    Tool(PhoneTool),
+}
+
+/// The library-wide questions the Albums page's `Tools` section asks.
+///
+/// The handoff's `(tabs)/albums.tsx` (581–620) calls the section `Utilities` and gives it six
+/// rows. Four are the sidebar's own saved questions here — its `Favorites` is `Rated` (a star
+/// floor of one), `Recents` is the newest capture first with no filter, and `Picks` and
+/// `Recycling Bin` are the two flags — and two open a phone surface of their own, `Stats` (this
+/// phone's one-column `Insights` page) and `Swipe` (the `Cull` review). Naming each by the
+/// screen the app already gives it keeps one word for one destination, so the section needs no new
+/// catalogue rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhoneTool {
+    Insights,
+    Cull,
+    Rated,
+    Recents,
+    Picks,
+    Rejects,
+}
+
+impl PhoneTool {
+    /// The section's rows, in the handoff's order.
+    const ALL: [Self; 6] = [Self::Insights, Self::Cull, Self::Rated, Self::Recents, Self::Picks, Self::Rejects];
+
+    /// The row's label, through the interface language.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Insights => tl!("Insights"),
+            Self::Cull => tl!("Cull"),
+            Self::Rated => tl!("Rated"),
+            Self::Recents => tl!("Recents"),
+            Self::Picks => tl!("Picks"),
+            Self::Rejects => tl!("Rejects"),
+        }
+    }
+
+    /// The row's glyph: the question's own kind, as the sidebar draws it.
+    fn icon(self) -> crate::icons::Icon {
+        match self {
+            Self::Insights => crate::icons::Icon::Chart,
+            Self::Cull => crate::icons::Icon::Judge,
+            Self::Rated => crate::icons::Icon::Star,
+            Self::Recents => crate::icons::Icon::Clock,
+            Self::Picks => crate::icons::Icon::Pick,
+            Self::Rejects => crate::icons::Icon::Reject,
+        }
+    }
 }
 
 /// The phone's Albums browser: the folders and collections the library already holds.
@@ -14532,6 +14582,49 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.sort = collection.sort.as_deref().map(Sort::parse).unwrap_or(Sort::Natural);
             state.search = collection.search.clone().unwrap_or_default();
             state.view = View::Library;
+            state.phone_albums = false;
+        }
+        Some(AlbumScope::Keyword(tag)) => {
+            // A keyword asks the whole library, so the folder, the collection, the selection and both
+            // typed searches stand down — the same rule the For You album card follows, because a
+            // keyword chip and a search box both narrowing the grid would hide frames twice over.
+            state.root = None;
+            state.folder.clear();
+            state.collection_filter = None;
+            state.all_photos_selected = false;
+            state.search.clear();
+            state.library_search.clear();
+            state.tag_filters = vec![tag];
+            state.view = View::Library;
+            state.phone_albums = false;
+        }
+        Some(AlbumScope::Tool(tool)) => {
+            // A utility asks the whole library too, so it stands the same narrowing down: a Stats
+            // page or a cull queue that counted only the last folder would answer a smaller
+            // question than the row asked.
+            state.root = None;
+            state.folder.clear();
+            state.collection_filter = None;
+            state.all_photos_selected = false;
+            state.search.clear();
+            state.library_search.clear();
+            state.tag_filters.clear();
+            state.view = View::Library;
+            match tool {
+                PhoneTool::Insights => state.phone_stats = true,
+                PhoneTool::Cull => open_cull(state, engine),
+                PhoneTool::Rated => state.apply_source(Source::Rated),
+                PhoneTool::Recents => {
+                    // The handoff's `sort: exif_date, order: desc`: every photograph, the newest
+                    // capture first. `Source::All` is how this app puts a source down to choose a
+                    // sort, and it is not a selection here — the handoff opens the grid with none.
+                    state.apply_source(Source::All);
+                    state.all_photos_selected = false;
+                    state.sort = Sort::Newest;
+                }
+                PhoneTool::Picks => state.apply_source(Source::Picks),
+                PhoneTool::Rejects => state.apply_source(Source::Rejects),
+            }
             state.phone_albums = false;
         }
         None => {}
@@ -14579,6 +14672,91 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
             *chosen = Some(AlbumScope::Collection(collection));
         }
     }
+    ui.add_space(14.0);
+    // The handoff's `Utilities` section (581–620), between its media types and its keyword chips.
+    // Its heading is the catalogue's own `Tools`: the app has no separate word for this list, and a
+    // new English heading would be the one untranslated string on the page.
+    albums_heading(ui, t, tl!("Tools"), PhoneTool::ALL.len());
+    for tool in PhoneTool::ALL {
+        if nav_row(ui, t, tool.icon(), tool.label(), "", false).clicked() {
+            *chosen = Some(AlbumScope::Tool(tool));
+        }
+    }
+    ui.add_space(14.0);
+    // The section's count is the library's whole vocabulary, while the chips stop at the handoff's
+    // own list limit: it asks its server for the first forty tags and chips them all.
+    let vocabulary = engine.tag_vocabulary();
+    albums_heading(ui, t, tl!("Keywords"), vocabulary.len());
+    if vocabulary.is_empty() {
+        hint(ui, t, tl!("No keywords yet."));
+        return;
+    }
+    // The handoff's `styles.chips` (751–757): a wrapped row eight points apart with four points of its
+    // own above the first line.
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (tag, count) in vocabulary.iter().take(PHONE_KEYWORD_CHIPS) {
+            if keyword_chip(ui, t, tag, *count).clicked() {
+                *chosen = Some(AlbumScope::Keyword(tag.clone()));
+            }
+        }
+    });
+}
+
+/// How many keyword chips the Albums page draws.
+///
+/// The handoff's own limit: `(tabs)/albums.tsx` asks its server for `api.listTags({ limit: 40 })`
+/// and chips every tag it is handed. The engine's vocabulary arrives densest-first, which is the
+/// order that list arrives in too.
+const PHONE_KEYWORD_CHIPS: usize = 40;
+
+/// One keyword chip: the tag's own name and how many photographs carry it, as one capsule.
+///
+/// The handoff's `styles.chip` is a hairline capsule with a sixteen-point radius, twelve points of
+/// side padding and seven above and below, holding the name at 13 points with its `usage_count` at
+/// 11 beside it in the secondary colour. The two words are painted rather than added as labels: a
+/// label is a widget, and a widget inside the chip would take the pointer's hover — and with it the
+/// chip's click — for itself (`nav_row`'s lesson). The chip's one accessory name still carries both
+/// words, in the interface language's own plural.
+fn keyword_chip(ui: &mut Ui, t: &Tokens, tag: &str, count: usize) -> egui::Response {
+    let name = ui.painter().layout_no_wrap(tag.to_string(), t.font(13.0), t.text);
+    let number = format_count(count as u64);
+    let digits = ui.painter().layout_no_wrap(number.clone(), t.font(11.0), t.text_muted);
+    let width = 12.0 + name.size().x + 6.0 + digits.size().x + 12.0;
+    let height = 30.0;
+    let whole = whole_row(ui, height);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), if whole { Sense::click() } else { Sense::hover() });
+    if !whole {
+        return response;
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::a11y::label_widget(
+        ui,
+        &response,
+        egui::Role::Button,
+        &format!("{tag}, {}", photos_sentence(count)),
+        false,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 16.0, if response.hovered() { t.hover } else { t.card });
+    painter.rect_stroke(rect, 16.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    let name_x = start_x(ui, rect) + forward(ui) * 12.0;
+    painter.text(
+        pos2(name_x, rect.center().y),
+        align2(ui, Align2::LEFT_CENTER),
+        tag,
+        t.font(13.0),
+        t.text,
+    );
+    painter.text(
+        pos2(name_x + forward(ui) * (name.size().x + 6.0), rect.center().y),
+        align2(ui, Align2::LEFT_CENTER),
+        number,
+        t.font(11.0),
+        t.text_muted,
+    );
+    response
 }
 
 /// One section's heading with its count at the far end, so the page says how much it holds before
@@ -18418,6 +18596,191 @@ mod tests {
             ],
         );
         assert!(!state.phone_albums, "Escape puts the page away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page chips the keywords the library holds, and a chip opens the grid
+    /// scoped to that keyword.
+    ///
+    /// The handoff's `(tabs)/albums.tsx` ends with a `Keywords` section: one chip per tag from
+    /// `api.listTags({ limit: 40 })`, the name at 13 points with its `usage_count` at 11 beside it
+    /// in the secondary colour, opening `/grid` with `tags_filter`; a library with no tags paints a
+    /// plain sentence instead of the chips. This is that section read from the local catalog, which
+    /// is where the phone's keywords live until the server client lands.
+    #[test]
+    fn the_phones_albums_page_chips_keywords_and_opens_one() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-albums-keywords");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+
+        // A library with no keywords still shows the section, and says it holds none.
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(says(&page, "Keywords"), "the page names the section: {:?}", spoken_labels(&page));
+        assert!(
+            says(&page, "No keywords yet."),
+            "and says the section is empty: {:?}",
+            spoken_labels(&page)
+        );
+
+        // Tag two of the frames one way and the third another, and open the page again.
+        state.phone_albums = false;
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(engine.set_tag(&ids[..2], "beach", true).expect("tag"), 2);
+        assert_eq!(engine.set_tag(&ids[2..], "harbour", true).expect("tag"), 1);
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let albums = label_at(&menu, "Albums").expect("More still offers Albums").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(
+            says(&page, "beach, 2 photos"),
+            "the chip carries its count: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "harbour, 1 photo"),
+            "and says one photograph in the singular: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(!says(&page, "No keywords yet."), "the empty sentence is gone once a tag exists");
+
+        // A chip is one control: tapping it scopes the grid to that keyword and puts the page away.
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "beach, 2 photos"));
+        assert!(!state.phone_albums, "opening the keyword puts the page away");
+        assert_eq!(state.tag_filters, vec!["beach".to_string()]);
+        assert_eq!(state.root, None, "a keyword is the whole library's, not one folder's");
+        assert_eq!(state.collection_filter, None);
+        assert_eq!(state.search, "", "a keyword and a typed search do not both narrow the grid");
+        assert_eq!(state.view, View::Library);
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 2);
+        // A grid cell names its own keywords after its file name, so the two beach frames read with
+        // the tag the chip filtered by and the harbour frame is absent altogether.
+        for frame in ["IMG_0001.jpg, beach", "IMG_0002.jpg, beach"] {
+            assert!(says(&grid, frame), "the grid holds {frame}: {:?}", spoken_labels(&grid));
+        }
+        assert!(
+            !says(&grid, "IMG_0003.jpg, harbour"),
+            "and not the harbour frame: {:?}",
+            spoken_labels(&grid)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page lists the handoff's \`Utilities\` rows over the library's own filters.
+    ///
+    /// \`(tabs)/albums.tsx\` (581–620) puts six rows between \`Media Types\` and \`Keywords\`: \`Stats\`
+    /// opens \`/stats\`, \`Swipe\` opens \`/swipe\`, \`Favorites\` is \`rating_min: 1\`, \`Recents\` is
+    /// \`sort: exif_date, order: desc\`, \`Picks\` is \`flag: pick\` and \`Recycling Bin\` is
+    /// \`flag: reject\`. The phone names each by the screen it already has — the one-column
+    /// \`Insights\` page, the \`Cull\` review, and the sidebar's \`Rated\`, \`Recents\`, \`Picks\` and
+    /// \`Rejects\` questions — so the section adds no second word for one destination.
+    #[test]
+    fn the_phones_albums_page_lists_utilities_and_opens_them() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-albums-tools");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        assert_eq!(engine.rate(&ids[..1], 2).expect("rate"), 1);
+        assert_eq!(engine.flag(&ids[1..2], Flag::Pick).expect("pick"), 1);
+        assert_eq!(engine.flag(&ids[2..], Flag::Reject).expect("reject"), 1);
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
+            let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let more = word_rects(&bar, "More")
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .expect("More is a tab")
+                .center();
+            let (menu, _) = phone_click(&ctx, state, engine, thumbs, more);
+            let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
+            let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
+            page
+        };
+
+        // The section is there, with all six rows under the catalogue's own heading.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        for word in ["Tools", "Insights", "Cull", "Rated", "Recents", "Picks", "Rejects"] {
+            assert!(says(&page, word), "the page names {word}: {:?}", spoken_labels(&page));
+        }
+
+        // Favorites: a star floor of one, over the whole library.
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Rated"));
+        assert!(!state.phone_albums, "opening a utility puts the page away");
+        assert_eq!(state.view, View::Library);
+        assert_eq!(state.min_rating, 1);
+        assert_eq!(state.flag_filter, None);
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(
+            says(&grid, "IMG_0001.jpg, 2 stars"),
+            "the grid holds the starred frame: {:?}",
+            spoken_labels(&grid)
+        );
+
+        // Picks and the Recycling Bin are the two flags the sidebar already asks for.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Picks"));
+        assert_eq!(state.flag_filter, Some(Flag::Pick));
+        assert_eq!(state.min_rating, 0, "a source clears the other dimensions");
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(
+            says(&grid, "IMG_0002.jpg, pick"),
+            "the grid holds the picked frame: {:?}",
+            spoken_labels(&grid)
+        );
+
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Rejects"));
+        assert_eq!(state.flag_filter, Some(Flag::Reject));
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(
+            says(&grid, "IMG_0003.jpg, reject"),
+            "the grid holds the rejected frame: {:?}",
+            spoken_labels(&grid)
+        );
+
+        // Recents is a sort rather than a filter: every photograph, newest capture first.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Recents"));
+        assert_eq!(state.sort, Sort::Newest);
+        assert_eq!(state.flag_filter, None);
+        assert_eq!(state.min_rating, 0);
+        assert!(!state.all_photos_selected, "a sort does not select the library");
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 3);
+
+        // Stats is the phone's one-column Insights page, and Swipe is the Cull review.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Insights"));
+        assert!(state.phone_stats, "the Stats row opens the phone's dashboard");
+        assert!(!state.phone_albums);
+        state.phone_stats = false;
+
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Cull"));
+        assert_eq!(state.view, View::Cull, "the Swipe row opens the review");
+        assert!(!state.phone_albums);
+        assert!(engine.cull().is_some(), "and starts the queue the review reads");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

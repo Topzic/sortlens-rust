@@ -2254,11 +2254,16 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
     (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`), the For You tab
     (`(tabs)/for-you.tsx`), the places screen (`places.tsx`) and the Stats screen
-    (`stats.tsx`), while the albums page's server-only sections and the server client remain; the
+    (`stats.tsx`), while the albums page's remaining sections (People & Places, Media Types)
+    and the server client remain; the
     phone's search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
-    memories, its Places page now reads the map's clusters as rows (the map canvas remains M7), and
-    its Stats page now reads the dashboard as phone-first cards. The screenshots are visual evidence,
+    memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
+    its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
+    tab's Keywords chips (over the engine's own vocabulary, capped at the handoff's forty, each
+    opening the grid scoped to its tag) and its Utilities rows (Stats, Swipe, Favorites, Recents,
+    Picks and Recycling Bin as the app's Insights, Cull, Rated, Recents, Picks and Rejects). The
+    screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
