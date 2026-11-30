@@ -20,7 +20,10 @@ pub mod shell;
 pub mod theme;
 pub mod thumbs;
 
-pub use shell::{Action, DeviceRow, RightTab, SendSurface, ServerSurface, Source, UiState, View, show, toggle_compare};
+pub use shell::{
+    Action, DeviceRow, PHONE_GRID_COLUMNS, PHONE_GRID_STEPS, RightTab, SendSurface, ServerSurface, Source, UiState, View, phone_grid_step,
+    phone_pinch_columns, show, toggle_compare,
+};
 pub use theme::{Density, GridMode, Motion, ThemeKind, Tokens, apply};
 pub use thumbs::Thumbnails;
 

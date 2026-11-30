@@ -670,7 +670,12 @@ impl App {
                     ctx.request_repaint();
                 }
             }
-            Action::SetDensity(density) => self.ui.density = density,
+            Action::SetDensity(density) => {
+                // The density the person just chose is the answer again, so a pinch's column count
+                // from earlier in the session stops overriding it.
+                self.ui.phone_columns = None;
+                self.ui.density = density;
+            }
             Action::SetGrid(mode) => self.ui.grid_mode = mode,
             Action::SetMotion(motion) => self.ui.motion = motion,
             Action::SetSort(sort) => self.ui.sort = sort,
@@ -828,6 +833,9 @@ impl eframe::App for App {
         // The search screen's recents are shell state, but a phone may keep them nowhere but its
         // own settings file: a commit or a Clear is written here, on the frame that made it.
         prefs::remember_searches(&mut self.store, &self.ui.recent_searches);
+        // The grid's pinched column count is the same kind of choice: state the shell owns, kept
+        // nowhere but the settings file, written on the frame the gesture changed it.
+        prefs::remember_columns(&mut self.store, self.ui.phone_columns);
         self.flush_held_import_notice(&ctx);
     }
 

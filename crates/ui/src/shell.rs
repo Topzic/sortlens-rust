@@ -1069,6 +1069,19 @@ pub struct UiState {
     /// The phone selection's overflow page, the handoff's ellipsis: decision 6's (7). `None` while
     /// the page is closed; the run it acts on is [`Self::selection`].
     pub phone_selection_page: Option<PhoneSelectionPage>,
+    /// How many cells across the phone's grid paints, once a pinch has chosen.
+    ///
+    /// `None` is the width's own answer (the density), which is what a fresh phone shows. A chosen
+    /// count is one of the handoff's ladder steps (`PHONE_GRID_STEPS`) and the host keeps it in
+    /// settings, so the grid reopens at the count the person pinched it to. Only a phone's grid
+    /// reads it: a narrow desktop window keeps the density it asked for.
+    pub phone_columns: Option<usize>,
+    /// Where a two-finger pinch has got to, as a scale from where the fingers went down.
+    ///
+    /// `Some` while the fingers are on the glass. The release reads it, commits at most one column
+    /// step ([`phone_pinch_columns`]) and clears it, so one gesture is one step — the handoff's
+    /// `onEnd`/`onFinalize` pair in `TimelineGallery.tsx`.
+    phone_pinch: Option<f32>,
     /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
     /// a selection is read on the frame it is due. `None` while no finger is on a cell.
     phone_press: Option<(PhotoId, f64)>,
@@ -1425,6 +1438,8 @@ impl UiState {
             system_back: false,
             phone_selecting: false,
             phone_selection_page: None,
+            phone_columns: None,
+            phone_pinch: None,
             phone_press: None,
             phone_drag: None,
             phone_scroll_to: None,
@@ -6138,6 +6153,9 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                     if glyph_button(ui, t, crate::icons::Icon::Density, &density, false).clicked() {
                         let next = state.density.next();
                         state.density = next;
+                        // A density chosen after a pinch is the answer again: the pinch's column count
+                        // would otherwise make every density step look like a no-op on the phone.
+                        state.phone_columns = None;
                         actions.push(Action::SetDensity(next));
                     }
                     let layout = crate::i18n::fmt("Grid layout: {layout}", &[("layout", layout_word(state.grid_mode))]);
@@ -6536,6 +6554,41 @@ fn phone_edge_scroll(ui: &Ui, state: &mut UiState, pointer: Pos2) {
     ui.ctx().request_repaint();
 }
 
+/// The phone grid's pinch: the handoff's discrete ladder, committed when the fingers lift.
+///
+/// `TimelineGallery.tsx` 786–813 arms one step per gesture, rubber-bands the grid while the fingers
+/// move, and commits a single column step on `onEnd`; a two-finger gesture is also exclusive with
+/// the long-press drag-select (841–865), and neither is offered inside selection mode. This reads
+/// egui's `multi_touch` instead of a native recogniser — the same input the viewer's pinch uses —
+/// and accumulates the gesture's scale so a slow pinch reaches the handoff's `1.12`/`0.88`
+/// thresholds. The live rubber-band scale is not painted: the grid redraws at its new step on the
+/// release, which is a difference recorded in `docs/MOBILE_PLAN.md`.
+fn phone_pinch_gesture(ui: &Ui, state: &mut UiState, painted: usize) {
+    if !on_phone(state) || state.view != View::Library || state.phone_selecting {
+        state.phone_pinch = None;
+        return;
+    }
+    let Some(touch) = ui.input(|input| input.multi_touch()) else {
+        let Some(scale) = state.phone_pinch.take() else {
+            return;
+        };
+        // The ladder starts from what the grid was showing: a phone at its density's own count is
+        // anchored there, so two cells can only be pinched denser and a pinched three steps either
+        // way from three. `painted` is the caller's own answer for this frame.
+        let current = state.phone_columns.unwrap_or(painted);
+        if let Some(next) = phone_pinch_columns(current, scale) {
+            state.phone_columns = Some(next);
+        }
+        return;
+    };
+    // A pinch is not a press: the first finger's emulated pointer must not start a selection or
+    // open the photograph under it.
+    state.phone_press = None;
+    state.phone_drag = None;
+    let scale = state.phone_pinch.unwrap_or(1.0) * touch.zoom_delta;
+    state.phone_pinch = scale.is_finite().then(|| scale.clamp(0.25, 4.0));
+}
+
 /// What a click, a modifier-click, a double-click and the context menu mean on one cell.
 ///
 /// Shared by both grid layouts: the gestures are about photos, not about pixels, and two grids that disagreed
@@ -6676,6 +6729,67 @@ fn cells_in(cells: &[(PhotoId, Rect)], band: Rect) -> Vec<PhotoId> {
     let mut hits: Vec<PhotoId> = cells.iter().filter(|(_, rect)| rect.intersects(band)).map(|(id, _)| *id).collect();
     hits.sort_unstable();
     hits
+}
+
+/// The handoff's column ladder for the phone grid, most cells first.
+///
+/// `gridViewPrefs.ts`'s `GRID_COLUMN_STEPS` is `[6, 5, 4, 3, 2]`: fewer columns means larger
+/// thumbnails, and there is no continuous zoom between them. A pinch moves exactly one step.
+pub const PHONE_GRID_STEPS: [usize; 5] = [6, 5, 4, 3, 2];
+
+/// The column count the handoff opens a fresh library at (`DEFAULT_GRID_VIEW_PREFS.columns`).
+pub const PHONE_GRID_COLUMNS: usize = 3;
+
+/// Whether a column count is one of the ladder's steps.
+///
+/// A settings file written by another build may name a count this one does not have, and a grid
+/// of 17 cells across would not be a step the pinch could leave. The host checks the stored value
+/// with this before applying it.
+pub fn phone_grid_step(columns: usize) -> Option<usize> {
+    PHONE_GRID_STEPS.contains(&columns).then_some(columns)
+}
+
+/// The column step a pinch that ended at `scale` asks for, or `None` when it asks for nothing.
+///
+/// The thresholds are the handoff's own (`TimelineGallery.tsx` 758–772): a spread past `1.12`
+/// magnifies and so takes the next smaller column count, a pinch together under `0.88` takes the
+/// next larger one, and anything between them is a wobble rather than a gesture. The ends do not
+/// wrap — a pinch that asks for more cells than six or fewer than two changes nothing, the way
+/// `zoomInColumns`/`zoomOutColumns` return their input at the ends of `GRID_COLUMN_STEPS`.
+pub fn phone_pinch_columns(columns: usize, scale: f32) -> Option<usize> {
+    if !scale.is_finite() {
+        return None;
+    }
+    let index = PHONE_GRID_STEPS
+        .iter()
+        .position(|step| *step == columns)
+        .unwrap_or(PHONE_GRID_STEPS.len() - 2);
+    let next = if scale > 1.12 {
+        index + 1
+    } else if scale < 0.88 {
+        index.checked_sub(1)?
+    } else {
+        return None;
+    };
+    PHONE_GRID_STEPS.get(next).copied().filter(|next| *next != columns)
+}
+
+/// The phone's columns and cell size, from the pinch's chosen count when there is one.
+///
+/// A phone that has never been pinched keeps the width's own answer, which is the density. A
+/// chosen count divides the width directly: the ladder is about how many photographs a row holds,
+/// not about how small the smallest one may be, so the density is not consulted again.
+fn phone_cell(state: &UiState, available: f32, gap: f32, min_cell: f32) -> (usize, f32) {
+    match state.phone_columns.filter(|_| on_phone(state)) {
+        Some(columns) => {
+            let columns = columns.max(1);
+            let cell = ((available - gap * (columns.saturating_sub(1)) as f32) / columns as f32)
+                .floor()
+                .max(64.0);
+            (columns, cell)
+        }
+        None => grid_layout(available, gap, min_cell),
+    }
 }
 
 /// How many cells fit across a width, and how wide each one ends up.
@@ -6828,7 +6942,9 @@ fn square_grid(
     requests: &mut CellRequests,
 ) -> Rect {
     let gap = t.grid_gap;
-    let (columns, cell) = grid_layout(ui.available_width(), gap, state.density.min_cell());
+    // The phone may have been pinched to a step of its own ladder; every other width takes the
+    // density's answer. See `phone_cell`.
+    let (columns, cell) = phone_cell(state, ui.available_width(), gap, state.density.min_cell());
     let caption = CAPTION;
     let row_height = cell + caption + gap;
     let total = engine.count(filter);
@@ -6907,8 +7023,13 @@ fn justified_grid(
     let gap = t.grid_gap;
     let width = ui.available_width();
     // Density keeps its meaning in this layout: it is the target row height, so "compact" means more rows of
-    // photographs rather than a different idea of small.
-    let target = state.density.min_cell();
+    // photographs rather than a different idea of small. A pinch's column count takes over when there is
+    // one: a row of that many square cells is the same promise here as in the square grid, so the ladder
+    // reads the same whichever layout the phone is in.
+    let target = match state.phone_columns.filter(|_| on_phone(state)) {
+        Some(_) => phone_cell(state, width, gap, state.density.min_cell()).1,
+        None => state.density.min_cell(),
+    };
     let mut plan = std::mem::take(&mut state.justified);
     plan.prepare(engine, filter, state.sort, width, target, gap);
 
@@ -6993,6 +7114,13 @@ fn grid(
     // ended keeps the grid from being pinned to the last offset a finger asked for.
     if state.phone_drag.is_none() {
         state.phone_scroll_to = None;
+    }
+    // A pinch's step lands before either layout reads the count, so the grid the release shows is
+    // the grid the gesture asked for on the same frame. The count it walks from is the one this
+    // frame would paint without the gesture: the density's answer until a pinch chooses.
+    if on_phone(state) {
+        let painted = phone_cell(state, ui.available_width(), t.grid_gap, state.density.min_cell()).0;
+        phone_pinch_gesture(ui, state, painted);
     }
     let mut requests = CellRequests::default();
     let grid_rect = match state.grid_mode {
@@ -35735,6 +35863,163 @@ mod tests {
         crate::theme::apply(&ctx, ThemeKind::Charcoal);
         crate::icons::install(&ctx);
         (dir, engine, thumbs, state, ctx)
+    }
+
+    /// How many cells each painted row of the phone's grid holds, from the rectangles the paint
+    /// left: cells are grouped by their top edge, and the rows come back in the order they were
+    /// painted.
+    fn phone_rows(state: &UiState) -> Vec<usize> {
+        let mut rows: Vec<(i32, usize)> = Vec::new();
+        for (_, rect) in &state.cell_rects {
+            let top = rect.top().round() as i32;
+            match rows.iter_mut().find(|(y, _)| *y == top) {
+                Some((_, count)) => *count += 1,
+                None => rows.push((top, 1)),
+            }
+        }
+        rows.sort_by_key(|(top, _)| *top);
+        rows.into_iter().map(|(_, count)| count).collect()
+    }
+
+    /// A two-finger pinch moves the phone's grid one step along the handoff's ladder, and a gesture
+    /// too small to mean one moves nothing.
+    ///
+    /// `gridViewPrefs.ts` fixes the steps at `[6, 5, 4, 3, 2]` and a fresh library at three across;
+    /// `TimelineGallery.tsx` 758–772 commits when the scale passes `1.12` or falls under `0.88`.
+    /// The thresholds are exclusive, one gesture is one step, and neither end wraps.
+    #[test]
+    fn a_pinch_walks_the_handoffs_column_ladder_one_step() {
+        assert_eq!(PHONE_GRID_COLUMNS, 3, "a fresh library opens three across");
+        assert_eq!(PHONE_GRID_STEPS, [6, 5, 4, 3, 2]);
+        assert_eq!(phone_pinch_columns(3, 1.2), Some(2), "a spread magnifies: fewer, larger cells");
+        assert_eq!(phone_pinch_columns(3, 0.8), Some(4), "a pinch together shows more of them");
+        assert_eq!(phone_pinch_columns(3, 1.12), None, "the handoff's threshold is exclusive");
+        assert_eq!(phone_pinch_columns(3, 0.88), None, "so is the one going the other way");
+        assert_eq!(phone_pinch_columns(4, 0.5), Some(5), "one step per gesture, never two");
+        assert_eq!(phone_pinch_columns(6, 2.0), Some(5), "six can still magnify");
+        assert_eq!(phone_pinch_columns(6, 0.5), None, "six is the dense end: no finer step exists");
+        assert_eq!(phone_pinch_columns(2, 2.0), None, "two is the large end: no larger cell exists");
+        assert_eq!(phone_pinch_columns(3, f32::NAN), None, "a broken reading moves nothing");
+        assert_eq!(phone_grid_step(5), Some(5), "a stored step is one this build can paint");
+        assert_eq!(phone_grid_step(7), None, "a count that is not a step is not a grid");
+    }
+
+    /// A chosen column count paints the phone's square grid at that step, and the density paints
+    /// the count until a pinch chooses one.
+    ///
+    /// At 402 points with the comfortable density the width's own answer is two cells a row — the
+    /// handoff's fresh library opens at three (`DEFAULT_GRID_VIEW_PREFS.columns`), which is a
+    /// recorded M4 parity gap rather than a rule this shell pretends to follow.
+    #[test]
+    fn a_chosen_column_count_paints_the_phone_grid_at_that_step() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-pinch-paint", 6);
+        state.grid_mode = GridMode::Square;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(
+            phone_rows(&state).first().copied(),
+            Some(2),
+            "comfortable on a 402-point phone is two cells a row"
+        );
+        let two = state.cell_rects.first().map(|(_, rect)| rect.width()).unwrap_or(0.0);
+
+        state.phone_columns = Some(3);
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(
+            phone_rows(&state).first().copied(),
+            Some(3),
+            "the chosen step paints three cells a row: {:?}",
+            phone_rows(&state)
+        );
+        let three = state.cell_rects.first().map(|(_, rect)| rect.width()).unwrap_or(0.0);
+        assert!(three < two, "more columns means smaller cells: {three} against {two}");
+
+        // The phone's default layout is justified, where the step is the row's target height, so a
+        // denser step packs more photographs into each row and the same list into fewer rows. The
+        // exact count in a row varies with each photograph's shape, which the handoff's fixed-column
+        // grid does not have to answer.
+        state.grid_mode = GridMode::Justified;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let rows_three = phone_rows(&state).len();
+        state.phone_columns = Some(6);
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let rows_six = phone_rows(&state).len();
+        assert!(
+            rows_six < rows_three,
+            "a denser step packs the same six photos into fewer rows: {rows_six} against {rows_three}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real two-finger gesture on the grid: two fingers go down 100 points apart, pinch to 80,
+    /// lift, and the grid takes the one step the handoff's `onEnd` would commit.
+    ///
+    /// The density's two cells are the largest step, so only a pinch together can walk the ladder
+    /// from where a comfortable phone opens; a spread there is a gesture that correctly does
+    /// nothing.
+    #[test]
+    fn a_two_finger_pinch_steps_the_phones_grid() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-pinch-gesture", 4);
+        state.grid_mode = GridMode::Square;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.phone_columns, None, "nothing has pinched this grid yet");
+
+        let touch = |id: u64, phase: egui::TouchPhase, x: f32, y: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        };
+        // The host's touch bridge reports the pointer as well as the fingers ("in addition to",
+        // egui's `Event::Touch` contract), and egui opens a gesture only once it has both — from the
+        // pointer the *previous* frame left, so a finger's first frame follows a pointer move.
+        let centre = egui::Event::PointerMoved(pos2(190.0, 300.0));
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![centre.clone()]);
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Start, 140.0, 300.0),
+                touch(1, egui::TouchPhase::Start, 240.0, 300.0),
+            ],
+        );
+        assert!(state.phone_pinch.is_some(), "the fingers going down open the gesture");
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Move, 160.0, 300.0),
+                touch(1, egui::TouchPhase::Move, 240.0, 300.0),
+            ],
+        );
+        assert_eq!(state.phone_pinch, Some(0.8), "the fingers moved from 100 apart to 80");
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre,
+                touch(0, egui::TouchPhase::End, 160.0, 300.0),
+                touch(1, egui::TouchPhase::End, 240.0, 300.0),
+            ],
+        );
+        assert_eq!(
+            state.phone_columns,
+            Some(3),
+            "a pinch together under 0.88 shows one more across, and the gesture is spent"
+        );
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(phone_rows(&state).first().copied(), Some(3), "and the grid paints it");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A held finger starts the phone grid's selection: the viewer stays shut, a second tap ticks,

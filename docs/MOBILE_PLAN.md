@@ -122,11 +122,15 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     phone paints one flat lattice of local photographs (`grid`/`square_grid` in `crates/ui/src/shell.rs`)
     with no date sections (gap, M4); a right-edge scrubber with a position count and a relative date → none
     on the phone — the viewer carries the relative date, the grid carries no count (gap, M4); 2–6 persisted
-    columns from a pinch → the phone's column count comes from `grid_layout(width)` alone, with no pinch
-    ladder and no persistence (gap, M4); 60-photo month pages with an 8-month cap, a per-month abort and a
+    columns from a pinch → the phone walks the handoff's ladder (6/5/4/3/2) one step per two-finger gesture,
+    committed on the release past `1.12` or under `0.88` and kept by the host in its settings file (landed
+    2026-11-30, the M4 progress below); the ladder is anchored at the density's own count, so a comfortable
+    402-point phone opens two across where the handoff opens three, the justified grid — the phone's default —
+    reads the step as a row's target height rather than an exact count, and the live rubber-band scale is not
+    painted (partial, M4); 60-photo month pages with an 8-month cap, a per-month abort and a
     month-keyed cache → the engine pages the library and the phone caches thumbnails, but nothing is keyed
     by month (partial); `Select`/`Cancel` plus drag-to-extend with edge auto-scroll → `Select`/held-finger
-    runs, tap ticks and the held drag landed 2026-11-30; edge auto-scroll is unported (partial, known);
+    runs, tap ticks and the held drag landed 2026-11-30, as did the held drag's edge auto-scroll (partial);
     pull-to-refresh and load-more → the phone's `More` has `Reload library`/`Load more photos` and no
     pull gesture (partial); an offline-folder banner → the phone badges each missing cell and paints no
     banner (partial); the four zoom levels → the phone has none of them (gap, M4). Because this screen's
@@ -1842,6 +1846,40 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   held-finger pass. **Still open:** the timeline's four zoom levels (its pinch ladder) and the rest
   of M4. Next: M4's zoom ladder — audit `TimelineGallery`'s level state and pinch against the
   handoff source, then land one level per test.
+- **Progress (2026-11-30, M4's zoom ladder, the pinch half): a pinch steps the phone grid one column
+  at a time.** The half of the last M4 entry's next step that needs no new translations. The audit of
+  `ios-app/src/components/TimelineGallery.tsx` (786–813, 841–865), `utils/gridViewPrefs.ts` and
+  `components/PhotoGrid.tsx` (sections, 352–470) is evidence, not a build: the handoff arms one step per
+  gesture (`commitZoomFromScale`: `scale > 1.12` → `zoomInColumns`, `scale < 0.88` → `zoomOutColumns`),
+  clamps its live scale to `[0.78, 1.28]`, cancels drag-select on a pinch, and offers no pinch inside
+  selection mode. `crates/ui/src/shell.rs` now carries `PHONE_GRID_STEPS = [6, 5, 4, 3, 2]`,
+  `PHONE_GRID_COLUMNS = 3` (the handoff's default), `phone_grid_step`, `phone_pinch_columns` and
+  `phone_pinch_gesture`, driven by egui's `multi_touch` — the same input the viewer's zoom uses. The
+  gesture accumulates its scale while the fingers are down and commits at most one step when they lift, so
+  one gesture is one step and the ends do not wrap. `UiState::phone_columns` (a step, or `None` for the
+  width's own answer) is read by `phone_cell` in both layouts: `square_grid` paints exactly that many
+  cells a row, and `justified_grid` uses the same number as its target row height, so the step is visible
+  in the phone's default layout rather than a no-op. The density glyph clears a pinch's count, because a
+  density chosen after a pinch must still change the grid. `apps/sortlens-mobile/src/prefs.rs` keeps the
+  count under `library.columns` (`remember_columns` on the frame that changed it, the search recents'
+  rule) and `PhonePrefs::apply` refuses a count that is not a step, so a file from another build opens at
+  the width's answer. Red first: `a_pinch_walks_the_handoffs_column_ladder_one_step` failed at "six is the
+  dense end of the ladder" with `Some(5)` against `None` — the test had the ladder's direction wrong, not
+  the code — and after that was corrected the paint and gesture tests were red at
+  `a_chosen_column_count_paints_the_phone_grid_at_that_step` ("the width's own answer is three": `Some(2)`)
+  and `a_two_finger_pinch_steps_the_phones_grid` (`None` against `Some(3)`). A real bug surfaced on the way:
+  the commit anchored the ladder at the handoff's default three instead of at what the grid was painting, so a
+  pinch together on a comfortable phone read two steps out (`Some(4)` where the design says three); the
+  handler now takes the frame's own painted count. Gates this tick: all 349 `sortlens-ui` unit tests, all 75
+  `sortlens-mobile` tests (including the new `a_pinched_grid_remembers_its_columns`), `cargo fmt --all
+  --check`, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo xtask ci`, `cargo xtask
+  snapshot`, `cargo xtask docs`, `cargo xtask a11y` and `cargo xtask mobile` (both phone targets).
+  `cargo xtask deny` reports `cargo-deny` as not installed on this machine — the same environment
+  gap as earlier ticks, and this slice changes no dependency or lockfile. Not run: `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure)
+  and a real-device pinch pass, which a simulator screenshot does not substitute for. **Still open:** the
+  handoff's four zoom levels (sectioned date buckets), its live rubber-band scale under the fingers, its
+  scroll re-anchor to the photo under the pinch, and the position scrubber. Next: the four levels, one per
+  test, after the twelve month names join the six catalogues.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1900,8 +1938,11 @@ catalog and opening the grid with that kind as its only filter (M0 and M5 above)
 Places and login audits landed 2026-11-30** (M0 above): the album page's `People` row cannot be
 backed — the list is server face groups and `crates/engine`/`crates/core` have no faces — and
 `login.tsx` is a username/password gate over the handoff's plaintext server, so neither ships before
-M8. **Next: the grid's zoom ladder** — the timeline's four levels over date buckets (M4): audit
-`TimelineGallery`'s level state and pinch in the handoff source, then land one level per test. The
+M8. **Next: the timeline's four zoom levels** (M4) — `years`/`months`/`days`/`all` sections over date
+buckets, with the handoff's month headers and `<n> item(s)` subtitles (`utils/grouping.ts`,
+`components/PhotoGrid.tsx`), landed one level per test; the pinch's column ladder — the ladder half of
+that same M4 step — landed 2026-11-30 (the M4 progress above). The levels are a slice of their own
+because the month and day titles need the twelve month names in all six catalogues first. The
 server client and its login and People screens follow M8's transport and credential storage, not
 before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed

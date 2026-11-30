@@ -2259,8 +2259,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     handoff's plaintext server, so neither the albums page's People row nor that login screen ships
     before M8's transport and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
-    opens the Info sheet from that line, its grid now paints a selection range from a held drag and
-    keeps scrolling while the finger rests at the grid's edge,
+    opens the Info sheet from that line, its grid now paints a selection range from a held drag,
+    keeps scrolling while the finger rests at the grid's edge, and walks the handoff's 6/5/4/3/2 column
+    ladder one step per two-finger pinch (kept in its settings file),
     its selection bar now opens the run's own overflow page (Favorite/Unfavorite as the handoff's
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
     scope; Share and Delete wait on a host share sheet and the cull receipt path),
@@ -3311,10 +3312,30 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `the_phones_edge_scroll_follows_the_handoffs_ramp` pins 3.5 / 6.75 / 37.5 / 120 and both clamps.
     Gates: 346 `sortlens-ui` tests, fmt, clippy `-D warnings`, `cargo xtask ci`, snapshot, deny and
     mobile for both targets (with `ANDROID_HOME` pointed at the installed SDK), all exit 0.
+  - **Shipped 2026-11-30 (the grid's pinch ladder; M4's ladder half):** a two-finger pinch on the
+    phone's grid now walks the handoff's `GRID_COLUMN_STEPS` (6/5/4/3/2), one step per gesture,
+    committed when the fingers lift past `1.12` or under `0.88` (`TimelineGallery.tsx` 786–813) and
+    ignored inside selection mode, as the handoff does. `PHONE_GRID_STEPS`, `PHONE_GRID_COLUMNS`,
+    `phone_grid_step`, `phone_pinch_columns` and `phone_pinch_gesture` live in
+    `crates/ui/src/shell.rs`; `UiState::phone_columns` is read by both layouts through `phone_cell`
+    (the square grid paints that many cells a row, the justified grid — the phone's default — uses it
+    as a row's target height), and the density glyph clears a pinch's count so a density chosen later
+    still changes the grid. `apps/sortlens-mobile/src/prefs.rs` keeps it under `library.columns` and
+    reads back only counts that are steps. Red first:
+    `a_pinch_walks_the_handoffs_column_ladder_one_step` failed at "six is the dense end of the ladder"
+    (`Some(5)` against `None`), then `a_chosen_column_count_paints_the_phone_grid_at_that_step` at "the
+    width's own answer is three" (`Some(2)`) and `a_two_finger_pinch_steps_the_phones_grid` (`None`
+    against `Some(3)`); the commit had also anchored at the handoff's default three instead of the
+    painted count, which the tests caught as `Some(4)` where three was asked for. Gates: 349
+    `sortlens-ui` tests, 75 `sortlens-mobile` tests, fmt, clippy `-D warnings`, `cargo xtask ci`,
+    snapshot, docs, a11y and mobile for both targets; `cargo xtask deny` printed its known
+    missing-tool notice because `cargo-deny` is not installed here, and no dependency or lockfile
+    changed in this slice.
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
-    Android NDK and Xcode; CI's runners check both targets compile); the grid's pinch ladder (the
-    timeline's four zoom levels) and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
+    Android NDK and Xcode; CI's runners check both targets compile); the timeline's four zoom levels
+    (date-bucket sections and their month headers, after the twelve month names join the six
+    catalogues) and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).

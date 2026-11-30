@@ -62,18 +62,24 @@ impl Default for Appearance {
     }
 }
 
-/// The one library choice the phone's header offers.
+/// The library choices the phone's own header and gestures offer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
     /// The order the grid opens in: every id [`Sort`] names, including the desktop's spellings.
     pub sort: String,
+    /// How many cells across the phone's grid paints, once a pinch has chosen: one of the
+    /// handoff's `GRID_COLUMN_STEPS` (6/5/4/3/2). `None` is the width's own answer, which is what
+    /// a phone that has never been pinched shows; the reference keeps the same pair under
+    /// `sortlens_library_grid_view`.
+    pub columns: Option<u8>,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Self {
             sort: Sort::Natural.id().into(),
+            columns: None,
         }
     }
 }
@@ -157,6 +163,12 @@ impl PhonePrefs {
         ui.sort = sort;
         ui.library_sort = sort;
         ui.recent_searches = self.search.recents.clone();
+        // A count another build wrote is not a step this one can paint, so it falls back to the
+        // width's own answer rather than to a grid the pinch could not leave.
+        ui.phone_columns = self
+            .library
+            .columns
+            .and_then(|columns| sortlens_ui::phone_grid_step(usize::from(columns)));
     }
 }
 
@@ -171,6 +183,20 @@ pub(crate) fn remember_searches(store: &mut SettingsStore<PhonePrefs>, recents: 
         return false;
     }
     store.update(|prefs| prefs.search.recents = recents.to_vec());
+    true
+}
+
+/// Keep the grid's pinched column count in the settings file, the way [`PhonePrefs::apply`]
+/// reads it back.
+///
+/// A pinch is a gesture, not an action, so the shell owns the count and the frame that changed it
+/// writes it — the same rule the search recents follow. Returns true when the document changed.
+pub(crate) fn remember_columns(store: &mut SettingsStore<PhonePrefs>, columns: Option<usize>) -> bool {
+    let stored = columns.and_then(|columns| u8::try_from(columns).ok());
+    if store.get().library.columns == stored {
+        return false;
+    }
+    store.update(|prefs| prefs.library.columns = stored);
     true
 }
 
@@ -245,6 +271,41 @@ mod tests {
         assert_eq!(ui.grid_mode, GridMode::default());
         assert_eq!(ui.motion, Motion::default());
         assert_eq!(ui.sort, Sort::Natural);
+    }
+
+    /// A pinched column count is a step of the handoff's ladder and survives a restart; a count
+    /// this build cannot paint falls back to the width's own answer.
+    #[test]
+    fn a_pinched_grid_remembers_its_columns() {
+        let fixture = Fixture::new("phone-settings-columns");
+        let prefs = PhonePrefs {
+            library: Library {
+                columns: Some(5),
+                ..Library::default()
+            },
+            ..PhonePrefs::default()
+        };
+        assert_eq!(applied(&round_trip(&fixture, &prefs)).phone_columns, Some(5));
+
+        // The frame that commits a pinch writes the count; a frame that changes nothing writes
+        // nothing.
+        let (mut store, _) = open(fixture.root());
+        assert!(!remember_columns(&mut store, Some(5)), "the same count is no write");
+        assert!(remember_columns(&mut store, Some(2)), "a new step is");
+        store.flush().expect("the settings file is writable");
+        let (store, _) = open(fixture.root());
+        assert_eq!(applied(&store).phone_columns, Some(2), "the pinch survives a restart");
+
+        // A file written by another build with a count this one has no step for is not a grid the
+        // pinch could leave, so the phone opens at its width's own answer.
+        let odd = PhonePrefs {
+            library: Library {
+                columns: Some(9),
+                ..Library::default()
+            },
+            ..PhonePrefs::default()
+        };
+        assert_eq!(applied(&round_trip(&fixture, &odd)).phone_columns, None);
     }
 
     /// The saved `system` id is resolved against the phone's appearance on every launch, and a
@@ -331,6 +392,7 @@ mod tests {
             let prefs = PhonePrefs {
                 library: Library {
                     sort: sort.id().to_owned(),
+                    ..Library::default()
                 },
                 ..PhonePrefs::default()
             };
