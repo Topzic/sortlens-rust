@@ -688,6 +688,10 @@
 	{n} items	{n} mục
 	{month} {year}	{month} {year}
 	{weekday}, {month} {day}, {year}	{weekday}, {day} {month}, {year}
+	Today	Hôm nay
+	Yesterday	Hôm qua
+	{month} {day}, {year}	{day} {month}, {year}
+	Photo {count}, {date}	Ảnh {count}, {date}
 	Nothing dated yet	Chưa có gì có ngày
 	Busiest month	Tháng bận rộn nhất
 	Busiest day	Ngày bận rộn nhất

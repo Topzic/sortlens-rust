@@ -688,6 +688,10 @@
 	{n} items	{n} 件
 	{month} {year}	{year}年{month}
 	{weekday}, {month} {day}, {year}	{year}年{month}{day}日（{weekday}）
+	Today	今日
+	Yesterday	昨日
+	{month} {day}, {year}	{year}年{month}{day}日
+	Photo {count}, {date}	写真 {count}、{date}
 	Nothing dated yet	日付のある写真はまだありません
 	Busiest month	最も多い月
 	Busiest day	最も多い日

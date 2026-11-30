@@ -729,6 +729,10 @@
 	{n} items	{n} รายการ
 	{month} {year}	{month} {year}
 	{weekday}, {month} {day}, {year}	{weekday} {day} {month} {year}
+	Today	วันนี้
+	Yesterday	เมื่อวานนี้
+	{month} {day}, {year}	{day} {month} {year}
+	Photo {count}, {date}	รูปภาพ {count}, {date}
 	Nothing dated yet	ยังไม่มีอะไรมีวันที่
 	Busiest month	เดือนที่คึกคักที่สุด
 	Busiest day	วันที่คึกคักที่สุด

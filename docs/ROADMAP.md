@@ -2275,7 +2275,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     opening the grid scoped to its tag), its Utilities rows (Stats, Swipe, Favorites, Recents,
     Picks and Recycling Bin as the app's Insights, Cull, Rated, Recents, Picks and Rejects) and its
     Media Types rows (Photos, RAW and Videos over the engine's three media kinds, each row counting the
-    local catalog and opening the grid filtered to that kind). The
+    local catalog and opening the grid filtered to that kind), and its Library now rides the handoff's
+    right-edge position scrubber (a 36-point thumb over a 2-point track and a 22-point finger strip, a
+    `1,234 / 5,678` caption over the relative date, the newest and oldest month at the ends, revealed by
+    movement and hidden 1.1 s later). The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.

@@ -688,6 +688,10 @@
 	{n} items	{n} 個項目
 	{month} {year}	{year} 年 {month}
 	{weekday}, {month} {day}, {year}	{year} 年 {month}{day} 日 {weekday}
+	Today	今天
+	Yesterday	昨天
+	{month} {day}, {year}	{year}年{month}{day}日
+	Photo {count}, {date}	照片 {count}，{date}
 	Nothing dated yet	尚無有日期的照片
 	Busiest month	最繁忙的月份
 	Busiest day	最繁忙的一天

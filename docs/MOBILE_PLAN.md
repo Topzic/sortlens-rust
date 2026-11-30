@@ -122,8 +122,11 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     buckets by year, month and day under 36-point headings with the handoff's `<n> item(s)` subtitles,
     newest first and undated last, while `All` stays the flat lattice (`phone_section_grid` in
     `crates/ui/src/shell.rs`, landed 2026-11-30, the M4 progress below); a right-edge scrubber with a
-    position count and a relative date → none
-    on the phone — the viewer carries the relative date, the grid carries no count (gap, M4); 2–6 persisted
+    position count and a relative date → the phone's Library rides the same 2-point track, 36-point thumb
+    and 22-point hit strip while the grid moves or a finger holds it, with a `1,234 / 5,678` caption over
+    the `Today`/`Yesterday`/date line and the newest and oldest month at the ends, hiding 1.1 s after the
+    last movement; the month is the long catalogue name rather than the handoff's `Mar 4`, and the caption
+    is not bold (landed 2026-11-30, the M4 progress below); 2–6 persisted
     columns from a pinch → the phone walks the handoff's ladder (6/5/4/3/2) one step per two-finger gesture,
     committed on the release past `1.12` or under `0.88` and kept by the host in its settings file (landed
     2026-11-30, the M4 progress below); the ladder is anchored at the density's own count, so a comfortable
@@ -1916,8 +1919,65 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   sources all ok; this slice changes no dependency or lockfile). Not run:
   `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure) and a real-device
   pass, which a simulator screenshot does not substitute for. **Still open in M4:** the handoff's live
-  rubber-band scale under the fingers, its scroll re-anchor to the photo under the pinch, and the
-  position scrubber.
+  rubber-band scale under the fingers and its scroll re-anchor to the photo under the pinch.
+- **Progress (2026-11-30, M4's position scrubber): the phone's Library has the handoff's right-edge track,
+  its position count and its date.** The last of M4's three named phone gaps (the four levels and the pinch
+  ladder landed earlier the same day) and the one the handoff's `TimelineScrubber.tsx` audit above fixes.
+  `crates/ui/src/shell.rs` now carries the audit's figures as `PHONE_SCRUB_THUMB_HEIGHT = 36`,
+  `PHONE_SCRUB_HIDE_SECONDS = 1.1`, `PHONE_SCRUB_HIT_WIDTH = 22`, `PHONE_SCRUB_TRACK_WIDTH = 2`,
+  `PHONE_SCRUB_THUMB_WIDTH = 6`, `PHONE_SCRUB_INSET = 18` and `PHONE_SCRUB_MIN_SCROLL = 24`;
+  `PhoneScrubGeometry`/`phone_scrub_geometry` put the 2-point track two points in from the grid's right
+  edge with a 16-point edge-label line above and below it and the 22-point finger strip over it;
+  `phone_scrub_fraction` reads a finger's y as the handoff's clamped `scrubAt` fraction, and
+  `phone_scrub_thumb_top` keeps the whole 36-point thumb inside the track so both ends are reachable.
+  `phone_scrubber` paints it in a foreground area over the grid: the track in the handoff's translucent
+  blue (`rgba(0, 122, 255, 0.45)`), the thumb in the theme's accent, the `1,234 / 5,678` count at 15
+  points with the position date at 12 under it, the two month titles at 12 at the strip's ends, and a
+  light-or-dark halo behind the text so a busy photograph under it cannot swallow the words. The track is
+  revealed by movement — the same rule as the handoff's `notifyScroll(snapshot, reveal)` — and stays while
+  the grid or a finger keeps moving; it hides 1.1 seconds after the last movement or the lift, and a hidden
+  track publishes no widget at all, matching the handoff's `pointerEvents="none"`. A finger anywhere on
+  the 22-point strip drives the grid: the fraction goes to the next paint as `phone_scrub_to`, which
+  `square_grid`, `justified_grid` and `phone_section_grid` each take unconditionally (the older
+  `phone_scroll_to` only spoke while a selection drag was in flight, and a scrub is not one), so the rows
+  under a still finger change at once. Every paint records `phone_top_index`/`phone_top_date` from the
+  first photograph the viewport actually shows — skipping a section heading — and `PhoneSection` and
+  `JustifiedRow` gained a `start` so that count is the filter-wide position, never the page's own offset;
+  no OFFSET paging runs per frame, so a fifty-thousand-photo library pays one page per paint, as it
+  already did. The edge labels are `phone_scrub_ends`: the months of the first and last photograph in the
+  grid's own sort (the handoff's `months[0].title`/`months[last].title`; reading the ends rather than
+  the oldest section's anchor is what keeps a year-level bottom label at March 2019 instead of the
+  December 2019 its oldest bucket begins at), cached under `(total, sort, zoom, filter)` rather than
+  re-paged each frame. `phone_position_date` is the handoff's `timelinePositionDate` over UTC day
+  arithmetic: `Today`, `Yesterday`, `{month} {day}` inside the same civil year, `{month} {day}, {year}`
+  otherwise, and `Unknown` when the file has no date. The handoff compares local calendar days; the
+  phone's headings and viewer stamps already use this UTC civil clock, so a photograph taken near
+  local midnight can read one day differently — recorded here rather than hidden. The strip is absent
+  while a selection run is up and while search results are showing, because a press in that band belongs
+  to the run's edge scroll or to the results grid, not to a scrub. Four catalogue rows joined all six TSVs (`Today`, `Yesterday`,
+  `{month} {day}, {year}` and `Photo {count}, {date}`; `{month} {day}` already existed and is reused,
+  and the first attempt's duplicate row was caught by `catalogs_load_and_routed_keys_have_rows`). The
+  track is an AccessKit `Slider` named `Photo {count}, {date}`, not a painted-only label. Honest
+  differences from the handoff: it prints the abbreviated month (`Mar 4`) and the catalogues carry only the
+  long month names the section headings use, so the phone prints `March 4`; its count is bold and this build
+  has no bold painter family, so the caption is 15-point regular; and the slider publishes its name but no
+  numeric value or min/max yet. Tests: `the_phones_scrubber_is_the_handoffs_thirty_six_point_track` pins the
+  widths and insets, the three fractions, both thumb ends and the five date forms at a fixed 2026-11-30, and
+  `the_phones_scrubber_pages_the_grid_and_hides_its_track` drives a forty-photo grid whose first twenty
+  capture 2020-11-18 and whose last twenty capture 2019-03-04: a still frame paints no track, a wheel
+  reveals the 2020/2019 edge labels and a count/date matching the recorded top photograph, the named slider
+  is in the tree, a drag down the strip reaches the grid's last offset, the lift clears the scrub, and two
+  seconds later the labels and caption are gone. Red first: the paint test's first run failed at "the bottom
+  of the track is the grid's end: 1627.8452 of 1631" because the test's finger stopped one point inside
+  the track, where the handoff's fraction is 0.9986 and not 1 — the test's tolerance was the defect, not
+  the code — and it now drags past the end, where the clamp gives exactly 1, and pins the final offset.
+  Gates this tick: all 353 `sortlens-ui` unit tests, `cargo fmt --all -- --check`, `cargo clippy -p
+  sortlens-ui --all-targets -- -D warnings`, the full `cargo xtask ci`, `cargo xtask snapshot`,
+  `cargo xtask deny` (advisories, bans, licenses and sources ok) and `cargo xtask mobile` (both phone
+  targets), all exit 0. Not run: `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap
+  failure) and a real-device scrub pass, which a simulator screenshot does not substitute for. Still
+  open in this slice: the slider's numeric AccessKit value and range, and an on-device pass over the
+  scrubber, the four levels and the pinch.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1979,10 +2039,11 @@ backed — the list is server face groups and `crates/engine`/`crates/core` have
 M8. **The timeline's four zoom levels landed 2026-11-30** (M4) — the phone Library's four chips,
 the `years`/`months`/`days` date buckets with the handoff's 36-point headings and `<n> item(s)`
 subtitles, and `All` still the flat grid and the default (the M4 progress above); the pinch's column
-ladder — the ladder half of that same M4 step — landed the same day. **Next: M4's position scrubber** —
-land it from the `TimelineScrubber.tsx` audit above (the 36-point thumb, `HIDE_MS`, the
-`1,234 / 5,678` caption with its date and the two edge labels) with its own test — then the live
-rubber-band scale under the fingers and the scroll re-anchor to the photo under a pinch. The month and day titles now have their rows in all six catalogues, so no translation is a
+ladder — the ladder half of that same M4 step — landed the same day. **M4's position scrubber landed 2026-11-30** (the M4 progress above): the 36-point thumb,
+`HIDE_MS`, the `1,234 / 5,678` caption with its date and the two edge labels, with its own tests.
+**Next: M4's live rubber-band scale under the fingers** and its scroll re-anchor to the photo
+under a pinch — then an on-device M4 pass over the grid, the four levels, the pinch and the
+scrubber. The month and day titles now have their rows in all six catalogues, so no translation is a
 prerequisite. The server client and its login and People screens follow M8's transport and credential
 storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed

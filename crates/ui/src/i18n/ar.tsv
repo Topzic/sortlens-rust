@@ -688,6 +688,10 @@
 	{n} items	{n} عناصر
 	{month} {year}	{month} {year}
 	{weekday}, {month} {day}, {year}	{weekday}، {day} {month} {year}
+	Today	اليوم
+	Yesterday	أمس
+	{month} {day}, {year}	{day} {month}، {year}
+	Photo {count}, {date}	صورة {count}، {date}
 	Nothing dated yet	لا صور مؤرَّخة بعد
 	Busiest month	أكثر شهر
 	Busiest day	أكثر يوم

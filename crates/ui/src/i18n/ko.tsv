@@ -688,6 +688,10 @@
 	{n} items	{n}개 항목
 	{month} {year}	{year}년 {month}
 	{weekday}, {month} {day}, {year}	{year}년 {month} {day}일 {weekday}
+	Today	오늘
+	Yesterday	어제
+	{month} {day}, {year}	{year}년 {month} {day}일
+	Photo {count}, {date}	사진 {count}, {date}
 	Nothing dated yet	아직 날짜가 있는 항목이 없습니다
 	Busiest month	가장 바쁜 달
 	Busiest day	가장 바쁜 날

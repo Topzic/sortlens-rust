@@ -1104,6 +1104,29 @@ pub struct UiState {
     /// The rectangle the grid's scroll area covered on the last frame. The edge band is measured
     /// from this, so the phone's tab bar is not part of the grid.
     phone_viewport: Option<Rect>,
+    /// The offset the phone's position scrubber asked the grid to take, in points, for the next
+    /// paint. A scrub is not a selection drag, so it keeps its own request instead of sharing
+    /// [Self::phone_scroll_to], which the lift clears.
+    phone_scrub_to: Option<f32>,
+    /// The grid offset the scrubber last saw, so a frame that moved the grid reveals the track and
+    /// a still grid lets it hide.
+    phone_scrub_seen: Option<f32>,
+    /// When the scrubber's track must disappear, on egui's clock: the handoff's HIDE_MS = 1100
+    /// after the last scroll or finger.
+    phone_scrub_until: Option<f64>,
+    /// Where the thumb was left while a finger is on it: Some from the press to the lift, and the
+    /// track's progress between a scroll and the hide.
+    phone_scrub_fraction: Option<f32>,
+    /// The newest and oldest dates the scrubber's two edge labels name, cached because reading
+    /// them pages to the library's far end and the labels are painted on every frame the track is up.
+    phone_scrub_ends: (Option<i64>, Option<i64>),
+    /// The count, sort, level and filter phone_scrub_ends belongs to.
+    phone_scrub_ends_key: Option<(usize, Sort, PhoneZoom, Filter)>,
+    /// The position's count and date, as the last grid paint saw them: the first photograph of the
+    /// top painted row, one-based, and its capture date. None until a grid has painted.
+    phone_top_index: Option<usize>,
+    /// The top painted photograph's capture date, for the scrubber's position caption.
+    phone_top_date: Option<i64>,
     /// A long press whose release must not also count as a tap. Cleared when the next press begins,
     /// so a finger that lifts away from its cell cannot swallow the following tap.
     phone_long_pressed: bool,
@@ -1454,6 +1477,14 @@ impl UiState {
             phone_scroll_to: None,
             phone_scroll: None,
             phone_viewport: None,
+            phone_scrub_to: None,
+            phone_scrub_seen: None,
+            phone_scrub_until: None,
+            phone_scrub_fraction: None,
+            phone_scrub_ends: (None, None),
+            phone_scrub_ends_key: None,
+            phone_top_index: None,
+            phone_top_date: None,
             phone_long_pressed: false,
             photo_more: false,
             photo_importing: false,
@@ -6864,6 +6895,9 @@ pub struct PhoneSection {
     key: Option<i64>,
     /// The first dated photograph's own instant, for the heading's month and weekday.
     anchor: Option<i64>,
+    /// The zero-based position of the bucket's first photograph in the filtered order, so the
+    /// position caption counts from the cells the paint put on screen.
+    start: usize,
     ids: Vec<PhotoId>,
 }
 
@@ -6893,6 +6927,7 @@ fn phone_date_sections(photos: &[(PhotoId, Option<i64>)], level: PhoneZoom) -> V
         .map(|(key, (anchor, ids))| PhoneSection {
             key: Some(key),
             anchor: Some(anchor),
+            start: 0,
             ids,
         })
         .collect();
@@ -6900,8 +6935,14 @@ fn phone_date_sections(photos: &[(PhotoId, Option<i64>)], level: PhoneZoom) -> V
         sections.push(PhoneSection {
             key: None,
             anchor: None,
+            start: 0,
             ids: undated,
         });
+    }
+    let mut start = 0;
+    for section in &mut sections {
+        section.start = start;
+        start += section.ids.len();
     }
     sections
 }
@@ -7103,6 +7144,9 @@ const CAPTION: f32 = 24.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct JustifiedRow {
     ids: Vec<PhotoId>,
+    /// The zero-based position of the row's first photograph in the filtered order, for the
+    /// position caption.
+    start: usize,
     height: f32,
     top: f32,
 }
@@ -7147,6 +7191,7 @@ impl JustifiedPlan {
         for (range, height) in justified_rows(&aspects, width, gap, target) {
             rows.push(JustifiedRow {
                 ids: photos[range.clone()].iter().map(|(id, _)| *id).collect(),
+                start: range.start,
                 height,
                 top,
             });
@@ -7201,6 +7246,11 @@ fn square_grid(
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    // The scrubber's request stands whether or not a range drag is in flight: a thumb on the track
+    // is its own gesture, and the offset it asked for is taken on the very next paint.
+    if let Some(offset) = state.phone_scrub_to.take() {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     if state.phone_drag.is_some() {
         // A finger painting a range must not also scroll the grid; the handoff's pan takes over
         // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
@@ -7220,6 +7270,10 @@ fn square_grid(
         let offset = range.start * columns;
         let limit = (range.end - range.start) * columns;
         let page = engine.page(filter, state.sort, offset, limit);
+        if let Some(photo) = page.photos.first() {
+            state.phone_top_index = Some(offset + 1);
+            state.phone_top_date = photo.captured.or(photo.modified);
+        }
         for row in 0..(range.end - range.start) {
             ui.horizontal(|ui| {
                 for column in 0..columns {
@@ -7284,6 +7338,10 @@ fn justified_grid(
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    // The scrubber's offset is taken on the next paint, whichever layout the phone is in.
+    if let Some(offset) = state.phone_scrub_to.take() {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     if state.phone_drag.is_some() {
         scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
             drag: egui::scroll_area::DragScroll::Never,
@@ -7301,6 +7359,12 @@ fn justified_grid(
             .rows
             .partition_point(|row| row.top + row.height + CAPTION + gap < viewport.min.y);
         if let Some(row) = plan.rows.get(first) {
+            state.phone_top_index = Some(row.start + 1);
+            state.phone_top_date = row
+                .ids
+                .first()
+                .and_then(|id| engine.photo(*id))
+                .and_then(|photo| photo.captured.or(photo.modified));
             // One jump instead of one `add_space` per skipped row: the height above the viewport is known.
             ui.add_space(row.top);
         }
@@ -7368,12 +7432,29 @@ fn phone_section_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(offset) = state.phone_scrub_to.take() {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     let output = scroll.show_viewport(ui, |ui, viewport| {
         grid_rect = ui.max_rect();
         ui.set_height(plan.total);
         ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         let first = plan.rows.partition_point(|row| row.top + row.height < viewport.min.y);
+        // The position caption counts the first photograph the viewport shows, not the heading
+        // above it, so it reads the same number whichever level the grid is bucketed at.
+        let top = plan.rows[first.min(plan.rows.len())..]
+            .iter()
+            .take_while(|row| row.top <= viewport.max.y)
+            .find_map(|row| {
+                let (cell, _) = row.cells?;
+                let section = &plan.sections[row.section];
+                Some((section.start + cell + 1, *section.ids.get(cell)?))
+            });
+        if let Some((index, id)) = top {
+            state.phone_top_index = Some(index);
+            state.phone_top_date = engine.photo(id).and_then(|photo| photo.captured.or(photo.modified));
+        }
         if let Some(row) = plan.rows.get(first) {
             // One jump instead of one `add_space` per skipped heading: the height above the
             // viewport is known from the plan.
@@ -7433,6 +7514,232 @@ fn phone_section_heading(ui: &mut Ui, t: &Tokens, level: PhoneZoom, section: &Ph
     });
 }
 
+/// The phone position scrubber's thumb height, in points: the handoff's `THUMB_H`.
+pub const PHONE_SCRUB_THUMB_HEIGHT: f32 = 36.0;
+
+/// How long the track stays after the grid or the finger last moved, in seconds: the handoff's
+/// `HIDE_MS = 1100`.
+pub const PHONE_SCRUB_HIDE_SECONDS: f32 = 1.1;
+
+/// The finger target's width at the screen's right edge, in points: the handoff's `trackHit`.
+pub const PHONE_SCRUB_HIT_WIDTH: f32 = 22.0;
+
+/// The visible track's width, in points: the handoff's `track`.
+pub const PHONE_SCRUB_TRACK_WIDTH: f32 = 2.0;
+
+/// The thumb's width, in points: the handoff's `thumb`.
+pub const PHONE_SCRUB_THUMB_WIDTH: f32 = 6.0;
+
+/// The caption's and the edge labels' right inset, in points: the handoff's 18.
+pub const PHONE_SCRUB_INSET: f32 = 18.0;
+
+/// How far the grid must be able to scroll before the scrubber is offered, in points: the
+/// gallery's own `scrollable = maxScroll > 24`.
+pub const PHONE_SCRUB_MIN_SCROLL: f32 = 24.0;
+
+/// One edge label's line height, in points: the handoff's 12-point type on a 16-point line.
+const PHONE_SCRUB_EDGE_HEIGHT: f32 = 16.0;
+
+/// The air between an edge label and the track, in points: the handoff's `middle` margin.
+const PHONE_SCRUB_EDGE_GAP: f32 = 6.0;
+
+/// Where the phone's position scrubber sits, measured from the grid's own viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PhoneScrubGeometry {
+    /// The strip the edge labels live in, top to bottom.
+    band: Rect,
+    /// The 2-point track the thumb slides along.
+    track: Rect,
+    /// The 22-point finger target at the screen's right edge.
+    hit: Rect,
+}
+
+fn phone_scrub_geometry(viewport: Rect) -> PhoneScrubGeometry {
+    let edge = viewport.right();
+    let top = viewport.top() + 4.0;
+    let bottom = (viewport.bottom() - 12.0).max(top + 1.0);
+    let track_top = top + PHONE_SCRUB_EDGE_HEIGHT + PHONE_SCRUB_EDGE_GAP;
+    let track_bottom = (bottom - PHONE_SCRUB_EDGE_HEIGHT - PHONE_SCRUB_EDGE_GAP).max(track_top + 1.0);
+    let track = Rect::from_min_max(
+        pos2(edge - 2.0 - PHONE_SCRUB_TRACK_WIDTH, track_top),
+        pos2(edge - 2.0, track_bottom),
+    );
+    PhoneScrubGeometry {
+        band: Rect::from_min_max(pos2(edge - PHONE_SCRUB_HIT_WIDTH, top), pos2(edge, bottom)),
+        track,
+        hit: Rect::from_min_max(pos2(edge - PHONE_SCRUB_HIT_WIDTH, track_top), pos2(edge, track_bottom)),
+    }
+}
+
+/// Where a finger at `y` sits on the track, clamped to its ends: the handoff's `scrubAt`.
+fn phone_scrub_fraction(y: f32, track: Rect) -> f32 {
+    if track.height() <= 0.0 {
+        return 0.0;
+    }
+    ((y - track.top()) / track.height()).clamp(0.0, 1.0)
+}
+
+/// The thumb's top edge for a fraction of the track: the handoff's `thumbTop`, which keeps the
+/// whole 36-point thumb inside the track and leaves the ends reachable.
+fn phone_scrub_thumb_top(fraction: f32, track: Rect) -> f32 {
+    let travel = (track.height() - PHONE_SCRUB_THUMB_HEIGHT).max(0.0);
+    track.top() + fraction.clamp(0.0, 1.0) * travel
+}
+
+/// The handoff's position caption date (`utils/timeline.ts`'s `timelinePositionDate`): `Today`,
+/// `Yesterday`, `November 18` in the same year, `November 18, 2020` in another, or `Unknown`.
+///
+/// The handoff prints the month short (`Mar 4`); the six catalogues carry only the long month
+/// names the section headings use, so this build paints the long form and the difference is
+/// recorded in `docs/MOBILE_PLAN.md` rather than papered over with an English-only abbreviation.
+fn phone_position_date(captured: Option<i64>, now: i64) -> String {
+    let Some(seconds) = captured else {
+        return tl!("Unknown").to_owned();
+    };
+    match now.div_euclid(86_400) - seconds.div_euclid(86_400) {
+        0 => tl!("Today").to_owned(),
+        1 => tl!("Yesterday").to_owned(),
+        _ => {
+            let at = sortlens_meta::civil_time(seconds);
+            let month = tl!(month_key(at.month as u32));
+            let day = crate::format::count(at.day as u64);
+            if at.year == sortlens_meta::civil_time(now).year {
+                crate::i18n::fmt("{month} {day}", &[("month", month), ("day", &day)])
+            } else {
+                let year = crate::format::year(at.year);
+                crate::i18n::fmt("{month} {day}, {year}", &[("month", month), ("day", &day), ("year", &year)])
+            }
+        }
+    }
+}
+
+/// The newest and oldest instants the two edge labels name: the first and last photograph in
+/// the grid's own order, whose months are the handoff's `months[0].title` and
+/// `months[last].title`. Reading the ends rather than the oldest section's anchor matters at the
+/// year level: that anchor is the newest photograph of the oldest year, while the bottom label is
+/// the oldest photograph's month, March 2019 and not December 2019 in a library that spans both.
+fn phone_scrub_ends(engine: &Engine, filter: &Filter, sort: Sort, total: usize) -> (Option<i64>, Option<i64>) {
+    let date = |photo: &Photo| photo.captured.or(photo.modified);
+    if total == 0 {
+        return (None, None);
+    }
+    (
+        engine.page(filter, sort, 0, 1).photos.first().and_then(date),
+        engine.page(filter, sort, total - 1, 1).photos.first().and_then(date),
+    )
+}
+
+/// The phone grid's right-edge position scrubber, the handoff's `TimelineScrubber`.
+///
+/// A grid that can scroll offers a 2-point track with a 36-point thumb, a `1,234 / 5,678`
+/// position caption over its date, and the newest/oldest edge labels. Scrolling the grid reveals
+/// it; it hides `PHONE_SCRUB_HIDE_SECONDS` later, or when the finger lifts. Dragging the thumb
+/// (the whole 22-point edge strip) asks the next paint for the offset at that fraction, so the
+/// rows under the finger change even while the finger is still, the same way the handoff's
+/// `scrubDragToFraction` publishes a scroll offset.
+fn phone_scrubber(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, filter: &Filter) {
+    let Some((offset, max)) = state.phone_scroll else {
+        return;
+    };
+    if max <= PHONE_SCRUB_MIN_SCROLL {
+        return;
+    }
+    let Some(viewport) = state.phone_viewport else {
+        return;
+    };
+    if viewport.width() <= PHONE_SCRUB_HIT_WIDTH || viewport.height() < 80.0 {
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    if state.phone_scrub_seen.is_some_and(|seen| (offset - seen).abs() > 0.5) {
+        state.phone_scrub_until = Some(now + f64::from(PHONE_SCRUB_HIDE_SECONDS));
+    }
+    state.phone_scrub_seen = Some(offset);
+    let shown = state.phone_scrub_fraction.is_some() || state.phone_scrub_until.is_some_and(|until| now < until);
+    if !shown {
+        return;
+    }
+    let total = engine.count(filter);
+    if total == 0 {
+        return;
+    }
+    let key = (total, state.sort, state.phone_zoom, filter.clone());
+    if state.phone_scrub_ends_key.as_ref() != Some(&key) {
+        state.phone_scrub_ends = phone_scrub_ends(engine, filter, state.sort, total);
+        state.phone_scrub_ends_key = Some(key);
+    }
+    let index = state.phone_top_index.unwrap_or(1).clamp(1, total);
+    let date = phone_position_date(state.phone_top_date, unix_now());
+    let count = format!("{} / {}", crate::format::count(index as u64), crate::format::count(total as u64));
+    let top_label = phone_section_title(PhoneZoom::Months, state.phone_scrub_ends.0);
+    let bottom_label = phone_section_title(PhoneZoom::Months, state.phone_scrub_ends.1);
+    let spoken = crate::i18n::fmt("Photo {count}, {date}", &[("count", &count), ("date", &date)]);
+    let geometry = phone_scrub_geometry(viewport);
+    egui::Area::new(egui::Id::unique("sortlens.phone.scrub"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(viewport.min)
+        .show(ui.ctx(), |ui| {
+            let response = ui.interact(
+                geometry.hit,
+                egui::Id::unique("sortlens.phone.scrub.handle"),
+                egui::Sense::click_and_drag(),
+            );
+            let mut fraction = state.phone_scrub_fraction.unwrap_or_else(|| (offset / max).clamp(0.0, 1.0));
+            if response.is_pointer_button_down_on() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    fraction = phone_scrub_fraction(pos.y, geometry.track);
+                    state.phone_scrub_fraction = Some(fraction);
+                    state.phone_scrub_to = Some(fraction * max);
+                    state.phone_scrub_until = Some(now + f64::from(PHONE_SCRUB_HIDE_SECONDS));
+                    ui.ctx().request_repaint();
+                }
+            } else if state.phone_scrub_fraction.take().is_some() {
+                state.phone_scrub_until = Some(now + f64::from(PHONE_SCRUB_HIDE_SECONDS));
+            }
+            let painter = ui.painter();
+            let ink = t.text;
+            let halo = if ink.r() < 0x80 {
+                Color32::from_white_alpha(190)
+            } else {
+                Color32::from_black_alpha(190)
+            };
+            let edge_font = t.font(12.0);
+            let count_font = t.font(15.0);
+            let date_font = t.font(12.0);
+            painter.rect_filled(geometry.track, 1.0, Color32::from_rgba_unmultiplied(0, 122, 255, 115));
+            // The thumb is centred on the track, as the handoff's right-anchored 6-point thumb
+            // is: its right edge is the screen's edge, two points past the track's own right.
+            let thumb = Rect::from_min_size(
+                pos2(
+                    viewport.right() - PHONE_SCRUB_THUMB_WIDTH,
+                    phone_scrub_thumb_top(fraction, geometry.track),
+                ),
+                vec2(PHONE_SCRUB_THUMB_WIDTH, PHONE_SCRUB_THUMB_HEIGHT),
+            );
+            painter.rect_filled(thumb, 3.0, t.accent);
+            let edge_x = viewport.right() - PHONE_SCRUB_INSET;
+            let label = |pos: Pos2, align: Align2, text: &str, font: &egui::FontId| {
+                painter.text(pos + vec2(1.0, 1.0), align, text, font.clone(), halo);
+                painter.text(pos, align, text, font.clone(), ink);
+            };
+            label(pos2(edge_x, geometry.band.top()), Align2::RIGHT_TOP, &top_label, &edge_font);
+            label(
+                pos2(edge_x, geometry.band.bottom()),
+                Align2::RIGHT_BOTTOM,
+                &bottom_label,
+                &edge_font,
+            );
+            // The handoff centres the caption on the thumb, keeps it 20 points inside the track's
+            // ends, then lifts the two-line block 16 points so the count sits beside the thumb.
+            let caption = (fraction * (geometry.track.height() - PHONE_SCRUB_THUMB_HEIGHT) + PHONE_SCRUB_THUMB_HEIGHT / 2.0)
+                .clamp(20.0, (geometry.track.height() - 20.0).max(20.0))
+                + geometry.track.top()
+                - 16.0;
+            label(pos2(edge_x, caption), Align2::RIGHT_TOP, &count, &count_font);
+            label(pos2(edge_x, caption + 19.0), Align2::RIGHT_TOP, &date, &date_font);
+            a11y::label_widget(ui, &response, egui::Role::Slider, &spoken, false);
+        });
+}
 /// The height of the phone's four-chip zoom bar, in points.
 pub const PHONE_ZOOM_HEIGHT: f32 = 34.0;
 
@@ -7515,6 +7822,12 @@ fn grid(
     // press and replace the run with whatever its band touches.
     if state.phone_drag.is_none() {
         marquee(ui, state, t, grid_rect);
+    }
+    // The handoff's `TimelineScrubber` rides over the grid's right edge while the grid moves. A
+    // selection run hides it: a finger in that strip is painting the run or resting in the edge
+    // band, and a track under it would take the press for a scrub.
+    if on_phone(state) && state.view == View::Library && !state.phone_search && !state.phone_selecting {
+        phone_scrubber(ui, t, state, engine, filter);
     }
     if let Some((photo, collection)) = requests.add_to {
         match engine.add_to_collection(&[photo], collection) {
@@ -36421,6 +36734,211 @@ mod tests {
             "the flat lattice has no headings"
         );
         assert_eq!(phone_rows(&state), vec![3], "all three cells in one row again");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The scrubber's geometry is the handoff's: a 2-point track at the right edge, a 36-point
+    /// thumb, a 22-point finger target, and a finger's y read as a fraction of the track.
+    ///
+    /// The position date is `utils/timeline.ts`'s `timelinePositionDate`: today, yesterday, the
+    /// month and day in the same year, the month, day and year otherwise, or Unknown.
+    #[test]
+    fn the_phones_scrubber_is_the_handoffs_thirty_six_point_track() {
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        assert_eq!(PHONE_SCRUB_HIDE_SECONDS, 1.1, "the handoff hides after 1,100 ms");
+        let viewport = Rect::from_min_max(pos2(10.0, 100.0), pos2(392.0, 760.0));
+        let geometry = phone_scrub_geometry(viewport);
+        assert_eq!(geometry.track.width(), PHONE_SCRUB_TRACK_WIDTH);
+        assert_eq!(geometry.hit.width(), PHONE_SCRUB_HIT_WIDTH);
+        assert_eq!(geometry.track.right(), viewport.right() - 2.0, "the track sits two points in");
+        assert_eq!(geometry.hit.right(), viewport.right(), "the finger target is the edge");
+        assert!(geometry.track.top() > geometry.band.top(), "the top edge label is above the track");
+        assert!(geometry.track.bottom() < geometry.band.bottom(), "the bottom label is below it");
+        assert_eq!(phone_scrub_fraction(geometry.track.top() - 30.0, geometry.track), 0.0);
+        assert!((phone_scrub_fraction(geometry.track.center().y, geometry.track) - 0.5).abs() < 1e-6);
+        assert_eq!(phone_scrub_fraction(geometry.track.bottom() + 30.0, geometry.track), 1.0);
+        assert_eq!(phone_scrub_thumb_top(0.0, geometry.track), geometry.track.top());
+        assert_eq!(
+            phone_scrub_thumb_top(1.0, geometry.track),
+            geometry.track.bottom() - PHONE_SCRUB_THUMB_HEIGHT
+        );
+
+        let now = 1_796_032_800; // 2026-11-30 10:00 UTC, Monday.
+        assert_eq!(phone_position_date(Some(now), now), "Today");
+        assert_eq!(phone_position_date(Some(now - 86_400), now), "Yesterday");
+        assert_eq!(phone_position_date(Some(now - 2 * 86_400), now), "November 28");
+        assert_eq!(phone_position_date(Some(now - 400 * 86_400), now), "October 26, 2025");
+        assert_eq!(phone_position_date(None, now), "Unknown");
+    }
+
+    /// A wheel over the phone's grid reveals the handoff's scrubber; dragging its thumb to the end
+    /// pages the grid there, and the track hides 1.1 seconds after the finger lifts.
+    #[test]
+    fn the_phones_scrubber_pages_the_grid_and_hides_its_track() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-scrubber", 40);
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        let filter = Filter::default();
+        let ids: Vec<PhotoId> = engine
+            .page(&filter, state.sort, 0, 40)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 40, "forty photographs make a grid taller than the phone");
+        let dates: Vec<(PhotoId, Option<i64>)> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, Some(if index < 20 { 1_605_729_600 } else { 1_552_243_200 })))
+            .collect();
+        engine.set_captured(&dates).expect("capture dates");
+        state.filters_open = false;
+        state.grid_mode = GridMode::Square;
+        state.phone_columns = Some(3);
+
+        let t0 = 100.0;
+        let (still, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(t0), Vec::new());
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(t0 + 0.05), Vec::new());
+        assert_eq!(state.phone_scrub_until, None, "a still grid paints no track");
+        assert!(label_at(&still, "November 2020").is_none(), "and no edge labels");
+
+        // A thumb's wheel over the library scrolls it; the track comes up with the movement.
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(t0 + 0.1),
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -600.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        let mut scrolled = still;
+        for step in 0..10 {
+            scrolled = phone_frame_at(
+                &ctx,
+                &mut state,
+                &mut engine,
+                &mut thumbs,
+                Some(t0 + 0.15 + f64::from(step) * 0.02),
+                Vec::new(),
+            )
+            .0;
+        }
+        assert!(state.phone_scroll.unwrap().0 > 0.0, "the wheel moved the grid");
+        assert!(state.phone_scrub_until.is_some(), "a moving grid reveals the track");
+        assert!(
+            label_at(&scrolled, "November 2020").is_some(),
+            "the newest edge: {:?}",
+            painted_texts(&scrolled)
+        );
+        assert!(label_at(&scrolled, "March 2019").is_some(), "the oldest edge");
+        let index = state.phone_top_index.expect("the paint records the top photograph");
+        let count = format!("{} / 40", crate::format::count(index as u64));
+        assert!(
+            label_at(&scrolled, &count).is_some(),
+            "the position count {count:?}: {:?}",
+            painted_texts(&scrolled)
+        );
+        let date = phone_position_date(state.phone_top_date, unix_now());
+        assert!(
+            label_at(&scrolled, &date).is_some(),
+            "the position date {date:?}: {:?}",
+            painted_texts(&scrolled)
+        );
+        assert!(
+            spoken_labels(&scrolled)
+                .iter()
+                .any(|label| label.contains("Photo ") && label.contains(" / 40")),
+            "the track is a named slider: {:?}",
+            spoken_labels(&scrolled)
+        );
+
+        // Drag the thumb down the strip: the next paint takes the offset at that fraction.
+        let viewport = state.phone_viewport.expect("the grid records its viewport");
+        let geometry = phone_scrub_geometry(viewport);
+        let start = pos2(geometry.hit.center().x, geometry.track.top() + 1.0);
+        // Past the track's end on purpose: a finger that runs off the strip still owns the drag, and
+        // the handoff's fraction clamps to 1, so the grid reaches its last offset exactly.
+        let end = pos2(geometry.hit.center().x, geometry.track.bottom() + 40.0);
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(t0 + 0.5),
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let mut dragging = scrolled;
+        for step in 0..3 {
+            dragging = phone_frame_at(
+                &ctx,
+                &mut state,
+                &mut engine,
+                &mut thumbs,
+                Some(t0 + 0.55 + f64::from(step) * 0.02),
+                vec![egui::Event::PointerMoved(end)],
+            )
+            .0;
+        }
+        assert!(
+            state.phone_scrub_fraction.is_some_and(|fraction| fraction > 0.99),
+            "the thumb follows the finger"
+        );
+        let (held_offset, max) = state.phone_scroll.expect("the grid records its scroll");
+        assert!(
+            (held_offset - max).abs() < 0.01,
+            "the bottom of the track is the grid's end: {held_offset} of {max}"
+        );
+        assert!(state.phone_top_index.unwrap() > index, "the grid moved under the thumb");
+        assert!(
+            label_at(&dragging, "March 2019").is_some(),
+            "the track is up while the finger is down"
+        );
+
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(t0 + 0.7),
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let (resting, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(t0 + 0.75), Vec::new());
+        assert_eq!(state.phone_scrub_fraction, None, "the lift ends the scrub");
+        assert!(state.phone_scrub_until.is_some_and(|until| until > t0 + 0.75), "the track lingers");
+        assert!(label_at(&resting, "March 2019").is_some(), "and is still painted");
+
+        let (later, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(t0 + 2.0), Vec::new());
+        assert!(
+            label_at(&later, "March 2019").is_none(),
+            "1.1 seconds after the lift the track hides: {:?}",
+            painted_texts(&later)
+        );
+        assert!(
+            !painted_texts(&later).iter().any(|text| text.contains(" / 40")),
+            "the caption hides with it"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
