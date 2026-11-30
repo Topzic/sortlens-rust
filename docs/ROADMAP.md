@@ -2253,9 +2253,13 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
     (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`), the For You tab
-    (`(tabs)/for-you.tsx`), the places screen (`places.tsx`) and the Stats screen
-    (`stats.tsx`), while the albums page's People & Places row and the server client remain; the
-    phone's search screen now ships that tab's local half
+    (`(tabs)/for-you.tsx`), the places screen (`places.tsx`), the Stats screen
+    (`stats.tsx`), the People screen (`people.tsx`) and login (`login.tsx`). The People list is
+    server face groups and the engine has no faces, and login is a username/password gate over the
+    handoff's plaintext server, so neither the albums page's People row nor that login screen ships
+    before M8's transport and credential storage; the server client remains too. The phone's viewer
+    now names the date or place on its top strip and opens the Info sheet from that line, and its
+    search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the

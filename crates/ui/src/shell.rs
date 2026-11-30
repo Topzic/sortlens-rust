@@ -5612,8 +5612,10 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         let text = truncate(caption, (centre.width() / 5.4) as usize);
         let row = if position.is_some() { 1 } else { 0 };
         let label = line(row);
-        let response = ui.allocate_rect(label, Sense::hover());
-        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        // The handoff's pill is a Pressable whose onPress is openInfo (viewer.tsx 1425–1457), so
+        // the line that names the photograph is also the shortest way to the facts under it.
+        let response = ui.allocate_rect(label, Sense::click());
+        crate::a11y::label_widget(ui, &response, egui::Role::Button, &text, false);
         ui.painter().text(
             label.center(),
             Align2::CENTER_CENTER,
@@ -5621,6 +5623,13 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
             t.font(10.5),
             Color32::from_white_alpha(200),
         );
+        if response.clicked() {
+            state.photo_info_open = true;
+            state.photo_more_open = false;
+            state.photo_chrome = false;
+            state.photo_chrome_until = None;
+            claimed = true;
+        }
     }
 
     // One overflow with two real rows: Info gathers the facts, keywords, suggestions and histogram
@@ -35156,6 +35165,67 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, back_at);
         assert_eq!(state.view, View::Library, "Back returns to the grid");
         assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The viewer's date-or-place line is the handoff's pill: a tap opens the Info sheet.
+    ///
+    /// Slice ten of decision 6. In viewer.tsx (1425–1457) the label sits inside a Pressable whose
+    /// onPress calls openInfo; here it was a label only, so the one line that names the photograph
+    /// could not open the facts under it without hunting for More. It stays one accessibility
+    /// element, now a button whose name is the line a person hears.
+    #[test]
+    fn tapping_the_viewers_date_line_opens_the_info_sheet() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("ui-phone-date-info");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        engine.set_captured(&[(ids[0], Some(1_795_271_520))]).expect("capture date");
+
+        // Open the first photograph from the grid, as the strips test does.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+
+        // The date line is the line the handoff's pill carries. It is reached by the words a screen
+        // reader speaks, not by a guessed coordinate; the isolation marks are not part of them.
+        let (shown, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let plain = |text: &str| -> String { text.chars().filter(|ch| !matches!(u32::from(*ch), 0x2068 | 0x2069)).collect() };
+        let caption = spoken_labels(&shown)
+            .into_iter()
+            .find(|label| plain(label) == "2026-11-21 14:32")
+            .unwrap_or_else(|| panic!("the strip names the photograph's date: {:?}", spoken_labels(&shown)));
+        let line = spoken_node(&shown, &caption).unwrap_or_else(|| panic!("the date line is one node: {:?}", spoken_labels(&shown)));
+        assert_eq!(
+            line.role(),
+            egui::accesskit::Role::Button,
+            "the handoff's date pill is a control, not a caption"
+        );
+        let bounds = line.bounds().unwrap_or_else(|| panic!("the date line has bounds: {caption:?}"));
+        let at = pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(state.photo_info_open, "a tap on the date line opens the Info sheet (at {at:?})");
+
+        // The sheet is the one More opens, on the same frame, and the photograph stays behind it.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        for heading in ["Facts", "Keywords", "Histogram"] {
+            assert!(
+                spoken.iter().any(|label| label == heading),
+                "the Info sheet opens in place: {spoken:?}"
+            );
+        }
+        assert_eq!(state.view, View::Detail, "the photograph stays open behind the sheet");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "and the same frame selected");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

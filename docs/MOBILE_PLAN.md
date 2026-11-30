@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, and the places screen (`places.tsx`) joined them with its phone page on 2026-11-29; stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, the places screen (`places.tsx`) joined them with its phone page on 2026-11-29, the stats screen (`stats.tsx`) joined them the same day, and the People screen (`people.tsx`) and login (`login.tsx`) joined them on 2026-11-30; the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -362,6 +362,40 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     writing them, drops the immediate favorite/rating and video paths, and adds the desktop session
     actions behind `More`; the old app's queue source (`startSession` over one folder) and rating stars
     are not built here. This is what the row is matched against.
+  - **The People screen audited (2026-11-30): `people.tsx` is a server face-group list, and this engine has no faces.**
+    `ios-app/app/people.tsx` (248 lines) is reached from the album tab's `People & Places` section
+    (`(tabs)/albums.tsx` 543–550: a `People` row, "Review face groups and add names"); the `Places`
+    sibling there is already the phone's rows page (M5 above). Its data has no local path:
+    `api.listFaceGroups()` (`ios-app/src/api/client.ts` 417–419) is `GET /api/ai/faces/groups`, and
+    renaming is `PATCH /api/ai/faces/groups/{id}` with `{label}` (421–426). A row is a 76×76
+    `AuthImage` cover asked for at `thumbSize=256` (or a person placeholder), the label or
+    `Unnamed Group`, `image_count ?? face_count` with `photo`/`photos` and
+    `· {face_count} faces` when the two differ, `Review photos`, a chevron, and a second
+    40×44-point button (plus 8-point hit slop) named `Edit name for …` that opens `Alert.prompt`
+    (iOS only; Android's tap does nothing). The group's spoken name is
+    `Review {name}, {face_count} detected faces`, and it opens `/grid` with `face_group_id`, the
+    title and `count`. The header is a two-sentence intro ("Review photos grouped by visual
+    similarity. Names are optional…"), the list has pull-to-refresh, and the
+    empty state is `No face groups yet` with the Mac's enable-and-copy instructions, or
+    `People unavailable` plus `Try again` on error. There is no pagination and no local detection.
+    **Gaps, explicit:** `crates/engine` and `crates/core` hold no faces, face groups, detections or
+    labels (grep: zero), and the phone has no server client; so the album page's `People` row and this
+    screen stay unbuilt until M8 supplies the authenticated read and M9 the label write. The phone's
+    `Places` page answers the other row from local GPS (M5 above); it is not a face substitute.
+  - **The login screen audited (2026-11-30): `login.tsx` is a Tailscale-era username/password gate, not this app's pairing.**
+    `ios-app/app/login.tsx` (133 lines) collects `Server URL`, `Username` and `Password`
+    (`secureTextEntry`), signing in through `api.login` → `POST /api/auth/login`
+    (`ios-app/src/api/client.ts` 205–210), then replacing the route with `/(tabs)`.
+    `ios-app/src/auth/AuthContext.tsx` 91–115 trims a trailing slash, stores the returned bearer token
+    and base URL in `expo-secure-store` (`sortlens_auth_token`), and installs an `onUnauthorized` that
+    deletes the token; `DEFAULT_SERVER_URL` is the empty string and the subtitle says
+    "Browse your photo library over Tailscale", so the handoff assumes a private tailnet rather than a
+    public endpoint. **Gaps, explicit:** the phone's Send to desktop pairs by a six-digit code over
+    plaintext TCP and keeps its token in `config.toml`; it has no username/password login, no secure
+    store, no certificate or server identity and no revocation. Painting this form before M8 would put
+    a login over the unsafe transport the plan forbids exposing. Build it as M8's authenticated,
+    encrypted client with OS-protected credentials; the layout can then follow this screen, but the
+    security decisions are not the handoff's.
 - [ ] **M1 — Reproducible iOS host and device baseline.** Provide a maintained, documented build/install/run path for both Apple Silicon simulator and real device using Xcode and Rust. Resolve the current UIKit scene-lifecycle incompatibility properly (not by falsifying SDK metadata), configure bundle metadata and Photos/local-network usage descriptions, and handle GPU capability differences. Establish safe-area, lifecycle, foreground/background and error reporting. Keep signing identities and profiles out of the repo. Tests: compile/link both targets; simulator launch and a real-device launch, with build/OS/version and observed result recorded. No desktop or Android regression. Identify which signing/distribution steps still need the owner.
   **Progress (2026-11-28): the scene-lifecycle incompatibility is fixed honestly, and the simulator path is one command.** `apps/sortlens-mobile/ios/main.m` adopts scenes: the bundle's manifest (generated by `cargo xtask ios`) names a `UIWindowSceneDelegate`, and a bridge on `-[UIWindow initWithFrame:]` assigns the foreground `UIWindowScene` to winit 0.30's scene-less window, because iOS 26+ never displays a window without one. This is not the old SDK-metadata falsification: the app is linked against SDK 27.2 and stamps 27.2. `cargo xtask ios sim` builds the release static library for the simulator's architecture, writes `Info.plist` (scene manifest, Photos and local-network usage descriptions, orientations, launch screen; bundle id `app.sortlens.mobile`), compiles the host, links it against the SDK `xcrun` reports with no `platform_version` override, installs and launches on the booted simulator. `cargo xtask ios device` builds and links the `aarch64-apple-ios` bundle and stops, leaving signing to the owner. Verified: the app launches where the un-adopted build trapped in `___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`; the installed bundle's log names `app.sortlens.mobile-default` as its scene and realizes the scene's safe-area settings, a prototype of the same bridge measured insets 62/34 where the scene-less window reported 0/0, and the screenshot shows the same shell rendering as before, still under the status bar until M2 applies the insets. The build sets `IPHONEOS_DEPLOYMENT_TARGET=15.0` so cc-rs's C objects (ring, sqlite, tract) no longer carry the SDK's 27.2 stamp; the link is warning-free and the executable stamps `minos 15.0, sdk 27.2`. `cargo test -p sortlens-mobile` passes. Tests in `xtask/src/ios.rs` hold the plist keys and usage strings, the link using the given SDK with no faked platform version, every framework and system library, and both targets. The simulator target `aarch64-apple-ios-sim` must be installed in the project toolc... (line truncated to 2000 chars)
   - **A launch that died now says why, and the simulator command reads it back (2026-11-29, M1 progress).**
@@ -1656,8 +1690,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   today, yesterday, older, future, place-only and empty cases;
   `the_phones_viewer_strips_fade_and_a_thumb_pages` pins `IMG_0001.jpg`'s capture time, reads
   `2026-11-21 14:32` under `1 of 3`, and checks it leaves with the strips.
-  **Still gaps, by the audit:** the handoff's pill is tappable to Info and this line is a label
-  (Info stays under `More`); the 2–6-day window prints the date, not a weekday, because the six
+  **Still gaps at that tick:** the handoff's pill is tappable to Info and this line was a label
+  (Info stayed under `More`; slice ten closes that); the 2–6-day window prints the date, not a weekday, because the six
   catalogues have no weekday names; the no-place fallback is one line (`2026-11-21 14:32`) rather
   than short date over time; the clock is the app's 24-hour one, not the phone's locale; a photo
   with neither date nor place paints no line rather than the handoff's `Photo`; and "today" is a
@@ -1667,9 +1701,29 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   `cargo xtask docs` and `cargo xtask a11y` each exit 0. The opt-in `cargo xtask screenshots` was run
   and failed: with `CRAFT_FONTS_DIR` unset the painter falls back to system fonts, 25 of its 30 scenes
   (including ones this slice does not touch) differed from the committed frames, and one scene
-  panicked in epaint's font code; its `.new.png`/`.diff.png` output is not committed. Next: the People
-  & Places audit (`people.tsx`, `login.tsx`), then the viewer's remaining polish (tap-to-Info, weekday
-  names), the grid's drag-to-extend selection, and M8's transport.
+  panicked in epaint's font code; its `.new.png`/`.diff.png` output is not committed. The People &
+  Places audit (`people.tsx`, `login.tsx`) is recorded in M0 this tick: the people list is server-only
+  and the engine has no faces, and login is a username/password gate over the handoff's plaintext
+  server, so both wait on M8; the viewer's remaining polish is weekday names and the grid's
+  drag-to-extend selection.
+- **Progress (2026-11-30, M2's viewer): the date line is the handoff's Info pill.**
+  Slice ten of decision 6. `photo_top_strip` in `crates/ui/src/shell.rs` now gives the caption line
+  `Sense::click` and a `Role::Button` name — the same words, so no new literal — and a tap sets
+  `photo_info_open`, closes the overflow and stands the strip down, the same transition the
+  overflow's `Info` row makes. The reference is `ios-app/app/viewer.tsx` 1425–1457, where the label
+  sits inside a `Pressable` whose `onPress` is `openInfo`. The red test
+  `tapping_the_viewers_date_line_opens_the_info_sheet` failed first because the line published only a
+  `Role::Label` value, so `spoken_node` could not reach it by name; it now finds the button at the
+  date's words, taps it, and reads the sheet's `Facts`, `Keywords` and `Histogram` with
+  `View::Detail` and the same selected frame still behind them. The M0 audit of `people.tsx` and
+  `login.tsx` is recorded above. Gates: this test red then green, `cargo fmt --all --check`,
+  `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, the full `cargo xtask ci`,
+  `cargo xtask snapshot`, `cargo xtask deny`, and `cargo xtask mobile` for both targets, all exit 0
+  (the simulator is present: Xcode 27.2 and a booted iPhone 17 on iOS 27.0). Not run:
+  `cargo xtask screenshots` (opt-in GPU baselines, the known font-gap failure on this Mac) and a
+  real-device interaction pass, since a simulator screenshot is not one. Next: weekday names in the
+  2–6-day window, which needs a weekday row in all six catalogues; then the grid's drag-to-extend
+  selection; People, login and the server client wait on M8.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1699,7 +1753,9 @@ page stands the shell's bar, docks and grid out of the accessibility tree and an
 itself, so nothing behind it is reachable (the M2 progress above). **(9) done 2026-11-30** — the top
 strip names the photograph under the position, as the handoff's `viewerChromeLabels` does: the local
 gazetteer's place and a today/yesterday/date stamp when the file has GPS, or the date and time when it
-has none (the M2 progress above). **The album hierarchy's audit landed
+has none (the M2 progress above). **(10) done 2026-11-30** — that date-or-place line is the handoff's
+Info pill: a tap opens the same Info sheet `More` does, from the words a screen reader already reads
+(the M2 progress above). **The album hierarchy's audit landed
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
 collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
@@ -1716,11 +1772,13 @@ above). **The album page's `Utilities` rows landed 2026-11-29** — the handoff'
 Recents, Picks and Recycling Bin as the app's `Insights`, `Cull`, `Rated`, `Recents`, `Picks` and
 `Rejects` (M0 and M5 above). **The album page's `Media Types` rows landed 2026-11-30** — the
 handoff's Photos, RAW and Videos as the engine's three `MediaKind`s, each row counting the local
-catalog and opening the grid with that kind as its only filter (M0 and M5 above). **Next: the People &
-Places audit** (`people.tsx` and `login.tsx`) before deciding whether a row can be backed without the
-face groups the engine does not have; the viewer's remaining polish is a tap-to-Info on the date line
-and weekday names, the grid's drag-to-extend selection, and the server client follows its M8 transport
-work, not before it.
+catalog and opening the grid with that kind as its only filter (M0 and M5 above). **The People &
+Places and login audits landed 2026-11-30** (M0 above): the album page's `People` row cannot be
+backed — the list is server face groups and `crates/engine`/`crates/core` have no faces — and
+`login.tsx` is a username/password gate over the handoff's plaintext server, so neither ships before
+M8. **Next: the viewer's weekday names** in the two-to-six-day window, which needs a weekday row in
+all six catalogues; then the grid's drag-to-extend selection, and the server client and its login and
+People screens follow M8's transport and credential storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1735,9 +1793,9 @@ M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.ts
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
 2026-11-29, and the places screen and stats joined them with their phone pages the same day; the album
-page's Keywords chips, `Utilities` rows and `Media Types` rows landed 2026-11-29/30 (M5 above), and the
-People & Places screen is the next audit, with the album page's other server-only sections and the server
-client after it.
+page's Keywords chips, `Utilities` rows and `Media Types` rows landed 2026-11-29/30 (M5 above), the
+People & Places screen and login were audited 2026-11-30 and wait on M8, and the album page's other
+server-only sections and the server client follow it.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.
