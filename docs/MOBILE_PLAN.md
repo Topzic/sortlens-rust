@@ -67,7 +67,7 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   label, status). The grid's selection semantics are audited under decision 6's (7) entry below. The
   album/folder grid route's filter and source behavior and the Library tab's `TimelineGallery` date
   sections are audited in the next two bullets; the album hierarchy is audited in the one after them, and
-  search ranking, stats, the data model, the backend protocol, settings and migration are
+  search ranking, the data model, the backend protocol, settings and migration are
   still unaudited. This screen is what decision 6's viewer is
   matched against.
   - **The album/folder grid route audited (2026-11-29).** `ios-app/app/grid.tsx` is the
@@ -283,6 +283,50 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     sample and the 80-marker cap are absent because the page groups once and scrolls; and the
     handoff's `{first}-{count}` cluster id is not needed where the centre is the key. Nothing on this
     path talks to a server, so M8's transport is not involved.
+  - **The Stats screen audited (2026-11-29): `stats.tsx` is a server dashboard, and its review figures
+    come from the Mac's decisions table.** `ios-app/app/stats.tsx` (729 lines) has no local data path:
+    `api.getStatsInsights()` (`ios-app/src/api/client.ts` 585–586) is `GET /api/stats/insights`, and
+    `StatsInsightsResponse` (`shared/api-types/index.ts` 160–208) carries `summary`, `highlights`,
+    `by_year`, `by_month`, `by_month_of_year`, `by_weekday`, `cameras`, `formats`, `media`,
+    `top_tags` and `geo`. The body is a `ScrollView` with a `RefreshControl`, a red error line above
+    the sections when a refresh fails, and a centred spinner when the first load has no data.
+    `Overview` is a two-column chip grid: Library (`summary.total_images`), Storage
+    (`summary.total_size` through `formatBytes`), Videos (`media.videos`), With GPS
+    (`geo.with_gps / (with_gps + without_gps)`, rounded), Folders (`summary.folders_count`),
+    Collections (`collections_count`), Picks (`flagged_pick_count`) and Rejects
+    (`flagged_reject_count`), plus Space Freed when `space_freed > 0` (309–351). `Highlights` tiles
+    peak year, busiest month, busiest day and top weekday from the server's `highlights` record
+    (353–392). `Review Progress` is the reviewed percentage of `total_images` over a green/red/yellow
+    bar weighted by `total_kept + total_favorited`, `total_rejected` and `total_skipped`, with a
+    kept/rejected/skipped legend and kept/rejected/favorited/rated mini stats; no reviewed decisions
+    reads `Start swiping to build review stats.` (394–454). Then `Seasonality` is `by_month_of_year`
+    as twelve bars captioned `All-time photos by month of year` (456–467), `Day of Week` is
+    `by_weekday` captioned with the peak weekday (469–481), `Cameras` and `Top Keywords` are rank
+    lists capped at 10 behind a `Show All` toggle (483–501 and 545–563), and `Formats` is a rank
+    list with each format's size over a Photos/Videos count-and-bytes split (503–543). The summary is built in
+    `backend/app/api/actions.py` 660–708 from decisions, `audit_log`, images, collections and
+    folders: `total_reviewed = decisions + applied rejects`, `total_rejected = pending + applied
+    rejects`, and `space_freed` sums `audit_log` sizes; 711–787 computes `by_year` (2000–2100),
+    `by_month` (last 24), `by_month_of_year` and `by_weekday`.
+    **Mapped here:** the phone's Stats page is `phone_stats_page` in `crates/ui/src/shell.rs`, a
+    `dialog_page` for `UiState::phone_stats`. Every route to `View::Insights` lands on it while the
+    window is narrow — `activate_view` diverts `More`'s `Insights` row, the palette and keys, and a
+    window that narrows with the desktop Insights view up adopts the page on its first narrow frame —
+    so the desktop's three columns are never squeezed onto 402 points. The page is one scrolling column
+    of `SectionLabel`-over-`SectionCard` sections: `Overview` repeats the reference's chips from
+    `engine.insights()` (library, `format_bytes` storage, videos, GPS share, folders, collections,
+    picks, rejects) plus `Missing`; `Highlights` reuses the desktop strip's busiest month, busiest day,
+    most-used camera and no-capture-date facts; `Months` is the same twelve-column chart and busiest
+    sentence as the desktop; `Cameras` and `Keywords` are bar rows with the unnamed-camera remainder;
+    and `Ratings`, `Labels` and `Kinds` carry the desktop dashboard's own distributions because the
+    phone already has that data. A background recount, when one runs, paints the shared
+    `Counting — n of m` line. **Gaps, explicit:** no review-progress card (the decisions table is the
+    Mac's), no Space Freed, no peak-year or weekday highlight and no weekday distribution (the insights
+    crate counts months and days, not weekdays), no per-format rank list or Photos/Videos byte split
+    (the engine knows image/raw/video kinds, not format sizes), no top-10 cap with `Show All` (the
+    page lists every row once and scrolls), and no pull-to-refresh (the page re-reads
+    `engine.insights()` each frame and shows the pass's progress). This is all local catalog data: no
+    token, HTTP request or server auth is involved.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -1460,7 +1504,35 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   **Still M5's:** the handoff's People row (no face groups in this engine, per the M0 audit); its
   server-only sections; search thumbnails, semantic search and server-page paging, which wait on M8/M9
   or on a local index the phone does not have yet. Next: stats (`stats.tsx`), then the album page's
-  server-only sections and the server client.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
+  server-only sections and the server client.
+   **Progress (2026-11-29): the phone's Stats page is the handoff's dashboard, read from the local
+   catalog.** The audit above (`stats.tsx`, `shared/api-types/index.ts`, `actions.py`) is the
+   reference. On a narrow screen `View::Insights` is now `UiState::phone_stats`: `activate_view`
+   diverts every route to the view — `More`'s `Insights` row, the palette and keys — and `show`
+   adopts the page when a window narrows with the desktop Insights view up, so the three-column
+   dashboard is never painted at 402 points. `phone_stats_page` is a `dialog_page` titled
+   `Insights` whose one scrolling column is `Overview` (nine 2×2 figures: Library, On disk, Videos,
+   With GPS, Folders, Collections, Picks, Rejects, Missing), `Highlights` (the desktop strip's
+   busiest month/day, most-used camera and no-capture-date facts), `Months` (the shared twelve-column
+   chart and `Busiest: …` sentence, extracted as `month_chart` so desktop and phone cannot drift),
+   `Cameras` and `Keywords` (bar rows with the unnamed remainder), and the desktop dashboard's own
+   `Ratings`, `Labels` and `Kinds`. A running recount paints the shared `Counting — n of m` line
+   (also extracted, `insights_progress_row`). `phone_page_open` stands the shell down,
+   `dismiss_top_window` closes the page on Escape or the host's back, and widening clears the flag.
+   Three new literals (`Overview`, `Highlights`, `With GPS`) have rows in all six catalogues.
+   The red test `the_phones_stats_page_reads_the_library_as_cards` first read
+   `the page names Overview: [...]` while the phone still painted the desktop dashboard with the
+   shell's bar behind it; it now sets three October 2024 capture dates, opens `More` → `Insights`,
+   reads `Overview`, `Highlights`, `With GPS`, `Months`, `Cameras`, `Ratings`, `Kinds`,
+   the highlight sentence `October — 3 photo(s) · mostly Autumn` and `Busiest: October · mostly
+   Autumn`, checks the shell's `For You` is gone, closes on Escape to find it back, and reopens from
+   `More` to the same cards. **Still gaps, by the audit:** review progress, Space Freed, weekday,
+   peak-year and per-format/byte-split cards need the Mac's decisions and format tables; there is no
+   pull-to-refresh or top-10 `Show All`, because the page reads the local catalog each frame and
+   scrolls every row. Gates this tick: the targeted test, 335 `sortlens-ui` tests, clippy, fmt and
+   the full `cargo xtask ci` exit 0. Next: the album page's server-only sections
+   and the server client; a real-device VoiceOver pass stays M10's.
+- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -1494,9 +1566,10 @@ and results count (M0 and M5 above). **The For You tab's audit landed 2026-11-29
 `for-you.tsx` is a server-backed card feed over the Mac's tags and faces, and the phone now ships the
 feed's cards, floors, subtitle and empty sentence (M0 and M5 above). **The places screen's audit landed
 2026-11-29** — `places.tsx` is a server map whose clustering is screen-space, and the phone now ships its
-places as rows, the same clusters read instead of pinned (M0 and M5 above). **Next: stats**
-(`stats.tsx`), then the album hierarchy's server-only sections (people, places, media types, keywords)
-and the server client.
+places as rows, the same clusters read instead of pinned (M0 and M5 above). **The stats screen's audit
+landed 2026-11-29** — `stats.tsx` is the Mac's server dashboard, and the phone now ships its overview,
+highlights and distributions as cards read from the local catalog (M0 and M5 above). **Next: the album
+hierarchy's server-only sections** (people, places, media types, keywords) and the server client.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1510,8 +1583,8 @@ desktop keeps select-then-double-click. (7) now starts a multi-photo run from a 
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
-2026-11-29, and the places screen joined them with its phone page the same day; stats, the server client
-and the albums page's server-only sections are the screens still to audit.
+2026-11-29, and the places screen and stats joined them with their phone pages the same day; the server
+client and the albums page's server-only sections are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

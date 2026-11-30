@@ -1276,6 +1276,11 @@ pub struct UiState {
     /// the page lists what the map would cluster and opens one place's photographs instead of
     /// painting the desktop map and its footer over the phone.
     pub phone_places: bool,
+    /// Whether the phone's Stats page is up: the library's totals, highlights and distributions as
+    /// one scrolling column of cards, the handoff's `stats.tsx` shape rather than the desktop
+    /// Insights view's three columns. Reached from `More`'s `Insights` row; the page stands the
+    /// shell down like every other phone page.
+    pub phone_stats: bool,
     /// The place the Places page has open under its list, as the cluster's centre. A centre is
     /// stable across frames while a cluster's members are re-derived every frame; `None` is the
     /// closed list with every row showing only its count.
@@ -1451,6 +1456,7 @@ impl UiState {
             phone_search: false,
             phone_albums: false,
             phone_places: false,
+            phone_stats: false,
             phone_place: None,
             recent_searches: Vec::new(),
             palette_anchor: None,
@@ -1812,12 +1818,20 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_places = true;
         state.phone_place = None;
     }
+    // The Insights view is a desktop dashboard; a phone gets the handoff's one-column Stats page in
+    // the same place, so a window that narrows with Insights up adopts the page on its first narrow
+    // frame rather than squeezing three columns into 402 points.
+    if narrow && state.view == View::Insights {
+        state.view = View::Library;
+        state.phone_stats = true;
+    }
     if !narrow {
         // A window that grows past the phone has the bar's own field again, so the screen it needed
         // goes away rather than hiding a desktop behind a phone-only sheet.
         state.phone_search = false;
         state.phone_albums = false;
         state.phone_places = false;
+        state.phone_stats = false;
         state.phone_place = None;
     }
     // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
@@ -2081,6 +2095,12 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.phone_places {
         phone_places_page(ui, state, t, engine, thumbs);
     }
+    // The Stats page is the phone's copy of the handoff's dashboard: one column of cards instead of
+    // the desktop Insights view's three columns. It paints nothing on a desktop window even if the
+    // flag outlived the phone's width.
+    if state.phone_stats {
+        phone_stats_page(ui, state, t, engine);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -2161,6 +2181,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || (state.photo_info_open && photo_mode(state))
         || state.phone_albums
         || state.phone_places
+        || state.phone_stats
         || state.tag_edit.is_some()
         || state.quit_open
         || state.settings_open
@@ -2256,6 +2277,10 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.phone_albums {
         state.phone_albums = false;
+        return true;
+    }
+    if state.phone_stats {
+        state.phone_stats = false;
         return true;
     }
     if state.settings_open {
@@ -7734,6 +7759,14 @@ fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
         state.phone_place = None;
         return true;
     }
+    // Insights is a dashboard on a desktop and a page on a phone. Every way in — `More`, the
+    // palette, a key — lands on the same one-column page, and the bar keeps saying where the person
+    // is rather than showing an unchosen tab beside it.
+    if view == View::Insights && state.narrow {
+        state.phone_stats = true;
+        state.view = View::Library;
+        return true;
+    }
     // The second pane belongs to Compare and nowhere else. Leaving it closes it, so `compare` and the
     // open view cannot disagree about whether a compare is on screen.
     if view != View::Compare {
@@ -11320,21 +11353,53 @@ fn busiest_sentence(insights: &sortlens_engine::Insights) -> Option<String> {
     })
 }
 
+/// How far a running insights pass has come, on one line: the word, the bar and `{done} of {total}`.
+fn insights_progress_row(ui: &mut Ui, t: &Tokens, (done, total): (usize, usize)) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Counting")).size(11.0).color(t.text_muted));
+        ui.add(egui::ProgressBar::new(if total == 0 { 0.0 } else { done as f32 / total as f32 }).desired_width(220.0));
+        let (done_text, total_text) = (format_count(done as u64), format_count(total as u64));
+        let progress = crate::i18n::fmt("{done} of {total}", &[("done", &done_text), ("total", &total_text)]);
+        ui.label(RichText::new(progress).size(10.5).color(t.text_faint));
+    });
+}
+
+/// The twelve months as one row of columns, with the busiest month highlighted and worded below.
+fn month_chart(ui: &mut Ui, t: &Tokens, insights: &sortlens_engine::Insights) {
+    let peak = insights.by_month.iter().copied().max().unwrap_or(0);
+    if peak == 0 {
+        charts::empty(ui, t, tl!("Nothing dated yet"), charts::COLUMN_HEIGHT);
+        return;
+    }
+    let month_columns: Vec<Column> = insights
+        .by_month
+        .iter()
+        .enumerate()
+        .map(|(index, count)| {
+            let month = index as u32 + 1;
+            let column = Column::new(sortlens_engine::month_name(month).chars().next().unwrap_or('?').to_string(), *count);
+            if insights.peak_month() == Some(month) {
+                column.highlighted()
+            } else {
+                column
+            }
+        })
+        .collect();
+    charts::columns(ui, t, &month_columns, charts::COLUMN_HEIGHT);
+    if let Some(sentence) = busiest_sentence(insights) {
+        ui.label(RichText::new(sentence).size(10.5).color(t.text_faint));
+    }
+}
+
 /// Totals, distributions and breakdowns, all recomputed from the catalog.
 fn insights_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine) {
     let _ = engine.poll_insights();
     let insights = engine.insights();
     let progress = engine.insights_progress();
-    if let Some((done, total)) = progress {
+    if let Some(progress) = progress {
         // A library of thousands is not instant, so the pass says how far it has come instead of
         // freezing the view.
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tl!("Counting")).size(11.0).color(t.text_muted));
-            ui.add(egui::ProgressBar::new(if total == 0 { 0.0 } else { done as f32 / total as f32 }).desired_width(220.0));
-            let (done_text, total_text) = (format_count(done as u64), format_count(total as u64));
-            let progress = crate::i18n::fmt("{done} of {total}", &[("done", &done_text), ("total", &total_text)]);
-            ui.label(RichText::new(progress).size(10.5).color(t.text_faint));
-        });
+        insights_progress_row(ui, t, progress);
         ui.add_space(8.0);
     }
     let mut recount = false;
@@ -11402,29 +11467,7 @@ fn insights_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
                 ui.add_space(14.0);
                 // Seasonality: which months the library leans towards, in one row of twelve.
                 ui.label(RichText::new(tl!("Months")).size(12.0).strong());
-                let peak = insights.by_month.iter().copied().max().unwrap_or(0);
-                if peak == 0 {
-                    charts::empty(ui, t, tl!("Nothing dated yet"), charts::COLUMN_HEIGHT);
-                } else {
-                    let month_columns: Vec<Column> = insights
-                        .by_month
-                        .iter()
-                        .enumerate()
-                        .map(|(index, count)| {
-                            let month = index as u32 + 1;
-                            let column = Column::new(sortlens_engine::month_name(month).chars().next().unwrap_or('?').to_string(), *count);
-                            if insights.peak_month() == Some(month) {
-                                column.highlighted()
-                            } else {
-                                column
-                            }
-                        })
-                        .collect();
-                    charts::columns(ui, t, &month_columns, charts::COLUMN_HEIGHT);
-                    if let Some(sentence) = busiest_sentence(&insights) {
-                        ui.label(RichText::new(sentence).size(10.5).color(t.text_faint));
-                    }
-                }
+                month_chart(ui, t, &insights);
             });
         });
     });
@@ -14618,6 +14661,154 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         state.phone_places = false;
         state.phone_place = None;
         open_detail(state);
+    }
+}
+
+/// The phone's Stats page: the handoff's `stats.tsx` as one scrolling column of cards.
+///
+/// The reference is a server-backed dashboard: `Overview` chips, a `Highlights` grid, then one
+/// `SectionCard` per distribution (review progress, seasonality, weekday, cameras, formats, top
+/// keywords). This phone's engine answers the library totals, the GPS count, the folders and
+/// collections, the months, cameras and keywords; the decisions table behind the reference's review
+/// progress, space freed, weekday and per-format sizes does not exist here, so those cards are
+/// recorded as gaps in `MOBILE_PLAN.md` rather than approximated. What the engine does know is laid
+/// out the way the reference lays it out: one column, 2×2 figures, a card per section.
+fn phone_stats_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.phone_stats;
+    // A recount started on the desktop can finish while this page is up; collecting it here keeps the
+    // cards on the pass's result rather than on the cache it replaced.
+    let _ = engine.poll_insights();
+    let insights = engine.insights();
+    let progress = engine.insights_progress();
+    let folders = engine.root_volumes().len();
+    let collections = engine.collections().len();
+    let gps = engine.geotagged();
+    let highlights = insights.highlights();
+    dialog_page(ui, t, tl!("Insights"), "phone_stats", &mut open, |ui| {
+        if let Some(progress) = progress {
+            insights_progress_row(ui, t, progress);
+            ui.add_space(8.0);
+        }
+        phone_stats_section(ui, t, tl!("Overview"), |ui| {
+            phone_stats_figures(ui, t, &insights, folders, collections, gps);
+        });
+        if !highlights.is_empty() {
+            phone_stats_section(ui, t, tl!("Highlights"), |ui| {
+                highlights_strip(ui, t, &highlights);
+            });
+        }
+        phone_stats_section(ui, t, tl!("Months"), |ui| {
+            month_chart(ui, t, &insights);
+        });
+        phone_stats_section(ui, t, tl!("Cameras"), |ui| {
+            phone_stats_rank(ui, t, &insights.cameras, insights.unknown_camera, tl!("camera"));
+        });
+        phone_stats_section(ui, t, tl!("Keywords"), |ui| {
+            phone_stats_rank(ui, t, &insights.keywords, 0, tl!("keyword"));
+        });
+        phone_stats_section(ui, t, tl!("Ratings"), |ui| {
+            for stars in (0..=5).rev() {
+                let count = insights.by_rating[stars];
+                let name = if stars == 0 {
+                    tl!("Unrated").to_string()
+                } else {
+                    "★".repeat(stars)
+                };
+                bar_row(ui, t, &name, count, insights.stats.total);
+            }
+        });
+        phone_stats_section(ui, t, tl!("Labels"), |ui| {
+            for (index, label) in sortlens_core::ColorLabel::ALL.iter().enumerate() {
+                bar_row(ui, t, &colour_word(*label), insights.by_label[index], insights.stats.total);
+            }
+        });
+        phone_stats_section(ui, t, tl!("Kinds"), |ui| {
+            for (index, name) in ["Images", "Raw", "Video"].iter().enumerate() {
+                bar_row(ui, t, tl!(*name), insights.by_kind[index], insights.stats.total);
+            }
+        });
+        ui.add_space(14.0);
+    });
+    state.phone_stats = open;
+}
+
+/// One labelled section of the Stats page: the reference's `SectionLabel` over a `SectionCard`.
+fn phone_stats_section(ui: &mut Ui, t: &Tokens, title: &str, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(18.0);
+    ui.label(RichText::new(title).size(12.5).strong().color(t.text));
+    ui.add_space(6.0);
+    Frame::NONE
+        .fill(t.card)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(t.corner())
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, add);
+}
+
+/// The overview's figures: the reference's `MetricChip`s in two columns.
+fn phone_stats_figures(ui: &mut Ui, t: &Tokens, insights: &sortlens_engine::Insights, folders: usize, collections: usize, gps: usize) {
+    let total = insights.stats.total;
+    let gps_share = (gps * 100 + total / 2).checked_div(total).unwrap_or(0);
+    let figures = [
+        (tl!("Library"), format_count(total as u64)),
+        (tl!("On disk"), sortlens_core::format_bytes(insights.stats.bytes)),
+        (tl!("Videos"), format_count(insights.by_kind[2] as u64)),
+        (tl!("With GPS"), format!("{gps_share}%")),
+        (tl!("Folders"), format_count(folders as u64)),
+        (tl!("Collections"), format_count(collections as u64)),
+        (tl!("Picks"), format_count(insights.stats.picks as u64)),
+        (tl!("Rejects"), format_count(insights.stats.rejects as u64)),
+        (tl!("Missing"), format_count(insights.stats.missing as u64)),
+    ];
+    let gap = 10.0;
+    let cell = ((ui.available_width() - gap) / 2.0).max(100.0);
+    let rtl = craft_ui::direction::is_rtl(ui);
+    for chunk in figures.chunks(2) {
+        let draw = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (caption, value) in chunk {
+                phone_stats_figure(ui, t, caption, value, cell);
+            }
+        };
+        if rtl {
+            ui.with_layout(Layout::right_to_left(Align::Min), draw);
+        } else {
+            ui.horizontal_top(draw);
+        }
+        ui.add_space(gap);
+    }
+}
+
+/// One figure chip: the number first, then the word that says what it counts.
+fn phone_stats_figure(ui: &mut Ui, t: &Tokens, caption: &str, value: &str, width: f32) {
+    Frame::NONE
+        .fill(t.panel)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width((width - 24.0).max(40.0));
+            ui.label(RichText::new(value).size(19.0).strong().color(t.text));
+            ui.add_space(2.0);
+            ui.label(RichText::new(caption).size(11.0).color(t.text_muted));
+        });
+}
+
+/// A ranked list in a card: the same bars the desktop's breakdowns use, without a second title.
+fn phone_stats_rank(ui: &mut Ui, t: &Tokens, rows: &[sortlens_engine::InsightRow], extra: usize, noun: &str) {
+    if rows.is_empty() && extra == 0 {
+        ui.label(RichText::new(tl!("Nothing recorded yet")).size(11.0).color(t.text_faint));
+        return;
+    }
+    let peak = sortlens_engine::Insights::peak(rows).max(1);
+    for row in rows {
+        bar_row(ui, t, &row.name, row.count, peak);
+    }
+    if extra > 0 {
+        ui.label(RichText::new(breakdown_remainder(extra, noun)).size(10.5).color(t.text_faint));
     }
 }
 
@@ -18359,6 +18550,109 @@ mod tests {
         let photo = engine.photo(opened).expect("the photograph");
         assert!(photo.path().ends_with("BRIGHTON_1.jpg"), "the right frame: {}", photo.path());
         assert!(says(&viewer, "BRIGHTON_1.jpg"), "the viewer names it: {:?}", spoken_labels(&viewer));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Stats page reads the library as cards, not the desktop's three-column dashboard.
+    ///
+    /// The handoff's `stats.tsx` is the reference: an `Overview` chip grid (library, storage, videos,
+    /// GPS share, folders, collections, picks, rejects), a `Highlights` tile grid, then one card per
+    /// distribution — seasonality, cameras, formats and top keywords — in a single `ScrollView`. This
+    /// phone's engine answers the totals, the GPS count, the months, cameras and keywords; the
+    /// server-only review totals are recorded as gaps in `MOBILE_PLAN.md`, not invented here.
+    #[test]
+    fn the_phones_stats_page_reads_the_library_as_cards() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-stats");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        // 2024-10-05, twice more a day apart: one month, one season, three dated frames.
+        engine
+            .set_captured(&[
+                (ids[0], Some(1_728_000_000)),
+                (ids[1], Some(1_728_086_400)),
+                (ids[2], Some(1_728_172_800)),
+            ])
+            .expect("captured");
+
+        // A phone that asks for the Insights view gets the phone's page, not the desktop's columns.
+        state.view = View::Insights;
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for word in [
+            "Insights",
+            "Overview",
+            "Highlights",
+            "With GPS",
+            "Months",
+            "Cameras",
+            "Ratings",
+            "Kinds",
+        ] {
+            assert!(says(&page, word), "the page names {word}: {:?}", spoken_labels(&page));
+        }
+        assert!(
+            says(&page, "October — 3 photo(s) · mostly Autumn"),
+            "the highlight words the month the library leans towards: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Busiest: October · mostly Autumn"),
+            "the month card words the season: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(says(&page, "Close"), "the page has its own Close");
+        assert!(
+            !says(&page, "For You"),
+            "the page stands the shell's bar and grid down: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(state.phone_stats, "the view becomes the page");
+        assert_eq!(state.view, View::Library, "the bar keeps naming the library");
+
+        // Back closes the page and puts the shell back, as every phone page does.
+        let (closed, _) = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!state.phone_stats, "Escape puts the page away");
+        assert!(says(&closed, "For You"), "the shell's bar is back: {:?}", spoken_labels(&closed));
+
+        // More offers the same page, so the destination is not reachable only by the view change.
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let row = label_at(&menu, "Insights").expect("More offers Insights").center();
+        let (again, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, row);
+        assert!(state.phone_stats, "the row opens the page");
+        assert!(says(&again, "Overview"), "the same cards: {:?}", spoken_labels(&again));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

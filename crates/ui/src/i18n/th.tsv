@@ -601,6 +601,9 @@
 	{n} photos in view. Nothing moves until you apply.	มีรูป {n} รูปในมุมมอง ไม่มีอะไรเคลื่อนจนกว่าคุณจะใช้
 	Start culling {n} photos	เริ่มคัดรูป {n} รูป
 	Culling {n} photos	กำลังคัดรูป {n} รูป
+	Overview	ภาพรวม
+	Highlights	ไฮไลต์
+	With GPS	มี GPS
 	P pick · X reject · Space defer · U clear · ◀ back · T last keyword · drag up/down	P เลือก · X ตัดออก · Space เลื่อน · U ล้าง · ◀ ถอยหลัง · T คำค้นล่าสุด · ลากขึ้น/ลง
 	{position} of {total}	{position} จาก {total}
 	Summary	สรุป

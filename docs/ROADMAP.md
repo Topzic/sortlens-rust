@@ -2253,10 +2253,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
     (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`), the For You tab
-    (`(tabs)/for-you.tsx`) and the places screen (`places.tsx`), while the albums page's server-only
-    sections, stats and the server client remain; the phone's search screen now ships that tab's local half
+    (`(tabs)/for-you.tsx`), the places screen (`places.tsx`) and the Stats screen
+    (`stats.tsx`), while the albums page's server-only sections and the server client remain; the
+    phone's search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
-    memories, and its Places page now reads the map's clusters as rows (the map canvas remains M7). The screenshots are visual evidence,
+    memories, its Places page now reads the map's clusters as rows (the map canvas remains M7), and
+    its Stats page now reads the dashboard as phone-first cards. The screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
@@ -3214,8 +3216,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `-D warnings`, fmt and the full `cargo xtask ci`. Open: the map canvas itself (tiles, attribution,
     consent, style menu, locate — M7), a collection/folder scope for the page, and a real-device
     VoiceOver pass (M10).
+  - **Shipped 2026-11-29 (the phone's Stats page; M0 stats screen):** `stats.tsx` is now audited in
+    `MOBILE_PLAN.md`: a server dashboard (`GET /api/stats/insights`, `StatsInsightsResponse`) whose
+    Overview chips, Highlights, Review Progress, Seasonality, Day of Week and top-10 Cameras/Formats/
+    Keywords come from the Mac's decisions, audit log, images, collections and folders. The phone now
+    paints `phone_stats_page` when `state.phone_stats`: every `View::Insights` route lands there on a
+    narrow window (`activate_view` diverts, and narrowing with the desktop dashboard up adopts it), and
+    the page is a `dialog_page` of one-column cards — Overview's nine 2×2 figures (library, storage,
+    videos, GPS share, folders, collections, picks, rejects, missing), Highlights, Months, Cameras,
+    Keywords, Ratings, Labels and Kinds — read from `engine.insights()`, `geotagged()`,
+    `root_volumes()` and `collections()`. `month_chart` and `insights_progress_row` were extracted so
+    the desktop dashboard and the phone card cannot drift. Tests:
+    `the_phones_stats_page_reads_the_library_as_cards` (red first: `the page names Overview` while the
+    desktop columns and shell bar were still painted; now sets three October 2024 dates, reads the
+    overview, highlight and month sentences, closes on Escape and reopens from `More`). Three new
+    literals have rows in all six catalogues. Gates: 335 `sortlens-ui` tests, clippy `-D warnings`,
+    fmt and the full `cargo xtask ci`. Open: review progress, Space Freed, weekday, peak-year and
+    per-format/byte-split cards (the Mac's server-side tables this engine lacks), pull-to-refresh and
+    top-10 `Show All`, and a real-device VoiceOver pass (M10).
   - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
-    Keywords), its create/upload/auto-upload menu and the server client; stats; running the targets on a device (a machine with the
+    Keywords), its create/upload/auto-upload menu and the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
