@@ -2259,8 +2259,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     handoff's plaintext server, so neither the albums page's People row nor that login screen ships
     before M8's transport and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
-    opens the Info sheet from that line, and its
-    search screen now ships that tab's local half
+    opens the Info sheet from that line, its grid now paints a selection range from a held drag,
+    and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
@@ -3273,10 +3273,28 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     local gazetteer, and "today" is a UTC day. Gates: 341 `sortlens-ui` tests, fmt, clippy
     `-D warnings`, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny` and
     `cargo xtask mobile` (both targets).
+  - **Shipped 2026-11-30 (the grid's held-drag selection; M2 slice 7's remaining half):**
+    `PhoneDrag`, `phone_press`, `phone_drag_update` and `phone_paint_range` in
+    `crates/ui/src/shell.rs` now paint the run from the held cell to the cell under the finger.
+    Outside selection the hold is still the handoff's 220 ms and starts a fresh run; inside it the
+    hold is `SELECT_ACTIVATE_IN_MODE_MS = 120 ms`, the run it began with is kept, and a press that
+    starts on a ticked cell removes the range instead of adding it. The range is computed in the
+    grid's order from the cells painted that frame, the scroll view stops drag-scrolling while the
+    paint is in flight, and an emptied run leaves the mode, all read from
+    `TimelineGallery.tsx` 44–46, 652–670, 740–756 and 815–839 plus `grid.tsx` 330–333. Tests:
+    `the_phones_grid_paints_a_range_with_a_held_drag` was red at `the drag paints the held run`
+    (`[PhotoId(1)]` against the three-photo range) and now holds a cell, paints across two, then
+    holds a ticked cell to rub two off, reading `3 selected` then `1 selected`; the other three
+    grid-selection tests still pass. Open: edge auto-scroll (88-point zones, 10→120 px/frame over
+    1.6 s), the pinch ladder and the selection's overflow menu. Gates: 342 `sortlens-ui` tests,
+    fmt, clippy `-D warnings`, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny` and
+    `cargo xtask mobile` for both targets (with `ANDROID_HOME` set to the installed SDK);
+    `cargo xtask ios sim` built, installed and launched pid 30866 and reported `foreground`. A
+    simulator or device long-press-drag interaction pass was not run.
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
-    Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
-    selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
+    Android NDK and Xcode; CI's runners check both targets compile); edge auto-scroll while a
+    drag paints a range, and the selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).

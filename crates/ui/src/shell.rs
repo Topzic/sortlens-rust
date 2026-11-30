@@ -940,6 +940,27 @@ impl Default for SidebarSections {
     }
 }
 
+/// A phone finger painting a selection range, after the hold that armed it.
+///
+/// `TimelineGallery.tsx` calls the pressed cell the range's start (`beginDragSelect`, 740–756) and
+/// repaints every range from it on each new cell (`applyDragAt`, 652–670): the run it began with is
+/// the baseline, and the range is added to it when the pressed cell was unticked or removed from it
+/// when the pressed cell was already in the run. Kept as the order the grid is showing so a drag
+/// across a month boundary is still one run.
+#[derive(Debug, Clone)]
+struct PhoneDrag {
+    /// The cell the finger held, which the range is measured from.
+    anchor: PhotoId,
+    /// The run as it stood when the drag began, which every move repaints from.
+    baseline: Vec<PhotoId>,
+    /// Whether the range is being added to the baseline (`true`) or rubbed out of it (`false`).
+    add: bool,
+    /// The cell under the finger on the last move, so a still finger does not repaint.
+    last: Option<PhotoId>,
+    /// The grid's order, read once when the first new cell is reached.
+    order: Vec<PhotoId>,
+}
+
 /// Everything the shell remembers between frames.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -1033,6 +1054,9 @@ pub struct UiState {
     /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
     /// a selection is read on the frame it is due. `None` while no finger is on a cell.
     phone_press: Option<(PhotoId, f64)>,
+    /// The range a phone finger is painting after it held a cell, if any. `None` when no drag is
+    /// in flight; the release ends it without clearing the run it painted.
+    phone_drag: Option<PhoneDrag>,
     /// A long press whose release must not also count as a tap. Cleared when the next press begins,
     /// so a finger that lifts away from its cell cannot swallow the following tap.
     phone_long_pressed: bool,
@@ -1374,6 +1398,7 @@ impl UiState {
             system_back: false,
             phone_selecting: false,
             phone_press: None,
+            phone_drag: None,
             phone_long_pressed: false,
             photo_more: false,
             photo_importing: false,
@@ -1845,6 +1870,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
             || ui.input(|input| input.key_pressed(Key::Escape)))
     {
         state.phone_selecting = false;
+        state.phone_drag = None;
         state.selection.clear();
     }
 
@@ -3593,6 +3619,7 @@ fn phone_select_pill(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
     );
     if button.clicked() {
         state.phone_selecting = !choosing;
+        state.phone_drag = None;
         state.selection.clear();
     }
 }
@@ -5125,6 +5152,10 @@ const PHONE_SWIPE_CLOSE: f32 = 220.0;
 /// `PhotoGrid.tsx` calls this `SELECT_ACTIVATE_MS = 220`, and its long press is what enters
 /// selection mode instead of opening the photograph.
 const PHONE_SELECT_SECONDS: f64 = 0.220;
+/// The shorter hold that starts a drag while the grid is already choosing. `TimelineGallery.tsx`
+/// calls it `SELECT_ACTIVATE_IN_MODE_MS = 120`, so a tap stays a tick and a deliberate drag does
+/// not have to wait the full outside-mode hold again.
+const PHONE_SELECT_IN_MODE_SECONDS: f64 = 0.120;
 
 /// What a finished drag on a fitted photograph asked for. A zoomed picture pans instead, so this is
 /// only ever classified at fit.
@@ -6101,6 +6132,9 @@ fn menu_label_targets(state: &UiState, photo: PhotoId) -> Vec<PhotoId> {
 /// more frame at the deadline rather than waiting for a release that has not come. Moving past the
 /// tap slop first hands the press back to the grid's scroll view.
 fn phone_press(ui: &Ui, state: &mut UiState, id: PhotoId, response: &egui::Response) {
+    if state.phone_drag.is_some() {
+        return;
+    }
     let now = ui.input(|input| input.time);
     // The frame the press first reaches this cell. `hovered` covers the press frame itself, where
     // egui has not yet published `is_pointer_button_down_on`; the flag covers the frames after it.
@@ -6130,22 +6164,118 @@ fn phone_press(ui: &Ui, state: &mut UiState, id: PhotoId, response: &egui::Respo
     if pressed != id || !response.is_pointer_button_down_on() {
         return;
     }
+    let threshold = if state.phone_selecting {
+        PHONE_SELECT_IN_MODE_SECONDS
+    } else {
+        PHONE_SELECT_SECONDS
+    };
     let elapsed = now - started;
-    if state.phone_selecting || elapsed < PHONE_SELECT_SECONDS {
-        if !state.phone_selecting {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_SELECT_SECONDS - elapsed));
-        }
+    if elapsed < threshold {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(threshold - elapsed));
         return;
     }
-    // The press is due: choose the cell under the finger and enter selection mode. The release that
-    // follows is spent by `phone_long_pressed`, so it cannot also open the photograph.
+    // The press is due: choose the cell under the finger, enter selection mode if it was not already
+    // on, and arm the drag at that cell. Outside the mode the press starts a fresh run; inside it
+    // the run it began with is kept, and a press that starts on a ticked cell rubs its range out.
+    // The release that follows is spent by `phone_long_pressed`, so it cannot also open the
+    // photograph or toggle the cell a second time.
+    let baseline = if state.phone_selecting { state.selection.ids() } else { Vec::new() };
+    let add = !state.selection.contains(id);
     state.phone_selecting = true;
-    state.selection.replace(id);
     state.right_tab = RightTab::Details;
     state.phone_press = None;
     state.phone_long_pressed = true;
+    state.phone_drag = Some(PhoneDrag {
+        anchor: id,
+        baseline: baseline.clone(),
+        add,
+        last: None,
+        order: Vec::new(),
+    });
+    if baseline.is_empty() {
+        state.selection.replace(id);
+    } else {
+        phone_paint_range(state, &[id]);
+    }
     ui.ctx().request_repaint();
+}
+
+/// Paint a phone drag's range onto the run it began from.
+///
+/// `applyDragAt` (`TimelineGallery.tsx` 652–670) takes the set as it stood at `beginDragSelect`,
+/// adds the range when the pressed cell was unticked, and removes it when the pressed cell was
+/// already ticked, so dragging back towards the start shrinks the range again. The handoff's
+/// `onDragSelect` leaves selection mode when the set empties (`grid.tsx` 330–333).
+fn phone_paint_range(state: &mut UiState, range: &[PhotoId]) {
+    let Some((baseline, add)) = state.phone_drag.as_ref().map(|drag| (drag.baseline.clone(), drag.add)) else {
+        return;
+    };
+    let mut next: BTreeSet<PhotoId> = baseline.into_iter().collect();
+    for id in range {
+        if add {
+            next.insert(*id);
+        } else {
+            next.remove(id);
+        }
+    }
+    let next: Vec<PhotoId> = next.into_iter().collect();
+    state.selection.select_many(&next);
+    if next.is_empty() {
+        state.phone_selecting = false;
+        state.phone_drag = None;
+    }
+}
+
+/// Repaint a phone drag's range as the finger reaches each new cell.
+///
+/// The finger may cross cells and the grid may shift under it, so the hit test is against the cell
+/// rects painted in the frame the finger is in. `applyDragAt` ignores a point that is not over a
+/// cell and only repaints when the global index changes; the order is read once from the grid's own
+/// page, so a range across a month header or a gap is still one run.
+fn phone_drag_update(ui: &Ui, state: &mut UiState, engine: &Engine, filter: &Filter) {
+    if state.phone_drag.is_none() {
+        return;
+    }
+    let (pointer, down) = ui.input(|input| (input.pointer.interact_pos(), input.pointer.primary_down()));
+    if !down {
+        state.phone_drag = None;
+        return;
+    }
+    let Some(pointer) = pointer else {
+        return;
+    };
+    let hit = state.cell_rects.iter().find(|(_, rect)| rect.contains(pointer)).map(|(id, _)| *id);
+    let Some(hit) = hit else {
+        return;
+    };
+    let sort = state.sort;
+    let range = {
+        let Some(drag) = state.phone_drag.as_mut() else {
+            return;
+        };
+        if drag.last == Some(hit) {
+            return;
+        }
+        if drag.order.is_empty() {
+            drag.order = engine
+                .page(filter, sort, 0, MAX_RANGE)
+                .photos
+                .iter()
+                .map(|photo| photo.id)
+                .collect();
+        }
+        let Some(from) = drag.order.iter().position(|id| *id == drag.anchor) else {
+            return;
+        };
+        let Some(to) = drag.order.iter().position(|id| *id == hit) else {
+            return;
+        };
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        drag.last = Some(hit);
+        drag.order[lo..=hi].to_vec()
+    };
+    phone_paint_range(state, &range);
 }
 
 /// What a click, a modifier-click, a double-click and the context menu mean on one cell.
@@ -6181,6 +6311,7 @@ fn cell_gestures(
                 state.selection.toggle(photo.id);
                 if state.selection.is_empty() {
                     state.phone_selecting = false;
+                    state.phone_drag = None;
                 }
             } else if modifiers.command {
                 state.selection.toggle(photo.id);
@@ -6448,35 +6579,44 @@ fn square_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, rows, |ui, range| {
-            grid_rect = ui.max_rect();
-            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-            let offset = range.start * columns;
-            let limit = (range.end - range.start) * columns;
-            let page = engine.page(filter, state.sort, offset, limit);
-            for row in 0..(range.end - range.start) {
-                ui.horizontal(|ui| {
-                    for column in 0..columns {
-                        let index = row * columns + column;
-                        match page.photos.get(index) {
-                            Some(photo) => {
-                                let selected = state.selection.contains(photo.id);
-                                let response = photo_cell(ui, t, photo, selected, cell, caption, thumbs);
-                                painted_rects.push((photo.id, response.rect));
-                                cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
-                            }
-                            None => {
-                                let (_, response) = ui.allocate_exact_size(vec2(cell, cell + caption), Sense::hover());
-                                let _ = response;
-                            }
+    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let scroll = if state.phone_drag.is_some() {
+        // A finger painting a range must not also scroll the grid; the handoff's pan takes over
+        // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
+        scroll.scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Never,
+            ..egui::scroll_area::ScrollSource::default()
+        })
+    } else {
+        scroll
+    };
+    scroll.show_rows(ui, row_height, rows, |ui, range| {
+        grid_rect = ui.max_rect();
+        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+        let offset = range.start * columns;
+        let limit = (range.end - range.start) * columns;
+        let page = engine.page(filter, state.sort, offset, limit);
+        for row in 0..(range.end - range.start) {
+            ui.horizontal(|ui| {
+                for column in 0..columns {
+                    let index = row * columns + column;
+                    match page.photos.get(index) {
+                        Some(photo) => {
+                            let selected = state.selection.contains(photo.id);
+                            let response = photo_cell(ui, t, photo, selected, cell, caption, thumbs);
+                            painted_rects.push((photo.id, response.rect));
+                            cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
+                        }
+                        None => {
+                            let (_, response) = ui.allocate_exact_size(vec2(cell, cell + caption), Sense::hover());
+                            let _ = response;
                         }
                     }
-                });
-                ui.add_space(gap);
-            }
-        });
+                }
+            });
+            ui.add_space(gap);
+        }
+    });
 
     state.cell_rects = painted_rects;
     grid_rect
@@ -6509,46 +6649,53 @@ fn justified_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            grid_rect = ui.max_rect();
-            ui.set_height(plan.total);
-            let first = plan
-                .rows
-                .partition_point(|row| row.top + row.height + CAPTION + gap < viewport.min.y);
-            if let Some(row) = plan.rows.get(first) {
-                // One jump instead of one `add_space` per skipped row: the height above the viewport is known.
-                ui.add_space(row.top);
+    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let scroll = if state.phone_drag.is_some() {
+        scroll.scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Never,
+            ..egui::scroll_area::ScrollSource::default()
+        })
+    } else {
+        scroll
+    };
+    scroll.show_viewport(ui, |ui, viewport| {
+        grid_rect = ui.max_rect();
+        ui.set_height(plan.total);
+        let first = plan
+            .rows
+            .partition_point(|row| row.top + row.height + CAPTION + gap < viewport.min.y);
+        if let Some(row) = plan.rows.get(first) {
+            // One jump instead of one `add_space` per skipped row: the height above the viewport is known.
+            ui.add_space(row.top);
+        }
+        for row in &plan.rows[first.min(plan.rows.len())..] {
+            if row.top > viewport.max.y {
+                break;
             }
-            for row in &plan.rows[first.min(plan.rows.len())..] {
-                if row.top > viewport.max.y {
-                    break;
+            ui.horizontal(|ui| {
+                let mut remaining = width;
+                for (index, id) in row.ids.iter().enumerate() {
+                    let Some(photo) = engine.photo(*id) else {
+                        continue;
+                    };
+                    let left = row.ids.len() - index - 1;
+                    // The last cell takes the remainder, so a row ends exactly at the right edge instead
+                    // of half a point short of it — rounding, not a design decision.
+                    let wanted = if left == 0 {
+                        remaining
+                    } else {
+                        (aspect_of(photo) * row.height).min(remaining)
+                    };
+                    remaining = (remaining - wanted - gap).max(0.0);
+                    let selected = state.selection.contains(photo.id);
+                    let response = photo_cell_sized(ui, t, photo, selected, vec2(wanted, row.height), CAPTION, thumbs, Fit::Contain);
+                    painted_rects.push((photo.id, response.rect));
+                    cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                 }
-                ui.horizontal(|ui| {
-                    let mut remaining = width;
-                    for (index, id) in row.ids.iter().enumerate() {
-                        let Some(photo) = engine.photo(*id) else {
-                            continue;
-                        };
-                        let left = row.ids.len() - index - 1;
-                        // The last cell takes the remainder, so a row ends exactly at the right edge instead
-                        // of half a point short of it — rounding, not a design decision.
-                        let wanted = if left == 0 {
-                            remaining
-                        } else {
-                            (aspect_of(photo) * row.height).min(remaining)
-                        };
-                        remaining = (remaining - wanted - gap).max(0.0);
-                        let selected = state.selection.contains(photo.id);
-                        let response = photo_cell_sized(ui, t, photo, selected, vec2(wanted, row.height), CAPTION, thumbs, Fit::Contain);
-                        painted_rects.push((photo.id, response.rect));
-                        cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
-                    }
-                });
-                ui.add_space(gap);
-            }
-        });
+            });
+            ui.add_space(gap);
+        }
+    });
     state.cell_rects = painted_rects;
     state.justified = plan;
     grid_rect
@@ -6574,6 +6721,9 @@ fn grid(
         GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
         GridMode::Justified => justified_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
     };
+    if on_phone(state) {
+        phone_drag_update(ui, state, engine, filter);
+    }
     marquee(ui, state, t, grid_rect);
     if let Some((photo, collection)) = requests.add_to {
         match engine.add_to_collection(&[photo], collection) {
@@ -7950,6 +8100,7 @@ fn open_detail(state: &mut UiState) {
     state.compare = None;
     state.view = View::Detail;
     state.phone_selecting = false;
+    state.phone_drag = None;
     state.right_tab = RightTab::Details;
     // A phone opens the viewer with its chrome showing, as the old app did; the first frame stamps
     // the deadline, so this does not need the frame's clock.
@@ -35406,6 +35557,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A finger that keeps moving after it has held a cell paints the run between that cell and
+    /// the one under it; in the mode a shorter hold starts the paint, and starting on a ticked cell
+    /// rubs the range out again.
+    ///
+    /// `TimelineGallery.tsx` arms its pan after `SELECT_ACTIVATE_MS` (220 ms) outside a run and
+    /// `SELECT_ACTIVATE_IN_MODE_MS` (120 ms) inside one (44–46); `beginDragSelect` records the run
+    /// and whether the pressed cell was already in it (740–756), `applyDragAt` repaints the range
+    /// from that first cell to the finger on every new cell (652–670), and `grid.tsx` ends the mode
+    /// when the painted set is empty (330–333).
+    #[test]
+    fn the_phones_grid_paints_a_range_with_a_held_drag() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-select-drag");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let second = middle(&grid, "IMG_0002.jpg");
+        let third = middle(&grid, "IMG_0003.jpg");
+        let press = |at: Pos2| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let lift = |at: Pos2| {
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+
+        // The hold reaches the handoff's 220 ms deadline with the finger still on the first cell.
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.0), press(first));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.25), Vec::new());
+        assert!(state.phone_selecting, "the hold arms the mode");
+        assert_eq!(state.selection.ids(), vec![ids[0]], "with the cell under the finger");
+
+        // The finger then moves without lifting, and the run follows it cell by cell.
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.30),
+            vec![egui::Event::PointerMoved(second)],
+        );
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.35),
+            vec![egui::Event::PointerMoved(third)],
+        );
+        // The bar is painted above the grid, so it reads the run the previous frame painted; one
+        // more frame is what a phone shows a moment after the finger stops.
+        let (painted, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.38), Vec::new());
+        assert_eq!(state.selection.ids(), ids[..3].to_vec(), "the drag paints the held run");
+        assert!(says(&painted, "3 selected"), "the bar counts it: {:?}", spoken_labels(&painted));
+        assert_eq!(state.view, View::Library, "a drag never opens a photograph");
+
+        // The lift keeps the run and ends the drag.
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.40), lift(third));
+        assert_eq!(state.selection.ids(), ids[..3].to_vec(), "the lift keeps the painted run");
+        assert!(state.phone_drag.is_none(), "and no drag is left in flight");
+
+        // In the mode the hold is 120 ms, and a press that starts on a ticked cell rubs the range out.
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.50), press(second));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.64), Vec::new());
+        assert_eq!(state.selection.ids(), vec![ids[0], ids[2]], "the pressed tick is rubbed out");
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.70),
+            vec![egui::Event::PointerMoved(first)],
+        );
+        let (rubbed, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.72), Vec::new());
+        assert_eq!(state.selection.ids(), vec![ids[2]], "and the range back to the finger with it");
+        assert!(says(&rubbed, "1 selected"), "the bar follows: {:?}", spoken_labels(&rubbed));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.75), lift(first));
+        assert_eq!(state.selection.ids(), vec![ids[2]], "the lift keeps what is left");
+
+        // Rubbing out the last tick leaves the mode, as the handoff's `onDragSelect` does, and the
+        // release that follows must not toggle the cell back on.
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.80), press(third));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.95), Vec::new());
+        assert!(!state.phone_selecting, "an empty painted run leaves selection mode");
+        assert!(state.selection.is_empty(), "and the tick is gone");
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(1.00), lift(third));
+        assert!(state.selection.is_empty(), "the lift does not put it back");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// The bar's `Select` enters the same mode, its count and `Export…` act on exactly the run, and
     /// `Cancel` or Escape leaves it. The handoff's `grid.tsx` swaps one word for the other in the same
     /// pill and drops both the mode and the ids in `exitSelection`.
