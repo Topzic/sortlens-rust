@@ -165,11 +165,19 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     side padding and seven above and below, holding the name at 13 points and `usage_count` at 11 in the
     secondary colour six points after it. A chip's tap is an `openBrowse` carrying the tag as its title and
     its `tags_filter`, and `tags.length === 0` paints a plain `No tags yet` instead of the chips
-    (622–644). **Gaps,
-    explicit:** no People & Places or Media Types rows; no create/upload/auto-upload menu; local roots
-    and collections rather than the server's `RegisteredFolder`/`Collection`; the media-type rows are
-    unported. The `Utilities` rows and the keyword chips are ported over the local catalog's own
-    questions and vocabulary (M5 progress below), and that page's evolution is tracked under M5 too.
+    (622–644). **The `Media Types` section, read from its own source on 2026-11-30:** at
+    `(tabs)/albums.tsx` 559–579 the section is a `SectionHeader title="Media Types"` over three `Row`s
+    with no counts and no request of their own: `Photos` (subtitle `All still images`, tint `#007AFF`,
+    glyph `images`) calls `openBrowse({ title: 'Photos', media_type: 'image' })`; `RAW`
+    (`Camera RAW files`, `#FF9500`, `film`) calls it with `'raw'`; `Videos` (no subtitle, `#AF52DE`,
+    `videocam`) calls it with `'video'`. Each `openBrowse` is the already-audited `/grid` route with
+    `media_type` as its only browse parameter, so the section opens the server's grid, not a screen of
+    its own. **Gaps,
+    explicit:** no People & Places row; no create/upload/auto-upload menu; local roots
+    and collections rather than the server's `RegisteredFolder`/`Collection`; every section reads the
+    local catalog because the phone's server client is M8 work. The `Utilities` rows, the keyword chips
+    and the media-type rows are ported over the local catalog's own questions, vocabulary and kinds (M5
+    progress below), and that page's evolution is tracked under M5 too.
   - **The search tab audited (2026-11-29): `search.tsx` searches the Mac's library, and its Recents
     page is a page of its own.** `ios-app/app/(tabs)/search.tsx` (473 lines) takes its chrome from
     `src/search/SearchChromeContext.tsx`: `query` is what the field holds, `submitted` is what the grid
@@ -1599,11 +1607,34 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    the known font-gap failure) and a real-device interaction pass; Xcode 27.2 and the booted
    iPhone 17 simulator (iOS 27.0) are present, but simulator screenshots would not stand in for
    one.
-   **Still gaps, by the audit:** People & Places and Media Types have no row, the create/upload
+   **Progress (2026-11-30): the phone's Albums page lists the handoff's `Media Types` over the
+   catalog's kinds.** The audit above (`(tabs)/albums.tsx` 559–579) is the reference. The page now puts
+   a `Media Types` section between `Collections` and `Tools`, with the handoff's three rows in its
+   order: `Photos` (the engine's `MediaKind::Image`), `RAW` (`Raw`) and `Videos` (`Video`). Each
+   row carries the number of the library's files of that kind, which the handoff's rows do not (its
+   subtitle is a sentence), because the phone's `nav_row` has one accessory and the count answers the
+   row's question; the handoff's descriptive subtitles are not painted. A tap is a new
+   `AlbumScope::MediaType` arm: like a keyword chip or a tool row it first asks the whole library —
+   `apply_source(Source::All)` clears the rating, flag, label, tag, collection, search and edited
+   dimensions, and the root, folder and remembered library search are cleared beside it — before
+   setting `kind_filter` to the row's kind and landing on `View::Library`. The heading is a new
+   catalogue key, translated in all six catalogues. The red test
+   `the_phones_albums_page_lists_media_types_and_opens_one` first read no `Media Types` in the page
+   tree; it now builds a disposable library of two JPEGs, one `.NEF` and one `.MP4`, reads
+   `Photos, 2`, `RAW, 1` and `Videos, 1`, taps each row in turn and checks `kind_filter`, the
+   engine's one-kind page and the grid's cells (the other kinds absent).
+   Gates this tick: the red-then-green test above (the section removed, the page tree falls back to
+   `Tools`), `cargo fmt --all -- --check`, the full `cargo xtask ci` (workspace clippy with
+   `-D warnings`, the workspace tests, a11y and the docs checks) exit 0, `cargo xtask snapshot`
+   exit 0, and `cargo xtask mobile ios` and `ANDROID_HOME=~/Library/Android/sdk cargo xtask mobile
+   android` each exit 0. Not run: `cargo xtask screenshots` (the opt-in GPU baselines) and a real
+   iPhone interaction pass; Xcode 27.2 and the booted iPhone 17 simulator are present, but a
+   simulator screenshot is not an interaction test.
+   **Still gaps, by the audit:** People & Places has no row, the create/upload
    /auto-upload menu is unported, the `Recents` row uses the app's capture-time order rather than the
    handoff's server `exif_date` param, and every section reads the local catalog because the phone's
-   server client is M8 work. Next: `Media Types` once the catalog's kinds are checked, then People &
-   Places, which needs face groups the engine does not have (per the M0 audit).
+   server client is M8 work. Next: People & Places, which needs face groups the engine does not have
+   (per the M0 audit); the server client follows its M8 transport work.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1645,8 +1676,10 @@ Keywords section landed 2026-11-29** — the chips the handoff asks its server f
 engine's own vocabulary, capped at the handoff's forty, each opening the grid scoped to its tag (M0 and M5
 above). **The album page's `Utilities` rows landed 2026-11-29** — the handoff's Stats, Swipe, Favorites,
 Recents, Picks and Recycling Bin as the app's `Insights`, `Cull`, `Rated`, `Recents`, `Picks` and
-`Rejects` (M0 and M5 above). **Next: `Media Types`** once the catalog's kinds are checked, then People &
-Places, which waits on the face groups the engine does not have. The server client follows its M8
+`Rejects` (M0 and M5 above). **The album page's `Media Types` rows landed 2026-11-30** — the
+handoff's Photos, RAW and Videos as the engine's three `MediaKind`s, each row counting the local
+catalog and opening the grid with that kind as its only filter (M0 and M5 above). **Next: People &
+Places**, which waits on the face groups the engine does not have; the server client follows its M8
 transport work, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
@@ -1662,8 +1695,8 @@ M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.ts
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
 2026-11-29, and the places screen and stats joined them with their phone pages the same day; the album
-page's Keywords chips and `Utilities` rows landed 2026-11-29 (M5 above), and the server client and the
-album page's remaining server-only sections — People & Places and Media Types — are what is still to
+page's Keywords chips, `Utilities` rows and `Media Types` rows landed 2026-11-29/30 (M5 above), and the
+server client and the album page's remaining server-only section — People & Places — are what is still to
 audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.

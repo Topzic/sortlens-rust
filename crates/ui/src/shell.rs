@@ -14485,7 +14485,8 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
         });
 }
 
-/// What the Albums page opens: a folder the library indexes, or a named collection over it.
+/// What the Albums page opens: a folder the library indexes, a named collection over it, the grid
+/// scoped to a keyword or a media kind, or one of the library-wide tools.
 ///
 /// The choice is read after the page has painted, because a page cannot close itself from inside
 /// its own body: [`dialog_page`] owns the flag for the frame.
@@ -14493,6 +14494,7 @@ enum AlbumScope {
     Folder(String, sortlens_engine::FolderMark),
     Collection(sortlens_engine::Collection),
     Keyword(String),
+    MediaType(MediaKind),
     Tool(PhoneTool),
 }
 
@@ -14544,14 +14546,60 @@ impl PhoneTool {
     }
 }
 
+/// The handoff's `Media Types` rows: the three kinds the catalog stores on every photograph.
+///
+/// `(tabs)/albums.tsx` (559–579) gives the section three rows — `Photos` (`media_type: image`),
+/// `RAW` (`raw`) and `Videos` (`video`) — each opening `/grid` with only that filter. The
+/// phone reads the engine's own [`MediaKind`] instead of the server's parameter, so the rows are the
+/// same three questions over the local catalog. The glyphs are this app's own: the handoff's SF
+/// Symbols are not copied.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhoneMediaType {
+    Photos,
+    Raw,
+    Videos,
+}
+
+impl PhoneMediaType {
+    /// The section's rows, in the handoff's order.
+    const ALL: [Self; 3] = [Self::Photos, Self::Raw, Self::Videos];
+
+    /// The row's label, through the interface language.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Photos => tl!("Photos"),
+            Self::Raw => tl!("RAW"),
+            Self::Videos => tl!("Videos"),
+        }
+    }
+
+    /// The kind the catalog stores, and the one filter the row opens.
+    fn kind(self) -> MediaKind {
+        match self {
+            Self::Photos => MediaKind::Image,
+            Self::Raw => MediaKind::Raw,
+            Self::Videos => MediaKind::Video,
+        }
+    }
+
+    /// The row's glyph: a still lattice, a sharp frame, a film.
+    fn icon(self) -> crate::icons::Icon {
+        match self {
+            Self::Photos => crate::icons::Icon::Square,
+            Self::Raw => crate::icons::Icon::Focus,
+            Self::Videos => crate::icons::Icon::Film,
+        }
+    }
+}
+
 /// The phone's Albums browser: the folders and collections the library already holds.
 ///
 /// The handoff's `(tabs)/albums.tsx` is the reference: a screen whose own sections lead with the
 /// folders that hold the photographs and the collections named over them, each row carrying its
-/// count and opening the grid scoped to it. The server-only sections the audit also found — people,
-/// places, media types and keywords — wait for the remote client and their own audits; these two are
-/// the local half the phone can open today. The page is reached from `More` because the bar keeps
-/// four destinations, and it stands the shell down like every other phone page.
+/// count and opening the grid scoped to it, then the media kinds, the library-wide tools and the
+/// keyword chips — the local half the phone can open today. People & Places waits on the face groups
+/// the engine does not have (M0's audit). The page is reached from `More` because the bar keeps four
+/// destinations, and it stands the shell down like every other phone page.
 fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
     if !state.narrow {
         return;
@@ -14595,6 +14643,21 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.search.clear();
             state.library_search.clear();
             state.tag_filters = vec![tag];
+            state.view = View::Library;
+            state.phone_albums = false;
+        }
+        Some(AlbumScope::MediaType(kind)) => {
+            // A media type asks the whole library, the way the keyword and tool rows do: the handoff
+            // opens `/grid` with `media_type` alone, so every other narrowing stands down before the
+            // kind becomes the one filter. `apply_source(Source::All)` clears the rating, flag, label,
+            // tag, collection, search and edited dimensions; the root, the folder and the remembered
+            // library search are the shell's own scope and are cleared here, as the other rows do.
+            state.apply_source(Source::All);
+            state.root = None;
+            state.folder.clear();
+            state.library_search.clear();
+            state.all_photos_selected = false;
+            state.kind_filter = Some(kind);
             state.view = View::Library;
             state.phone_albums = false;
         }
@@ -14673,9 +14736,25 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
         }
     }
     ui.add_space(14.0);
+    // The handoff's `Media Types` section (559–579), between its collections and its utilities. Its
+    // rows carry the library's own count for each kind, where the handoff's carry a descriptive
+    // subtitle, because the phone's list row has one accessory and the count is the question the row
+    // answers. Selecting one opens the grid with that kind as its only filter.
+    albums_heading(ui, t, tl!("Media Types"), PhoneMediaType::ALL.len());
+    for media in PhoneMediaType::ALL {
+        let kind = media.kind();
+        let count = engine.count(&Filter {
+            kind: Some(kind),
+            ..Filter::default()
+        });
+        if nav_row(ui, t, media.icon(), media.label(), &format_count(count as u64), false).clicked() {
+            *chosen = Some(AlbumScope::MediaType(kind));
+        }
+    }
+    ui.add_space(14.0);
     // The handoff's `Utilities` section (581–620), between its media types and its keyword chips.
-    // Its heading is the catalogue's own `Tools`: the app has no separate word for this list, and a
-    // new English heading would be the one untranslated string on the page.
+    // Its heading is the catalogue's own `Tools`: the app has no separate word for this list, and
+    // the rows open the app's own Insights and Cull destinations rather than server utilities.
     albums_heading(ui, t, tl!("Tools"), PhoneTool::ALL.len());
     for tool in PhoneTool::ALL {
         if nav_row(ui, t, tool.icon(), tool.label(), "", false).clicked() {
@@ -18781,6 +18860,110 @@ mod tests {
         assert_eq!(state.view, View::Cull, "the Swipe row opens the review");
         assert!(!state.phone_albums);
         assert!(engine.cull().is_some(), "and starts the queue the review reads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page lists the handoff's three media types over the catalog's kinds,
+    /// each opening the grid filtered to that kind.
+    ///
+    /// The handoff's \`(tabs)/albums.tsx\` (559–579) has a \`Media Types\` section with
+    /// \`Photos\` (\`media_type: image\`), \`RAW\` (\`raw\`) and \`Videos\` (\`video\`), each
+    /// opening \`/grid\` with only that filter. The engine already stores the kind on every
+    /// photograph, so the phone reads the catalog's own kinds rather than a server parameter; the
+    /// row count is the number of files of that kind in the library.
+    #[test]
+    fn the_phones_albums_page_lists_media_types_and_opens_one() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-media-types-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-media-types");
+        for index in 1..=2 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        // A RAW and a clip the scanner classifies by name: bytes no header recognises keep the
+        // extension's answer, which is exactly what a disposable fixture may rely on.
+        std::fs::write(root.join("IMG_0003.NEF"), b"disposable raw fixture").expect("raw");
+        std::fs::write(root.join("CLIP_0001.MP4"), b"disposable video fixture").expect("video");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.count(&Filter::default()), 4, "two stills, one raw and one clip");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
+            let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let more = word_rects(&bar, "More")
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .expect("More is a tab")
+                .center();
+            let (menu, _) = phone_click(&ctx, state, engine, thumbs, more);
+            let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
+            let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
+            page
+        };
+
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        for word in ["Media Types", "Photos, 2", "RAW, 1", "Videos, 1"] {
+            assert!(says(&page, word), "the page names {word}: {:?}", spoken_labels(&page));
+        }
+
+        // A media type asks the whole library: a rating, a flag, a tag and a typed search stand down.
+        // Close the page first, or the next frame stands the bar down and there is no `More` to tap.
+        state.phone_albums = false;
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        state.min_rating = 3;
+        state.flag_filter = Some(Flag::Pick);
+        state.tag_filters = vec!["beach".to_string()];
+        state.search = "harbour".to_string();
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Photos, 2"));
+        assert!(!state.phone_albums, "opening a media type puts the page away");
+        assert_eq!(state.kind_filter, Some(MediaKind::Image));
+        assert_eq!(state.min_rating, 0, "a media type clears the other dimensions");
+        assert_eq!(state.flag_filter, None);
+        assert!(state.tag_filters.is_empty());
+        assert_eq!(state.search, "");
+        assert_eq!(state.view, View::Library);
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 2);
+        assert!(says(&grid, "IMG_0001.jpg"), "the grid holds the stills: {:?}", spoken_labels(&grid));
+        assert!(!says(&grid, "IMG_0003.NEF"), "and not the raw: {:?}", spoken_labels(&grid));
+        assert!(!says(&grid, "CLIP_0001.MP4"), "nor the clip: {:?}", spoken_labels(&grid));
+
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "RAW, 1"));
+        assert_eq!(state.kind_filter, Some(MediaKind::Raw));
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(says(&grid, "IMG_0003.NEF"), "the raw is the only cell: {:?}", spoken_labels(&grid));
+        assert!(
+            !says(&grid, "IMG_0001.jpg"),
+            "the stills are filtered out: {:?}",
+            spoken_labels(&grid)
+        );
+
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        let (grid, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Videos, 1"));
+        assert_eq!(state.kind_filter, Some(MediaKind::Video));
+        assert_eq!(engine.page(&state.filter(), state.sort, 0, 10).photos.len(), 1);
+        assert!(
+            says(&grid, "CLIP_0001.MP4"),
+            "the clip is the only cell: {:?}",
+            spoken_labels(&grid)
+        );
+        assert!(!says(&grid, "IMG_0003.NEF"), "the raw is filtered out: {:?}", spoken_labels(&grid));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
