@@ -960,12 +960,12 @@ fn a_narrow_window_collapses_the_tab_row() {
     assert_every_scene_matched();
 }
 
-/// A phone: 390 points wide, both docks put away, and the grid on the screen.
+/// A phone: 390 points wide, both docks put away, the grid on the screen, and the handoff's
+/// Library / For You / Albums / Search row at the thumb edge.
 ///
 /// The scene starts with the docks open, the way a desktop does, so the baseline is also the proof that a window
-/// this narrow puts them away by itself instead of painting two panels and no canvas. What a phone does not have
-/// yet — a canvas header, a bottom bar and a grid tray that are still the desktop's — is open work, recorded in the
-/// roadmap rather than described here as done.
+/// this narrow puts them away by itself instead of painting two panels and no canvas. The top bar keeps the two
+/// dock glyphs and gives up its field, because the Search tab is the phone's way in.
 #[test]
 fn a_phone_window_opens_on_the_grid() {
     let mut library = library();

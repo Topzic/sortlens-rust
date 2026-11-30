@@ -2287,9 +2287,13 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     Stats page now counts `Review progress` from the catalog itself — the distinct photographs carrying
     a rating, a flag or a label, with the reference's kept/rejected bar and its
     Kept/Rejected/Favorited/Rated figures; a skip writes nothing, so the skipped share stays a recorded
-    gap. M4's implementation is complete; its on-device pass over the four levels, the pinch and the
-    scrubber is still open, and M6's remaining halves (the on-device pass and the cross-device and
-    pending-write rules) follow. The
+    gap. **The phone's bar now carries the handoff's own destinations (2026-11-30):** Library, For
+    You, Albums and Search, with `More` keeping the five views the row leaves out; Albums opens the
+    M5 page from the tab instead of a `More` row, Search opens its screen from the tab instead of the
+    top bar's glyph, and the desktop bar and the 600–820-point collapsed menu are unchanged. Its
+    on-device pass is still open. M4's implementation is complete; its on-device pass over the four
+    levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
+    the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.

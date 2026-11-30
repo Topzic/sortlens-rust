@@ -2601,17 +2601,10 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                         state.toggle_left();
                     }
 
-                    // The field takes the room the glyphs left, and is left out when that is less than
-                    // a word — but a phone that dropped it had no way to search at all. The glyph opens a
-                    // screen whose field is the width of the phone, which is the reference's separate
-                    // affordance. The palette is the exception: it hangs from the bar's field, so a
-                    // hardware keyboard's ⌘K keeps it there.
-                    if state.narrow && !state.palette_open {
-                        if glyph_button(ui, t, crate::icons::Icon::Search, "Search photos", false).clicked() {
-                            state.phone_search = true;
-                            state.focus_search = true;
-                        }
-                    } else {
+                    // A phone searches from its bar's Search tab, whose field is the width of the phone;
+                    // the top bar itself has no room for a field. The palette is the exception: it hangs
+                    // from the bar's field, so a hardware keyboard's ⌘K keeps it there.
+                    if !state.narrow || state.palette_open {
                         let room = if state.narrow {
                             (ui.available_width() - 8.0).max(0.0)
                         } else {
@@ -3696,12 +3689,61 @@ fn view_menu(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
     }
 }
 
-/// The destinations a phone keeps in its bottom row, in the order the row paints them.
+/// One destination in the phone's bottom row.
+///
+/// Two are [`View`]s and two are the phone's own screens: the handoff's `(tabs)/_layout.tsx` names
+/// Library, For You, Albums and Search, and its Albums and Search tabs are screens rather than layers,
+/// so the row carries them beside the views instead of hiding them behind `More`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhoneTab {
+    View(View),
+    Albums,
+    Search,
+}
+
+impl PhoneTab {
+    /// The word the tab paints and speaks: the same catalogue rows the pages use.
+    fn label(self) -> &'static str {
+        match self {
+            Self::View(view) => view_word(view),
+            Self::Albums => tl!("Albums"),
+            Self::Search => tl!("Search"),
+        }
+    }
+
+    /// The glyph above the word. Albums reuses the layers glyph `More` used for the page.
+    fn icon(self) -> crate::icons::Icon {
+        match self {
+            Self::View(view) => view.icon(),
+            Self::Albums => crate::icons::Icon::Layers,
+            Self::Search => crate::icons::Icon::Search,
+        }
+    }
+
+    /// Whether this tab is the one the screen is showing.
+    ///
+    /// Search is a screen over the view, so its tab wins while it is up; the view underneath is not
+    /// painted as chosen as well.
+    fn selected(self, state: &UiState) -> bool {
+        match self {
+            Self::View(view) => state.view == view && !state.phone_search,
+            Self::Albums => state.phone_albums,
+            Self::Search => state.phone_search,
+        }
+    }
+}
+
+/// The phone's four destinations, in the handoff's order.
 ///
 /// Four, not nine: a thumb reaches five columns of a 402-point phone without aiming, and the ones here are
-/// where browsing and reviewing start. The five this leaves out are still one tap away behind `More`, so
-/// the phone changes the shape of the navigation and not what the app can reach.
-const PHONE_TABS: [View; 4] = [View::Library, View::ForYou, View::Cull, View::Insights];
+/// where browsing starts. The five this leaves out are still one tap away behind `More`, so the phone
+/// changes the shape of the navigation and not what the app can reach.
+const PHONE_TABS: [PhoneTab; 4] = [
+    PhoneTab::View(View::Library),
+    PhoneTab::View(View::ForYou),
+    PhoneTab::Albums,
+    PhoneTab::Search,
+];
 
 /// The phone bar's height, in points: a fingertip's target, no taller, because the grid is the screen.
 const PHONE_TAB_H: f32 = 54.0;
@@ -3727,8 +3769,8 @@ fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, 
                 // Flush against each other: a row of tabs is one control, and gaps between its columns
                 // would spend the width a tab needs on the seams between them.
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for view in PHONE_TABS {
-                    phone_tab(ui, t, state, engine, view, width, actions);
+                for tab in PHONE_TABS {
+                    phone_tab(ui, t, state, engine, tab, width);
                 }
                 phone_more(ui, t, state, engine, width, actions);
             });
@@ -3911,8 +3953,8 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
 }
 
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
-fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, view: View, width: f32, actions: &mut Vec<Action>) {
-    let selected = state.view == view;
+fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32) {
+    let selected = tab.selected(state);
     let (rect, response) = ui.allocate_exact_size(vec2(width, PHONE_TAB_H), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if selected {
@@ -3923,30 +3965,54 @@ fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
     // Glyph over word, the phone's own order: a bottom row is read from arm's length, and a glyph beside a
     // word at this width would leave both half the room they need.
     let glyph = Rect::from_center_size(pos2(rect.center().x, rect.top() + 19.0), Vec2::splat(20.0));
-    crate::icons::paint(ui, view.icon(), glyph, colour);
+    crate::icons::paint(ui, tab.icon(), glyph, colour);
     ui.painter().text(
         pos2(rect.center().x, rect.top() + 38.0),
         Align2::CENTER_CENTER,
-        view_word(view),
+        tab.label(),
         t.font(10.5),
         colour,
     );
-    a11y::label_widget(ui, &response, egui::Role::Button, view_word(view), selected);
+    a11y::label_widget(ui, &response, egui::Role::Button, tab.label(), selected);
     if response.clicked() {
-        match view.milestone() {
-            Some(milestone) => actions.push(Action::Notice(format!("{} arrives in {milestone}", view.label()))),
-            None => {
-                activate_view(state, engine, view);
-            }
+        open_phone_tab(state, engine, tab);
+    }
+}
+
+/// Open one of the phone's bar destinations, whether it is a [`View`] or one of the phone's screens.
+///
+/// The handoff's tabs replace one another rather than stacking, so a tap on a view closes the search
+/// screen it may be over, and a tap on Search closes the Albums page first.
+fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab) {
+    match tab {
+        PhoneTab::View(view) => {
+            state.phone_search = false;
+            state.focus_search = false;
+            state.phone_albums = false;
+            activate_view(state, engine, view);
+        }
+        PhoneTab::Albums => {
+            state.phone_search = false;
+            state.focus_search = false;
+            state.phone_albums = true;
+        }
+        PhoneTab::Search => {
+            state.phone_albums = false;
+            state.phone_search = true;
+            state.focus_search = true;
         }
     }
 }
 
 /// `More`: the destinations the phone's row leaves out, behind the same list the collapsed desktop bar used.
 fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, width: f32, actions: &mut Vec<Action>) {
-    // Chosen while one of the destinations behind it is on screen, so the bar always says where the person
-    // is rather than showing five unchosen tabs beside the view they are actually looking at.
-    let behind = !PHONE_TABS.contains(&state.view);
+    // Chosen while a destination behind it is on screen, so the bar always says where the person is
+    // rather than showing five unchosen tabs beside the view they are actually looking at. The search
+    // screen is a tab, not a view behind `More`, and it owns the choice while it is up.
+    let behind = !state.phone_search
+        && !PHONE_TABS
+            .iter()
+            .any(|tab| matches!(tab, PhoneTab::View(view) if *view == state.view));
     let (rect, response) = ui.allocate_exact_size(vec2(width, PHONE_TAB_H), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if behind {
@@ -4019,25 +4085,6 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
                 chosen = Some(view);
                 ui.close();
             }
-        }
-        // Albums is a page rather than a `View`: its rows open a folder or a collection in the
-        // grid, while the bar's four destinations stay the destinations they were.
-        ui.add_space(4.0);
-        ui.separator();
-        let albums = ui.add(
-            Button::image_and_text(
-                crate::icons::image(crate::icons::Icon::Layers, 13.0),
-                RichText::new(tl!("Albums")).size(12.0),
-            )
-            .image_tint_follows_text_color(true)
-            .min_size(vec2(width.max(170.0) - 8.0, 40.0))
-            .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::NONE),
-        );
-        a11y::label_widget(ui, &albums, egui::Role::Button, tl!("Albums"), false);
-        if albums.clicked() {
-            state.phone_albums = true;
-            ui.close();
         }
         // The library is a page at a time, so the end of what the phone holds is a request, not a
         // dead end. A page in flight replaces the page rows with the one that stops it; a library
@@ -20118,12 +20165,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A phone's bar is a row a thumb can reach, and `More` still holds every destination.
+    /// A phone's bar is the handoff's own four destinations, and `More` still holds the rest.
     ///
-    /// What this replaces: at 402 points the desktop bar collapsed into one dropdown naming the current
-    /// destination, beside a rating pill, a help glyph and (until it collapsed) nine labelled tabs — the
-    /// desktop's bar wearing a phone. The phone's row is four fingertip destinations plus `More`, which
-    /// opens the same nine-item list, so no destination is lost by the phone's shape.
+    /// `(tabs)/_layout.tsx` names Library, For You, Albums and Search, in that order. What this
+    /// replaces: at 402 points the desktop bar collapsed into one dropdown naming the current
+    /// destination, then a phone row that named Cull and Insights while Albums and Search lived in
+    /// `More`. Both screens exist now, so the row names them where the handoff names them, and
+    /// `More` keeps every remaining destination — Cull and Insights included.
     #[test]
     fn the_phones_bar_is_a_thumb_row_that_still_reaches_every_destination() {
         let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-bar-{}", std::process::id()));
@@ -20139,7 +20187,7 @@ mod tests {
 
         // Every tab's word is painted in the bar at the foot of the phone, not somewhere in the canvas.
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
-        for word in ["Library", "For You", "Cull", "Insights", "More"] {
+        for word in ["Library", "For You", "Albums", "Search", "More"] {
             let rect = word_rects(&output, word)
                 .into_iter()
                 .find(|rect| rect.center().y >= bar_top)
@@ -20161,7 +20209,31 @@ mod tests {
             .expect("the current destination is painted as chosen");
         assert!(selected.height() >= 44.0, "a tab a thumb can hit: {selected:?}");
 
+        // Albums is a tab, not a row inside `More`: it opens the page the screen already has.
+        let albums = word_rects(&output, "Albums")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("Albums is a tab")
+            .center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(state.phone_albums, "the tab opens the Albums page");
+        assert!(!word_rects(&page, "Folders").is_empty(), "the page is the one More used to open");
+        state.phone_albums = false;
+
+        // Search is a tab too: it opens the full-width screen the top bar has no room to paint.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let search = word_rects(&output, "Search")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("Search is a tab")
+            .center();
+        let (screen, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, search);
+        assert!(state.phone_search, "the tab opens the search screen");
+        assert!(label_at(&screen, "Cancel").is_some(), "and the screen still has its way out");
+        state.phone_search = false;
+
         // A tap on a destination changes the destination.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let at = word_rects(&output, "For You")
             .into_iter()
             .find(|rect| rect.center().y >= bar_top)
@@ -20170,7 +20242,8 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert_eq!(state.view, View::ForYou, "the tab opens its destination");
 
-        // And `More` still lists every destination — the five the row leaves out included.
+        // And `More` still lists every destination the row leaves out, with Cull and Insights one
+        // tap away rather than merely named.
         let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let more = word_rects(&output, "More")
             .into_iter()
@@ -20179,9 +20252,12 @@ mod tests {
             .center();
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
         let (after, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Albums"] {
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Cull", "Insights"] {
             assert!(label_at(&after, word).is_some(), "the menu behind More still holds {word}");
         }
+        let cull = label_at(&after, "Cull").expect("More reaches the cull review").center();
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cull);
+        assert_eq!(state.view, View::Cull, "the menu row still opens the review");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -20263,7 +20339,7 @@ mod tests {
             .filter(|(id, _)| seen.contains(id))
             .filter_map(|(_, node)| node.label().map(str::to_owned))
             .collect();
-        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Albums"] {
+        for word in ["Detail", "Compare", "Places", "Similar", "Soft Focus", "Cull", "Insights"] {
             assert!(labels.iter().any(|label| label == word), "the menu names {word}: {labels:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -20274,8 +20350,8 @@ mod tests {
     ///
     /// The handoff's `(tabs)/albums.tsx` leads with Folders and Collections, each row carrying its
     /// count and opening the grid scoped to it. This is the phone's local half of that screen:
-    /// `More` carries the page, the page stands the shell down, and the row a person taps becomes
-    /// the library's scope. The server-only sections wait for the remote client's audit.
+    /// the bar's Albums tab carries the page, the page stands the shell down, and the row a person
+    /// taps becomes the library's scope. The server-only sections wait for the remote client's audit.
     #[test]
     fn the_phones_albums_page_lists_scopes_and_opens_one() {
         let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-albums");
@@ -20290,16 +20366,18 @@ mod tests {
         assert_eq!(engine.add_to_collection(&ids[..1], collection).expect("add"), 1);
 
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
-        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let more = word_rects(&bar, "More")
-            .into_iter()
-            .find(|rect| rect.center().y >= bar_top)
-            .expect("More is a tab")
-            .center();
-        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
-        let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
-        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
-        assert!(state.phone_albums, "the row opens the page");
+        let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
+            let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let albums = word_rects(&bar, "Albums")
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .expect("Albums is a tab")
+                .center();
+            let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
+            page
+        };
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        assert!(state.phone_albums, "the tab opens the page");
         for word in ["Albums", "Folders", "Collections"] {
             assert!(says(&page, word), "the page names {word}: {:?}", spoken_labels(&page));
         }
@@ -20326,15 +20404,7 @@ mod tests {
         assert!(!says(&grid, "IMG_0002.jpg"), "and not the rest: {:?}", spoken_labels(&grid));
 
         // Reopening and choosing the folder scopes the grid to all three and drops the collection.
-        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let more = word_rects(&bar, "More")
-            .into_iter()
-            .find(|rect| rect.center().y >= bar_top)
-            .expect("More is a tab")
-            .center();
-        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
-        let albums = label_at(&menu, "Albums").expect("More still offers Albums").center();
-        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
         assert!(state.phone_albums);
         let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "photos, 3"));
         assert!(!state.phone_albums);
@@ -20390,17 +20460,19 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 3, "the fixture's three photos");
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
+            let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let albums = word_rects(&bar, "Albums")
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .expect("Albums is a tab")
+                .center();
+            let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
+            page
+        };
 
         // A library with no keywords still shows the section, and says it holds none.
-        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let more = word_rects(&bar, "More")
-            .into_iter()
-            .find(|rect| rect.center().y >= bar_top)
-            .expect("More is a tab")
-            .center();
-        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
-        let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
-        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
         assert!(says(&page, "Keywords"), "the page names the section: {:?}", spoken_labels(&page));
         assert!(
             says(&page, "No keywords yet."),
@@ -20413,15 +20485,7 @@ mod tests {
         phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert_eq!(engine.set_tag(&ids[..2], "beach", true).expect("tag"), 2);
         assert_eq!(engine.set_tag(&ids[2..], "harbour", true).expect("tag"), 1);
-        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let more = word_rects(&bar, "More")
-            .into_iter()
-            .find(|rect| rect.center().y >= bar_top)
-            .expect("More is a tab")
-            .center();
-        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
-        let albums = label_at(&menu, "Albums").expect("More still offers Albums").center();
-        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
         assert!(
             says(&page, "beach, 2 photos"),
             "the chip carries its count: {:?}",
@@ -20480,13 +20544,11 @@ mod tests {
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
         let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
             let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
-            let more = word_rects(&bar, "More")
+            let albums = word_rects(&bar, "Albums")
                 .into_iter()
                 .find(|rect| rect.center().y >= bar_top)
-                .expect("More is a tab")
+                .expect("Albums is a tab")
                 .center();
-            let (menu, _) = phone_click(&ctx, state, engine, thumbs, more);
-            let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
             let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
             page
         };
@@ -20598,13 +20660,11 @@ mod tests {
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
         let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
             let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
-            let more = word_rects(&bar, "More")
+            let albums = word_rects(&bar, "Albums")
                 .into_iter()
                 .find(|rect| rect.center().y >= bar_top)
-                .expect("More is a tab")
+                .expect("Albums is a tab")
                 .center();
-            let (menu, _) = phone_click(&ctx, state, engine, thumbs, more);
-            let albums = label_at(&menu, "Albums").expect("More offers the Albums page").center();
             let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
             page
         };
@@ -34432,19 +34492,16 @@ mod tests {
         let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
 
         // The bar's glyphs, left to right, with the app mark left out: the mark is the only picture at the reading
-        // edge, and the field that takes the glyphs' room is text, not a picture. Search is the last thing the bar
-        // adds (so the leftmost of the trailing group), then the sidebar and the inspector follow it.
+        // edge. Search is the bar's own tab now, so the sidebar's glyph is the leftmost of the trailing group and
+        // the inspector follows it.
         let mut glyphs: Vec<Rect> = painted_pictures(&painted)
             .into_iter()
             .filter(|rect| rect.center().y < Tokens::CHARCOAL.top_bar_h && rect.left() > 40.0)
             .collect();
         glyphs.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        assert!(
-            glyphs.len() >= 3,
-            "a phone keeps a search glyph and a glyph for each dock: {glyphs:?}"
-        );
+        assert!(glyphs.len() >= 2, "a phone keeps a glyph for each dock: {glyphs:?}");
 
-        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        click_shell(&ctx, phone, glyphs[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(state.left_open, "the sidebar glyph brings the sidebar back");
         assert!(
             !state.right_open,
@@ -34456,12 +34513,12 @@ mod tests {
             "the sidebar is painted, not merely ticked"
         );
 
-        click_shell(&ctx, phone, glyphs[2].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(state.right_open, "the next glyph brings the inspector back");
         assert_eq!(state.right_tab, RightTab::Details, "on the question it was left on");
         assert!(!state.left_open, "and the sidebar makes way for it");
 
-        click_shell(&ctx, phone, glyphs[2].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        click_shell(&ctx, phone, glyphs[1].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(
             !state.right_open,
             "the same glyph puts it away again, which is the only close button it needs"
@@ -34470,8 +34527,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The phone's search is a screen, not a sliver in the bar: the glyph opens one field the width
-    /// of the phone, typing lands in it, and Cancel puts the screen away and clears the query.
+    /// The phone's search is a screen, not a sliver in the bar: the bar's Search tab opens one field
+    /// the width of the phone, typing lands in it, and Cancel puts the screen away and clears the query.
     #[test]
     fn the_phone_opens_a_full_width_search_field_that_cancel_clears() {
         let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-search-{}", std::process::id()));
@@ -34498,18 +34555,18 @@ mod tests {
         assert!(!state.phone_search, "the search screen is not up until it is asked for");
         assert!(
             label_at(&painted, "Search photos").is_none(),
-            "the bar on a phone has no room for the field, which is why the glyph exists"
+            "the bar on a phone has no room for the field; the Search tab opens the screen"
         );
 
-        // The search glyph is the last thing the bar adds, so it is the leftmost of the trailing group.
-        let mut glyphs: Vec<Rect> = painted_pictures(&painted)
+        // Search is one of the bar's four destinations: a tap there opens the full-width screen.
+        let bar_top = phone.y - PHONE_TAB_H - 1.0;
+        let search = word_rects(&painted, "Search")
             .into_iter()
-            .filter(|rect| rect.center().y < Tokens::CHARCOAL.top_bar_h && rect.left() > 40.0)
-            .collect();
-        glyphs.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        let glyph = *glyphs.first().expect("the bar carries a search glyph");
-        click_shell(&ctx, phone, glyph.center(), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(state.phone_search, "the glyph opens the search screen");
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("Search is a tab in the phone's bar")
+            .center();
+        click_shell(&ctx, phone, search, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.phone_search, "the tab opens the search screen");
 
         let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
         let field = state.palette_anchor.expect("the screen records where its field is");
@@ -34520,7 +34577,7 @@ mod tests {
         assert!(field.top() < PHONE_SEARCH_BAR_H, "the field lives in the search bar: {field:?}");
         let cancel = label_at(&painted, "Cancel").expect("the screen has a way out");
 
-        // Typing lands in the field without another tap: the glyph asked for the caret.
+        // Typing lands in the field without another tap: the tab asked for the caret.
         let mut frame = |state: &mut UiState, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), phone)),
@@ -36134,7 +36191,7 @@ mod tests {
 
         // The shell's own names, in the frame the page will cover.
         let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let behind = ["IMG_0001.jpg", "For You", "Insights", "More", "Select photos"];
+        let behind = ["IMG_0001.jpg", "For You", "Albums", "More", "Select photos"];
         for name in behind {
             assert!(says(&grid, name), "the shell's frame names {name}: {:?}", spoken_labels(&grid));
         }
