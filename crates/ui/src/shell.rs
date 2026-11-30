@@ -959,6 +959,10 @@ struct PhoneDrag {
     last: Option<PhotoId>,
     /// The grid's order, read once when the first new cell is reached.
     order: Vec<PhotoId>,
+    /// When the finger first reached the top or bottom edge of the grid, so the handoff's 1600 ms
+    /// ramp is measured from that moment. `None` while the finger is between the two bands; leaving
+    /// one and reaching it again restarts the ramp, as `ensureEdgeScroll` does.
+    edge_since: Option<f64>,
 }
 
 /// Which view the phone's selection overflow is showing: the handoff's action sheet, or the
@@ -1071,6 +1075,15 @@ pub struct UiState {
     /// The range a phone finger is painting after it held a cell, if any. `None` when no drag is
     /// in flight; the release ends it without clearing the run it painted.
     phone_drag: Option<PhoneDrag>,
+    /// The offset the next grid paint must take, in points, while a held drag rests in the edge
+    /// band. Taking it on the next frame is what lets the cell under a still finger change.
+    phone_scroll_to: Option<f32>,
+    /// The grid's scroll offset and its largest offset, in points, as the last paint left them.
+    /// A held finger at the edge asks for its next offset from these rather than from a guess.
+    phone_scroll: Option<(f32, f32)>,
+    /// The rectangle the grid's scroll area covered on the last frame. The edge band is measured
+    /// from this, so the phone's tab bar is not part of the grid.
+    phone_viewport: Option<Rect>,
     /// A long press whose release must not also count as a tap. Cleared when the next press begins,
     /// so a finger that lifts away from its cell cannot swallow the following tap.
     phone_long_pressed: bool,
@@ -1414,6 +1427,9 @@ impl UiState {
             phone_selection_page: None,
             phone_press: None,
             phone_drag: None,
+            phone_scroll_to: None,
+            phone_scroll: None,
+            phone_viewport: None,
             phone_long_pressed: false,
             photo_more: false,
             photo_importing: false,
@@ -5314,6 +5330,33 @@ const PHONE_SELECT_SECONDS: f64 = 0.220;
 /// calls it `SELECT_ACTIVATE_IN_MODE_MS = 120`, so a tap stays a tick and a deliberate drag does
 /// not have to wait the full outside-mode hold again.
 const PHONE_SELECT_IN_MODE_SECONDS: f64 = 0.120;
+/// The band at the top and bottom of the phone grid where a held drag scrolls the grid. The
+/// handoff's `TimelineGallery.tsx` calls it `EDGE_ZONE = 88` and measures it inside the list's
+/// viewport (684–693), not the window's.
+const PHONE_EDGE_ZONE: f32 = 88.0;
+/// The handoff's slowest edge scroll, in points per 60 Hz frame: `EDGE_SCROLL_MIN_PX = 10`.
+const PHONE_EDGE_MIN_FRAME: f32 = 10.0;
+/// The handoff's fastest edge scroll, in points per 60 Hz frame: `EDGE_SCROLL_MAX_PX = 120`.
+const PHONE_EDGE_MAX_FRAME: f32 = 120.0;
+/// How long the finger must stay in the band before the scroll reaches full speed; the handoff
+/// ramps by the square of `heldMs / EDGE_ACCEL_MS`, so the first moments stay gentle.
+const PHONE_EDGE_ACCEL_SECONDS: f64 = 1.6;
+/// The display rate the handoff's per-frame speeds are stated at, so a 120 Hz phone moves the
+/// same points per second rather than twice as far.
+const PHONE_EDGE_REFERENCE_HZ: f32 = 60.0;
+
+/// How far a held drag scrolls the phone grid this frame, in points per 60 Hz frame.
+///
+/// `TimelineGallery.tsx`'s `edgeScrollSpeed` (672–678) weighs the distance past the band's inner
+/// edge (`0.35 + 0.65 * depth`, so a finger at the boundary still moves slowly) with the square of
+/// the hold's ramp (`t²`), which is why the scroll eases in rather than starting at full speed.
+fn phone_edge_speed(depth: f32, held: f64) -> f32 {
+    let depth = depth.clamp(0.0, 1.0);
+    let depth_factor = 0.35 + 0.65 * depth;
+    let ramp = (held / PHONE_EDGE_ACCEL_SECONDS).clamp(0.0, 1.0) as f32;
+    let accel = ramp * ramp;
+    (PHONE_EDGE_MIN_FRAME + (PHONE_EDGE_MAX_FRAME - PHONE_EDGE_MIN_FRAME) * accel) * depth_factor
+}
 
 /// What a finished drag on a fitted photograph asked for. A zoomed picture pans instead, so this is
 /// only ever classified at fit.
@@ -6350,6 +6393,7 @@ fn phone_press(ui: &Ui, state: &mut UiState, id: PhotoId, response: &egui::Respo
         add,
         last: None,
         order: Vec::new(),
+        edge_since: None,
     });
     if baseline.is_empty() {
         state.selection.replace(id);
@@ -6385,12 +6429,9 @@ fn phone_paint_range(state: &mut UiState, range: &[PhotoId]) {
     }
 }
 
-/// Repaint a phone drag's range as the finger reaches each new cell.
-///
-/// The finger may cross cells and the grid may shift under it, so the hit test is against the cell
-/// rects painted in the frame the finger is in. `applyDragAt` ignores a point that is not over a
-/// cell and only repaints when the global index changes; the order is read once from the grid's own
-/// page, so a range across a month header or a gap is still one run.
+/// A held phone drag, frame by frame: the cell under the finger, then the edge it may be resting
+/// in. The finger may cross cells and the grid may shift under it, so both read what this frame
+/// painted rather than what the press began on.
 fn phone_drag_update(ui: &Ui, state: &mut UiState, engine: &Engine, filter: &Filter) {
     if state.phone_drag.is_none() {
         return;
@@ -6398,11 +6439,18 @@ fn phone_drag_update(ui: &Ui, state: &mut UiState, engine: &Engine, filter: &Fil
     let (pointer, down) = ui.input(|input| (input.pointer.interact_pos(), input.pointer.primary_down()));
     if !down {
         state.phone_drag = None;
+        state.phone_scroll_to = None;
         return;
     }
     let Some(pointer) = pointer else {
         return;
     };
+    phone_drag_paint(state, engine, filter, pointer);
+    phone_edge_scroll(ui, state, pointer);
+}
+
+/// Repaint the run at the cell under a held finger, if it is not the cell already painted.
+fn phone_drag_paint(state: &mut UiState, engine: &Engine, filter: &Filter, pointer: Pos2) {
     let hit = state.cell_rects.iter().find(|(_, rect)| rect.contains(pointer)).map(|(id, _)| *id);
     let Some(hit) = hit else {
         return;
@@ -6434,6 +6482,58 @@ fn phone_drag_update(ui: &Ui, state: &mut UiState, engine: &Engine, filter: &Fil
         drag.order[lo..=hi].to_vec()
     };
     phone_paint_range(state, &range);
+}
+
+/// Scroll the grid while a held drag rests in the handoff's edge band.
+///
+/// `TimelineGallery.tsx`'s `ensureEdgeScroll` (712–729) keeps an animation frame alive only while
+/// the finger is inside 88 points of either end of the list, and `tickEdgeScroll` (680–710) moves
+/// the list by `edgeScrollSpeed` and repaints the range at the finger, so a run keeps growing while
+/// the finger stands still. egui's scroll area can only be moved as it paints, so this records the
+/// offset the next frame must take and asks for that frame; the offset is clamped to the content,
+/// and a finger that leaves the band stops both.
+fn phone_edge_scroll(ui: &Ui, state: &mut UiState, pointer: Pos2) {
+    if state.phone_drag.is_none() {
+        state.phone_scroll_to = None;
+        return;
+    }
+    let Some(viewport) = state.phone_viewport else {
+        return;
+    };
+    let Some((offset, max)) = state.phone_scroll else {
+        return;
+    };
+    let top = viewport.top() + PHONE_EDGE_ZONE;
+    let bottom = viewport.bottom() - PHONE_EDGE_ZONE;
+    let (depth, direction) = if pointer.y < top {
+        (((top - pointer.y) / PHONE_EDGE_ZONE).clamp(0.0, 1.0), -1.0)
+    } else if pointer.y > bottom {
+        (((pointer.y - bottom) / PHONE_EDGE_ZONE).clamp(0.0, 1.0), 1.0)
+    } else {
+        if let Some(drag) = state.phone_drag.as_mut() {
+            drag.edge_since = None;
+        }
+        state.phone_scroll_to = None;
+        return;
+    };
+    let now = ui.input(|input| input.time);
+    let Some(drag) = state.phone_drag.as_mut() else {
+        return;
+    };
+    let held = now - *drag.edge_since.get_or_insert(now);
+    // `stable_dt` is the frame's own interval where the shell asked for the next frame; egui's own
+    // advice caps it at 0.1 s so a stalled frame cannot leap across the library.
+    let dt = ui.input(|input| input.stable_dt).min(0.1);
+    let next = (offset + direction * phone_edge_speed(depth, held) * PHONE_EDGE_REFERENCE_HZ * dt).clamp(0.0, max);
+    if next == offset {
+        // The list is at its bound; the finger's next move still repaints the range, so no frame
+        // is asked for here — the handoff returns without its next animation frame for the same
+        // reason.
+        state.phone_scroll_to = None;
+        return;
+    }
+    state.phone_scroll_to = Some(next);
+    ui.ctx().request_repaint();
 }
 
 /// What a click, a modifier-click, a double-click and the context menu mean on one cell.
@@ -6737,18 +6837,21 @@ fn square_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
-    let scroll = if state.phone_drag.is_some() {
+    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if state.phone_drag.is_some() {
         // A finger painting a range must not also scroll the grid; the handoff's pan takes over
         // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
-        scroll.scroll_source(egui::scroll_area::ScrollSource {
+        scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
             drag: egui::scroll_area::DragScroll::Never,
             ..egui::scroll_area::ScrollSource::default()
-        })
-    } else {
-        scroll
-    };
-    scroll.show_rows(ui, row_height, rows, |ui, range| {
+        });
+        // The edge band asked for this offset on the previous frame; taking it as the grid paints
+        // is what moves the cells under a finger that is itself standing still.
+        if let Some(offset) = state.phone_scroll_to.take() {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+    }
+    let output = scroll.show_rows(ui, row_height, rows, |ui, range| {
         grid_rect = ui.max_rect();
         ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         let offset = range.start * columns;
@@ -6775,6 +6878,11 @@ fn square_grid(
             ui.add_space(gap);
         }
     });
+    state.phone_viewport = Some(output.inner_rect);
+    state.phone_scroll = Some((
+        output.state.clamped_offset().y,
+        (output.content_size.y - output.inner_rect.height()).max(0.0),
+    ));
 
     state.cell_rects = painted_rects;
     grid_rect
@@ -6807,16 +6915,18 @@ fn justified_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
-    let scroll = if state.phone_drag.is_some() {
-        scroll.scroll_source(egui::scroll_area::ScrollSource {
+    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if state.phone_drag.is_some() {
+        scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
             drag: egui::scroll_area::DragScroll::Never,
             ..egui::scroll_area::ScrollSource::default()
-        })
-    } else {
-        scroll
-    };
-    scroll.show_viewport(ui, |ui, viewport| {
+        });
+        // The edge band's next offset, painted now so the rows under a still finger change.
+        if let Some(offset) = state.phone_scroll_to.take() {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+    }
+    let output = scroll.show_viewport(ui, |ui, viewport| {
         grid_rect = ui.max_rect();
         ui.set_height(plan.total);
         let first = plan
@@ -6854,6 +6964,11 @@ fn justified_grid(
             ui.add_space(gap);
         }
     });
+    state.phone_viewport = Some(output.inner_rect);
+    state.phone_scroll = Some((
+        output.state.clamped_offset().y,
+        (output.content_size.y - output.inner_rect.height()).max(0.0),
+    ));
     state.cell_rects = painted_rects;
     state.justified = plan;
     grid_rect
@@ -6874,6 +6989,11 @@ fn grid(
         state.phone_long_pressed = false;
         state.phone_press = None;
     }
+    // An edge scroll is only meaningful while its drag is in flight; dropping it once the drag has
+    // ended keeps the grid from being pinned to the last offset a finger asked for.
+    if state.phone_drag.is_none() {
+        state.phone_scroll_to = None;
+    }
     let mut requests = CellRequests::default();
     let grid_rect = match state.grid_mode {
         GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
@@ -6882,7 +7002,12 @@ fn grid(
     if on_phone(state) {
         phone_drag_update(ui, state, engine, filter);
     }
-    marquee(ui, state, t, grid_rect);
+    // A held phone drag owns the pointer for its whole paint. The press origin can slide off its
+    // cell as the edge scroll moves the grid, and the marquee would read that as a background
+    // press and replace the run with whatever its band touches.
+    if state.phone_drag.is_none() {
+        marquee(ui, state, t, grid_rect);
+    }
     if let Some((photo, collection)) = requests.add_to {
         match engine.add_to_collection(&[photo], collection) {
             Ok(_) => state.notice(tl!("Added to collection")),
@@ -35577,14 +35702,22 @@ mod tests {
     /// Three disposable photographs on a 402×874 phone with its accesskit tree on: what both halves
     /// of the selection test need before the first tap.
     fn phone_grid(name: &str) -> (std::path::PathBuf, Engine, Thumbnails, UiState, egui::Context) {
+        phone_grid_of(name, 3)
+    }
+
+    /// A disposable library of `count` photographs on the same phone, for a test that needs the grid
+    /// taller than the screen: three photos fit without scrolling, so the edge a held drag scrolls
+    /// past only exists in a longer one. Names stay `IMG_0001.jpg` upward.
+    fn phone_grid_of(name: &str, count: usize) -> (std::path::PathBuf, Engine, Thumbnails, UiState, egui::Context) {
         let dir = std::env::temp_dir().join(format!("sortlens-ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("photos");
         std::fs::create_dir_all(&root).expect("root");
         let fixture = sortlens_testkit::Fixture::new(name);
-        for index in 1..=3 {
-            let name = format!("IMG_000{index}.jpg");
-            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        for index in 1..=count {
+            let name = format!("IMG_{index:04}.jpg");
+            let shade = (60 * index % 256) as u8;
+            std::fs::copy(fixture.jpeg(&name, [30, shade, 140], 64, 48), root.join(&name)).expect("copy");
         }
         let mut engine = Engine::open(&dir).expect("open");
         engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
@@ -35964,6 +36097,144 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The handoff's edge ramp, as numbers: slow at the band's inner edge and at first, the full
+    /// 120 points per frame at the outer edge once `EDGE_ACCEL_MS` has passed, and never past
+    /// either end. `edgeScrollSpeed` is `(10 + 110 * t²) * (0.35 + 0.65 * depth)` (672–678).
+    #[test]
+    fn the_phones_edge_scroll_follows_the_handoffs_ramp() {
+        assert!(
+            (phone_edge_speed(0.0, 0.0) - 3.5).abs() < 1e-4,
+            "a finger at the inner edge starts at 10 * 0.35"
+        );
+        assert!(
+            (phone_edge_speed(0.5, 0.0) - 6.75).abs() < 1e-4,
+            "half depth weighs 0.675 before the ramp"
+        );
+        assert!(
+            (phone_edge_speed(1.0, PHONE_EDGE_ACCEL_SECONDS / 2.0) - 37.5).abs() < 1e-3,
+            "half the ramp is a quarter of the acceleration: 10 + 110 * 0.25"
+        );
+        assert!(
+            (phone_edge_speed(1.0, PHONE_EDGE_ACCEL_SECONDS) - 120.0).abs() < 1e-3,
+            "the outer edge reaches the handoff's 120"
+        );
+        assert!(
+            (phone_edge_speed(2.0, 5.0) - 120.0).abs() < 1e-3,
+            "depth and hold clamp instead of overshooting"
+        );
+        assert!(
+            (phone_edge_speed(-1.0, -1.0) - 3.5).abs() < 1e-4,
+            "and neither can go below its floor"
+        );
+    }
+
+    /// A held finger that reaches the bottom of the phone grid keeps the run growing by scrolling the
+    /// grid under itself, rather than stopping at the last cell on screen.
+    ///
+    /// `TimelineGallery.tsx` starts an animation frame from `ensureEdgeScroll` while the finger is
+    /// inside `EDGE_ZONE = 88` points of either end (712–729), and `tickEdgeScroll` moves the list by
+    /// `edgeScrollSpeed` and repaints the range at the finger (672–710).
+    #[test]
+    fn the_phones_grid_scrolls_past_its_edge_on_a_held_drag() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-select-edge", 40);
+        state.grid_mode = GridMode::Square;
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 40)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 40, "the fixture's forty photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let edge = pos2(first.x, PHONE_CONTENT.bottom() - 100.0);
+        assert!(
+            state.cell_rects.iter().any(|(_, rect)| rect.contains(edge)),
+            "the finger is over the grid's lower rows, not the tab bar: {edge:?}"
+        );
+
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.0),
+            vec![
+                egui::Event::PointerMoved(first),
+                egui::Event::PointerButton {
+                    pos: first,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.25), Vec::new());
+        assert!(state.phone_selecting, "the hold arms the mode");
+
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.30),
+            vec![egui::Event::PointerMoved(edge)],
+        );
+        let reached = state.selection.len();
+        assert!(reached > 1, "the move paints the run down the screen: {reached}");
+
+        // The finger rests in the bottom band; every frame the view moves and the run follows.
+        let mut now = 0.30;
+        for _ in 0..16 {
+            now += 0.10;
+            phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now), Vec::new());
+        }
+        assert!(
+            state.selection.len() > reached,
+            "the run grows past the screen: {} from {reached}",
+            state.selection.len()
+        );
+        assert!(
+            state.selection.contains(ids[20]),
+            "a photo below the fold joins the run: {:?}",
+            state.selection.ids()
+        );
+        let scrolled = state.phone_scroll.expect("the grid records its scroll").0;
+        assert!(scrolled > 0.0, "the edge moved the grid: {scrolled}");
+
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(now + 0.10),
+            vec![egui::Event::PointerButton {
+                pos: edge,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(state.phone_drag.is_none(), "the lift ends the drag");
+        let rest = state.phone_scroll.expect("the grid records its scroll").0;
+        for _ in 0..2 {
+            now += 0.10;
+            phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now), Vec::new());
+        }
+        assert!(
+            (state.phone_scroll.expect("the grid records its scroll").0 - rest).abs() < 0.001,
+            "the lift stops the edge scroll"
+        );
+        assert!(
+            !state.cell_rects.iter().any(|(id, _)| *id == ids[0]),
+            "the grid stays where the drag scrolled it"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The bar's `Select` enters the same mode, its count and `Export…` act on exactly the run, and
     /// `Cancel` or Escape leaves it. The handoff's `grid.tsx` swaps one word for the other in the same
     /// pill and drops both the mode and the ids in `exitSelection`.

@@ -2259,7 +2259,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     handoff's plaintext server, so neither the albums page's People row nor that login screen ships
     before M8's transport and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
-    opens the Info sheet from that line, its grid now paints a selection range from a held drag,
+    opens the Info sheet from that line, its grid now paints a selection range from a held drag and
+    keeps scrolling while the finger rests at the grid's edge,
     its selection bar now opens the run's own overflow page (Favorite/Unfavorite as the handoff's
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
     scope; Share and Delete wait on a host share sheet and the cull receipt path),
@@ -3294,10 +3295,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `cargo xtask mobile` for both targets (with `ANDROID_HOME` set to the installed SDK);
     `cargo xtask ios sim` built, installed and launched pid 30866 and reported `foreground`. A
     simulator or device long-press-drag interaction pass was not run.
+  - **Shipped 2026-11-30 (the grid's edge auto-scroll; M2 slice 7's second half):** a finger that
+    holds and then rests in the grid's top or bottom 88 points now keeps the view moving under the
+    run, as `TimelineGallery.tsx`'s `ensureEdgeScroll`/`tickEdgeScroll` (672–729) does. Both grid
+    layouts record the scroll area's viewport, offset and largest offset; `phone_edge_speed` is the
+    handoff's `(10 + 110 * t²) * (0.35 + 0.65 * depth)` over a 1.6 s hold, stated per 60 Hz frame and
+    scaled by `stable_dt` (capped at 0.1 s); the clamped offset is handed to the next frame through
+    `ScrollArea::vertical_scroll_offset` with a repaint asked for only while the grid can move.
+    Leaving the band resets the ramp, the lift clears the pending offset, and the desktop marquee no
+    longer runs while a held phone drag is in flight — it had read the scrolled-away press origin as
+    a background press and replaced the run (the test caught `[PhotoId(25), PhotoId(27)]`).
+    `the_phones_grid_scrolls_past_its_edge_on_a_held_drag` was red first at "the run grows past the
+    screen: 5 from 5", and now holds `IMG_0001.jpg`, rests in the bottom band for 16 frames, reads
+    `ids[20]` in the run, then proves the lift freezes the offset and the grid stays put; the pure
+    `the_phones_edge_scroll_follows_the_handoffs_ramp` pins 3.5 / 6.75 / 37.5 / 120 and both clamps.
+    Gates: 346 `sortlens-ui` tests, fmt, clippy `-D warnings`, `cargo xtask ci`, snapshot, deny and
+    mobile for both targets (with `ANDROID_HOME` pointed at the installed SDK), all exit 0.
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
-    Android NDK and Xcode; CI's runners check both targets compile); edge auto-scroll while a
-    drag paints a range, and the selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
+    Android NDK and Xcode; CI's runners check both targets compile); the grid's pinch ladder (the
+    timeline's four zoom levels) and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
