@@ -42,6 +42,47 @@ pub struct Day {
     pub count: usize,
 }
 
+/// How far a person has got through judging the library, counted from the catalog itself.
+///
+/// These are distinct photographs, not decisions: a frame that carries a pick, five stars and a
+/// colour label is one reviewed photograph, which is what lets the shares describe the grid rather
+/// than double-count it. The handoff reads a lifetime decisions table from the Mac's server; this
+/// repo has no such store, so the catalog's own state is the source. A skipped frame writes nothing
+/// and is indistinguishable from an unreviewed one — a gap the plan records rather than a zero the
+/// card invents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewProgress {
+    /// Photographs in the library.
+    pub total: usize,
+    /// Photographs carrying any review state: a rating, a flag or a colour label.
+    pub reviewed: usize,
+    /// Photographs flagged as a pick.
+    pub kept: usize,
+    /// Photographs flagged as a reject.
+    pub rejected: usize,
+    /// Photographs with at least one star.
+    pub rated: usize,
+    /// Photographs at the full five stars — the handoff's "favourited".
+    pub favourited: usize,
+}
+
+impl ReviewProgress {
+    /// Share of the library that carries review state, 0.0 to 1.0.
+    pub fn reviewed_share(&self) -> f32 {
+        share(self.reviewed, self.total)
+    }
+
+    /// Share of the reviewed photographs flagged as a pick, 0.0 to 1.0.
+    pub fn kept_share(&self) -> f32 {
+        share(self.kept, self.reviewed)
+    }
+
+    /// Share of the reviewed photographs flagged as a reject, 0.0 to 1.0.
+    pub fn rejected_share(&self) -> f32 {
+        share(self.rejected, self.reviewed)
+    }
+}
+
 /// A month of the year, as a value rather than a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Month {
@@ -296,6 +337,8 @@ impl Highlight {
 pub struct Insights {
     /// Totals and byte count, shared with the sidebar.
     pub stats: Stats,
+    /// How far the library's review has come, counted from the same pass.
+    pub review: ReviewProgress,
     /// Photos per star rating, index 0 standing for unrated.
     pub by_rating: [usize; 6],
     /// Photos per colour label, in shortcut order.
@@ -467,6 +510,13 @@ impl Accumulator {
         observe(&mut self.insights.stats, photo);
         // `observe` also counts the total, so take the double count back out.
         self.insights.stats.total -= 1;
+        let review = &mut self.insights.review;
+        review.total += 1;
+        review.reviewed += usize::from(photo.is_reviewed());
+        review.kept += usize::from(photo.flag == sortlens_core::Flag::Pick);
+        review.rejected += usize::from(photo.flag == sortlens_core::Flag::Reject);
+        review.rated += usize::from(photo.rating > 0);
+        review.favourited += usize::from(photo.rating >= 5);
         let insights = &mut self.insights;
         insights.by_rating[usize::from(photo.rating.min(5))] += 1;
         insights.by_kind[kind_index(photo.kind)] += 1;
@@ -681,6 +731,28 @@ mod tests {
     }
 
     #[test]
+    fn review_progress_counts_each_judged_photo_once() {
+        let mut picked = photo("a.jpg", "", "", 5);
+        picked.flag = Flag::Pick;
+        let mut rejected = photo("b.jpg", "", "", 0);
+        rejected.flag = Flag::Reject;
+        let rated = photo("c.jpg", "", "", 3);
+        let mut labelled = photo("d.jpg", "", "", 0);
+        labelled.label = Some(ColorLabel::Green);
+        let untouched = photo("e.jpg", "", "", 0);
+
+        let review = Insights::compute([&picked, &rejected, &rated, &labelled, &untouched]).review;
+        assert_eq!(review.total, 5);
+        assert_eq!(review.reviewed, 4, "a pick at five stars is one photograph, not two");
+        assert_eq!(review.kept, 1);
+        assert_eq!(review.rejected, 1);
+        assert_eq!(review.rated, 2);
+        assert_eq!(review.favourited, 1);
+        assert_eq!(review.reviewed_share(), 0.8);
+        assert_eq!(review.kept_share(), 0.25);
+    }
+
+    #[test]
     fn years_are_bucketed_through_leap_years() {
         let mut early = photo("a.jpg", "", "", 0);
         early.captured = Some(0); // 1970-01-01, epoch zero is still valid
@@ -714,6 +786,7 @@ mod tests {
         assert_eq!(insights.peak_year(), 0);
         assert_eq!(insights.cameras.len(), 0);
         assert_eq!(insights.unjudged(), 0);
+        assert_eq!(insights.review, ReviewProgress::default(), "an empty library has reviewed nothing");
     }
 
     #[test]

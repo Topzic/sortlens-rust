@@ -2283,9 +2283,13 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     at the top when a committed step changes the column count, and its review now asks a second time
     before `Apply` moves a reject to the Trash (the first tap opens a question naming the count and
     bytes, `Cancel` returns to the mode choice, and `Tag only` still applies in one tap) and reopens a
-    session restored from a previous run on the frame it stopped at with its staged decisions. M4's
-    implementation is complete; its on-device pass over the four levels, the pinch and the scrubber is
-    still open, and M6's stats half follows. The
+    session restored from a previous run on the frame it stopped at with its staged decisions, and its
+    Stats page now counts `Review progress` from the catalog itself — the distinct photographs carrying
+    a rating, a flag or a label, with the reference's kept/rejected bar and its
+    Kept/Rejected/Favorited/Rated figures; a skip writes nothing, so the skipped share stays a recorded
+    gap. M4's implementation is complete; its on-device pass over the four levels, the pinch and the
+    scrubber is still open, and M6's remaining halves (the on-device pass and the cross-device and
+    pending-write rules) follow. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.

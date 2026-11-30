@@ -2039,8 +2039,10 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   **M4's implementation is now complete** (four levels, pinch ladder, scrubber, live rubber band and
   re-anchor); what remains is the on-device M4 pass over the grid, the levels, the pinch and the
   scrubber. **M6's review session landed 2026-11-30** (the M6 progress below): the destructive Apply
-  asks its own question and a restored session reopens on its saved frame. Next implementable slice:
-  **M6's stats from actual source state**, then the on-device M4/M6 pass.
+  asks its own question and a restored session reopens on its saved frame. **M6's stats half landed
+  2026-11-30** (the progress below): the Stats page counts review progress from the catalog's own
+  rating/flag/label state, with the skipped share left out because skipping writes nothing. Next: the
+  on-device M4/M6 pass, then M7's map; the server client and its login/People screens follow M8.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
   - **Progress (2026-11-30, M6's review session): the batch page asks before it moves a reject to the
     Trash, and a resumed review reopens where it stopped.** Decision 3 wants a destructive operation
@@ -2071,6 +2073,41 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     simulator/device pass: this slice is pinned in the `accesskit_update` tree the iOS host consumes.
     **Next: M6's stats from actual source state** — review progress and the Stats page read from the
     engine's catalog rather than demo values — then the on-device M4/M6 pass.
+  - **Progress (2026-11-30, M6's stats): the Stats page counts review progress from the catalog.**
+    The handoff's `stats.tsx` reads a `review_progress` row from the Mac server — a lifetime
+    `total_reviewed` counter, `total_kept`/`total_rejected`/`total_skipped` and `total_favorited` —
+    and the phone's Stats page had recorded that card as a gap because this repo keeps no decisions
+    table. It keeps the decision itself: the rating, flag and colour label on each catalog `Photo`,
+    with `Photo::is_reviewed` already the definition of "carries review state".
+    `crates/insights/src/lib.rs` now folds a `ReviewProgress` (`total`, `reviewed`, `kept`,
+    `rejected`, `rated`, `favourited`) in the same pass as `Stats`, so a photograph with a pick,
+    five stars and a label counts once and the shares describe the grid instead of double-counting
+    it; `crates/engine` re-exports the type, and `crates/ui/src/shell.rs`'s `phone_stats_page`
+    paints the reference's `Review progress` card between `Highlights` and `Months`: the rounded
+    percentage over `reviewed`, the `{reviewed} of {total} items` line, a kept-then-rejected bar
+    over the reviewed count (the track under it is the reviewed remainder, so no segment claims a
+    share the catalog cannot show), and the reference's four mini figures (Kept, Rejected, Favorited,
+    Rated). An unjudged library paints the reference's `Start swiping to build review stats.`
+    rather than four zeros. The five new rows are in all six catalogues. **The skipped share is the
+    recorded gap**: a skip writes nothing, so a skipped frame is indistinguishable from an unreviewed
+    one and the card paints no skipped segment; the lifetime-review counter, space freed, weekday and
+    per-format sizes still have no source, and cross-device conflicts/pending writes wait on M8's
+    transport. Tests: `review_progress_counts_each_judged_photo_once` folds a pick at five stars, a
+    reject, a rated frame, a labelled frame and an untouched frame and requires four reviewed, not
+    five; `the_phones_stats_page_counts_review_progress_from_the_catalog` was red on a page with no
+    `Review progress` and now requires `75%`, `3 of 4 items` and the four figure words over a
+    four-photo fixture with one pick, one reject and one five-star; the earlier
+    `the_phones_stats_page_reads_the_library_as_cards` now also requires the empty sentence.
+    Gates this tick: `cargo fmt --all -- --check`, the `sortlens-insights` and 360 `sortlens-ui`
+    tests, the full `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios` — all
+    exit 0. `cargo xtask deny` could not run: `cargo-deny` is not installed on this host, so the
+    dependency-policy check is unverified this tick (an environment gap, not a reported failure).
+    Not run: `cargo xtask mobile android` (this Mac's NDK still lacks
+    `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR`
+    font-gap failure), and a simulator/device pass — this card is pinned in the `accesskit_update`
+    tree the iOS host consumes, and interaction tests do not substitute for the on-device pass.
+    **Next: the on-device M4/M6 pass** over the grid, the four levels, the pinch, the scrubber and
+    the review, then M7's map and M8's transport/credential storage.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -2140,8 +2177,11 @@ instead of by the old pixel offset. **M4's implementation is complete; next is t
 pass** over the grid, the four levels, the pinch and the scrubber. The month and day titles now have
 their rows in all six catalogues, so no translation is a prerequisite. **M6's review session landed
 2026-11-30** (the M6 progress above): the batch page asks a second time before it moves a reject to
-the Trash, and a review restored from a previous run opens on the frame it stopped at. Next is **M6's
-stats from actual source state** and the on-device M4/M6 pass. The server client and its login and
+the Trash, and a review restored from a previous run opens on the frame it stopped at. **M6's stats
+half landed the same day** (the M6 progress above): the Stats page's `Review progress` card counts
+the distinct photographs that carry a rating, a flag or a label, from the catalog itself, with the
+reference's kept/rejected bar and its four mini figures; a skip still writes nothing, so the skipped
+share remains the recorded gap. Next is the on-device M4/M6 pass. The server client and its login and
 People screens follow M8's transport and credential storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).

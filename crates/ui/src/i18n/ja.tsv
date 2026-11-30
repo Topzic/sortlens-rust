@@ -1227,3 +1227,8 @@
 	Saturday	土曜日
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	拒否した写真 {n} 枚（{bytes}）をゴミ箱に移動しますか？
+	Review progress	レビューの進捗
+	reviewed	レビュー済み
+	Favorited	お気に入り
+	Start swiping to build review stats.	スワイプしてレビューの統計を作りましょう。
+	{reviewed} of {total} items	{total} 件中 {reviewed} 件

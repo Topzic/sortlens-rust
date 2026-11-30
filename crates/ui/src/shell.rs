@@ -16537,10 +16537,12 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
 /// The reference is a server-backed dashboard: `Overview` chips, a `Highlights` grid, then one
 /// `SectionCard` per distribution (review progress, seasonality, weekday, cameras, formats, top
 /// keywords). This phone's engine answers the library totals, the GPS count, the folders and
-/// collections, the months, cameras and keywords; the decisions table behind the reference's review
-/// progress, space freed, weekday and per-format sizes does not exist here, so those cards are
-/// recorded as gaps in `MOBILE_PLAN.md` rather than approximated. What the engine does know is laid
-/// out the way the reference lays it out: one column, 2×2 figures, a card per section.
+/// collections, the months, cameras, keywords and — since M6's stats slice — the distinct
+/// photographs that carry review state, which is how the reference's `Review progress` card is
+/// counted here. The server's lifetime decisions table behind that card, and the space freed,
+/// weekday and per-format sizes, do not exist here, so those remain gaps recorded in
+/// `MOBILE_PLAN.md` rather than approximated. What the engine does know is laid out the way the
+/// reference lays it out: one column, 2×2 figures, a card per section.
 fn phone_stats_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
     if !state.narrow {
         return;
@@ -16568,6 +16570,9 @@ fn phone_stats_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut E
                 highlights_strip(ui, t, &highlights);
             });
         }
+        phone_stats_section(ui, t, tl!("Review progress"), |ui| {
+            phone_review_progress(ui, t, &insights.review);
+        });
         phone_stats_section(ui, t, tl!("Months"), |ui| {
             month_chart(ui, t, &insights);
         });
@@ -16631,6 +16636,11 @@ fn phone_stats_figures(ui: &mut Ui, t: &Tokens, insights: &sortlens_engine::Insi
         (tl!("Rejects"), format_count(insights.stats.rejects as u64)),
         (tl!("Missing"), format_count(insights.stats.missing as u64)),
     ];
+    phone_figure_grid(ui, t, &figures);
+}
+
+/// A 2×2 grid of figure chips, in the reading direction the interface asked for.
+fn phone_figure_grid(ui: &mut Ui, t: &Tokens, figures: &[(&str, String)]) {
     let gap = 10.0;
     let cell = ((ui.available_width() - gap) / 2.0).max(100.0);
     let rtl = craft_ui::direction::is_rtl(ui);
@@ -16648,6 +16658,78 @@ fn phone_stats_figures(ui: &mut Ui, t: &Tokens, insights: &sortlens_engine::Insi
         }
         ui.add_space(gap);
     }
+}
+
+/// The handoff's `Review progress` card: the share of the library a person has judged, and how
+/// those decisions fell.
+///
+/// `stats.tsx` draws a large percentage over a kept/rejected/skipped bar and four mini figures
+/// (kept, rejected, favourited, rated), all from the Mac server's lifetime decisions table. This
+/// repo keeps the decision itself rather than a history of the act: a rating, a flag or a colour
+/// label on the photo. The card therefore counts distinct reviewed photographs, paints kept and
+/// rejected over that count, and leaves the skipped share out — skipping writes nothing, so a
+/// skipped frame is indistinguishable from an unreviewed one. `MOBILE_PLAN.md` records that gap.
+fn phone_review_progress(ui: &mut Ui, t: &Tokens, review: &sortlens_engine::ReviewProgress) {
+    let percent = (review.reviewed_share() * 100.0).round() as u64;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(review_percent(percent)).size(30.0).strong().color(t.text));
+        ui.add_space(8.0);
+        ui.label(RichText::new(tl!("reviewed")).size(12.0).color(t.text_muted));
+    });
+    let count_line = crate::i18n::fmt(
+        "{reviewed} of {total} items",
+        &[
+            ("reviewed", &crate::i18n::count(review.reviewed as u64)),
+            ("total", &crate::i18n::count(review.total as u64)),
+        ],
+    );
+    ui.label(RichText::new(&count_line).size(11.5).color(t.text_muted));
+    if review.reviewed == 0 {
+        ui.add_space(6.0);
+        hint(ui, t, tl!("Start swiping to build review stats."));
+        return;
+    }
+    ui.add_space(10.0);
+    // The handoff's decision bar: kept, then rejected, over the reviewed count. The track under it
+    // is the remainder — reviewed photographs that carry only a rating or a label — so the bar never
+    // claims a share the catalog cannot show.
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+    ui.painter().rect_filled(bar, 5.0, t.thumb_bg);
+    let sized = |count: usize, share: f32| {
+        if count == 0 {
+            0.0
+        } else {
+            (bar.width() * share).max(3.0).min(bar.width())
+        }
+    };
+    let segments = [
+        (sized(review.kept, review.kept_share()), t.pick),
+        (sized(review.rejected, review.rejected_share()), t.reject),
+    ];
+    let rtl = craft_ui::direction::is_rtl(ui);
+    let mut edge = if rtl { bar.right() } else { bar.left() };
+    for (width, colour) in segments {
+        if width <= 0.0 {
+            continue;
+        }
+        let left = if rtl { edge - width } else { edge };
+        let rect = Rect::from_min_size(pos2(left, bar.top()), vec2(width, bar.height()));
+        ui.painter().rect_filled(rect, 5.0, colour);
+        edge = if rtl { edge - width } else { edge + width };
+    }
+    ui.add_space(10.0);
+    let figures = [
+        (tl!("Kept"), format_count(review.kept as u64)),
+        (tl!("Rejected"), format_count(review.rejected as u64)),
+        (tl!("Favorited"), format_count(review.favourited as u64)),
+        (tl!("Rated"), format_count(review.rated as u64)),
+    ];
+    phone_figure_grid(ui, t, &figures);
+}
+
+/// A percentage in the reader's own digits: `75%`.
+fn review_percent(percent: u64) -> String {
+    format!("{}%", format_count(percent))
 }
 
 /// One figure chip: the number first, then the word that says what it counts.
@@ -20761,6 +20843,16 @@ mod tests {
             "the month card words the season: {:?}",
             spoken_labels(&page)
         );
+        assert!(
+            says(&page, "Review progress"),
+            "the page carries the review card: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Start swiping to build review stats."),
+            "an unjudged library gets the reference's empty sentence: {:?}",
+            spoken_labels(&page)
+        );
         assert!(says(&page, "Close"), "the page has its own Close");
         assert!(
             !says(&page, "For You"),
@@ -20810,6 +20902,47 @@ mod tests {
         assert!(state.phone_stats, "the row opens the page");
         assert!(says(&again, "Overview"), "the same cards: {:?}", spoken_labels(&again));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Stats page's review progress is the catalog's own state, not a server's counter.
+    ///
+    /// The handoff's `stats.tsx` reads a `review_progress` row from the Mac's server: a lifetime
+    /// `total_reviewed` counter and kept/rejected/skipped totals. This repo keeps no decisions
+    /// table, so the card counts the library the way `Photo::is_reviewed` does — a rating, a flag
+    /// or a colour label — and each photograph counts once. A skipped frame writes nothing and
+    /// reads as unreviewed; the gap is recorded in `MOBILE_PLAN.md` rather than shown as a zero.
+    #[test]
+    fn the_phones_stats_page_counts_review_progress_from_the_catalog() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-stats-review", 4);
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 4, "the fixture's four photographs");
+        engine.flag(&[ids[0]], Flag::Pick).expect("pick");
+        engine.flag(&[ids[1]], Flag::Reject).expect("reject");
+        engine.rate(&[ids[2]], 5).expect("five stars");
+        // ids[3] stays untouched: three of the four carry review state.
+
+        state.view = View::Insights;
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&page, "Review progress"),
+            "the card has the handoff's name: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(says(&page, "75%"), "three of four is 75 percent: {:?}", spoken_labels(&page));
+        assert!(says(&page, "3 of 4 items"), "the handoff's count line: {:?}", spoken_labels(&page));
+        for word in ["Kept", "Rejected", "Favorited", "Rated"] {
+            assert!(says(&page, word), "the breakdown names {word}: {:?}", spoken_labels(&page));
+        }
+        assert!(
+            !says(&page, "Start swiping to build review stats."),
+            "a judged library has no empty state"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

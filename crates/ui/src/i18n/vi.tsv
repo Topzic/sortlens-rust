@@ -1226,3 +1226,8 @@
 	Saturday	Thứ Bảy
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	Chuyển {n} ảnh bị loại ({bytes}) vào Thùng rác?
+	Review progress	Tiến độ đánh giá
+	reviewed	đã đánh giá
+	Favorited	Yêu thích
+	Start swiping to build review stats.	Bắt đầu vuốt để tạo thống kê đánh giá.
+	{reviewed} of {total} items	{reviewed} trong {total} mục

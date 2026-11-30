@@ -1226,3 +1226,8 @@
 	Saturday	토요일
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	거부한 사진 {n}장({bytes})을 휴지통으로 이동할까요?
+	Review progress	검토 진행률
+	reviewed	검토함
+	Favorited	즐겨찾기
+	Start swiping to build review stats.	스와이프하여 검토 통계를 만들어 보세요.
+	{reviewed} of {total} items	{total}개 중 {reviewed}개

@@ -1226,3 +1226,8 @@
 	Saturday	星期六
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	要將 {n} 張排除的照片（{bytes}）移到垃圾桶嗎？
+	Review progress	檢視進度
+	reviewed	已檢視
+	Favorited	收藏
+	Start swiping to build review stats.	開始滑動以建立檢視統計。
+	{reviewed} of {total} items	{total} 個中的 {reviewed} 個

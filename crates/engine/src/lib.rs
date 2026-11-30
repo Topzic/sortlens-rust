@@ -38,7 +38,7 @@ pub use sortlens_export::{
 };
 pub use sortlens_insights::{
     Highlight as InsightHighlight, HighlightFact as InsightFact, HighlightKind as InsightWord, Insights, Month as InsightMonth,
-    Row as InsightRow, Season as InsightSeason, month_name,
+    ReviewProgress, Row as InsightRow, Season as InsightSeason, month_name,
 };
 pub use sortlens_similar::{
     DEFAULT_COLOUR as SIMILAR_COLOUR, DEFAULT_THRESHOLD as SIMILAR_THRESHOLD, Group as SimilarGroup, Match as SimilarMatch,

@@ -1228,3 +1228,8 @@
 	Saturday	วันเสาร์
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	ย้ายภาพที่ถูกปฏิเสธ {n} ภาพ ({bytes}) ไปยังถังขยะหรือไม่
+	Review progress	ความคืบหน้าการตรวจสอบ
+	reviewed	ตรวจสอบแล้ว
+	Favorited	ชื่นชอบ
+	Start swiping to build review stats.	เริ่มปัดเพื่อสร้างสถิติการตรวจสอบ
+	{reviewed} of {total} items	{reviewed} จาก {total} รายการ

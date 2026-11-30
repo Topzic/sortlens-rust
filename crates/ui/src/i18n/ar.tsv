@@ -1227,3 +1227,8 @@
 	Saturday	السبت
 	{weekday} {time}	{weekday} {time}
 	Move {n} reject(s) ({bytes}) to the Trash?	هل تريد نقل {n} من الصور المرفوضة ({bytes}) إلى سلة المهملات؟
+	Review progress	تقدّم المراجعة
+	reviewed	تمت مراجعتها
+	Favorited	المفضّلة
+	Start swiping to build review stats.	ابدأ بالسحب لبناء إحصاءات المراجعة.
+	{reviewed} of {total} items	{reviewed} من {total} عنصر
