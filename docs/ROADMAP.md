@@ -2258,7 +2258,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     server face groups and the engine has no faces, and login is a username/password gate over the
     handoff's plaintext server, so neither the albums page's People row nor that login screen ships
     before M8's transport and credential storage; the server client remains too. The phone's viewer
-    now names the date or place on its top strip and opens the Info sheet from that line, and its
+    now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
+    opens the Info sheet from that line, and its
     search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
@@ -3253,14 +3254,27 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `Today {time}`/`Yesterday {time}` have rows in all six catalogues. Tests:
     `the_viewers_caption_is_the_handoffs_date_and_place_line` and the extended
     `the_phones_viewer_strips_fade_and_a_thumb_pages` (pins a capture time and reads the date under
-    `1 of 3`). Open: the line is a label, not a tap to Info; the 2–6-day window prints the date, not
-    a weekday; the clock is the app's 24-hour one; "today" is a UTC day. Gates: 339 `sortlens-ui`
+    `1 of 3`). Open then: the line was a label, not a tap to Info, and the 2–6-day window printed
+    the date, not a weekday; slice ten made the line the Info pill and the entry below closes the
+    weekday gap. The clock is the app's 24-hour one; "today" is a UTC day. Gates: 339 `sortlens-ui`
     tests, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny` and `cargo xtask mobile`. The
     opt-in screenshots gate failed under the unset `CRAFT_FONTS_DIR` (25 of 30 scenes, none of them the
     viewer, and a font panic), so no baseline was updated.
+  - **Shipped 2026-11-30 (the viewer's weekday line; M2 slice 11):** `phone_stamp` in
+    `crates/ui/src/shell.rs` now matches `viewerChromeLabels`' middle window — a photograph two to six
+    days old reads `{weekday} {time}` instead of the bare date. `weekday_name` turns the epoch's UTC
+    day number into the long weekday (the epoch's day was a Thursday), and the seven names plus the
+    `{weekday} {time}` template are rows in all six catalogues (48 rows including the template).
+    Tests: `the_viewers_caption_is_the_handoffs_date_and_place_line` was red on the 18th of November
+    (`Brighton · 2026-11-18` where the handoff says `Wednesday 10:00`) and now also pins two days
+    back, the seven-day edge, the future date and `水曜日 10:00` in Japanese;
+    `every_weekday_is_named_in_every_catalogue` was red first (`ar names no Sunday`) and now checks
+    every name and the template in each catalogue. Open: the handoff's server reverse-geocode stays a
+    local gazetteer, and "today" is a UTC day. Gates: 341 `sortlens-ui` tests, fmt, clippy
+    `-D warnings`, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny` and
+    `cargo xtask mobile` (both targets).
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
-    the server client; the viewer's date line is not yet a tap to Info and the 2–6-day window names no
-    weekday; running the targets on a device (a machine with the
+    the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

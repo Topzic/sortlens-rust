@@ -1205,3 +1205,11 @@
 	For You shows keywords used on at least {n} photos, and memories when available.	تُعرض الكلمات المفتاحية المستخدمة في {n} صورة على الأقل، والذكريات عند توفرها.
 	Today {time}	اليوم {time}
 	Yesterday {time}	أمس {time}
+	Sunday	الأحد
+	Monday	الاثنين
+	Tuesday	الثلاثاء
+	Wednesday	الأربعاء
+	Thursday	الخميس
+	Friday	الجمعة
+	Saturday	السبت
+	{weekday} {time}	{weekday} {time}

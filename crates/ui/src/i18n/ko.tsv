@@ -1204,3 +1204,11 @@
 	For You shows keywords used on at least {n} photos, and memories when available.	{n}장 이상의 사진에 사용된 키워드와 추억을 표시합니다.
 	Today {time}	오늘 {time}
 	Yesterday {time}	어제 {time}
+	Sunday	일요일
+	Monday	월요일
+	Tuesday	화요일
+	Wednesday	수요일
+	Thursday	목요일
+	Friday	금요일
+	Saturday	토요일
+	{weekday} {time}	{weekday} {time}

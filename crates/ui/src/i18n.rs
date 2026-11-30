@@ -239,6 +239,27 @@ mod tests {
         }
     }
 
+    /// The viewer's two-to-six-day window prints a long weekday, so every catalogue names all
+    /// seven and carries the template that puts the time after the word. The viewer routes the
+    /// names through `tl!` with an index, so the literal-key audit above cannot see them; this
+    /// is the test that would fail if a language were left with an English weekday.
+    #[test]
+    fn every_weekday_is_named_in_every_catalogue() {
+        for code in ["ar", "ja", "ko", "th", "vi", "zh-TW"] {
+            let lang = I18N.match_tag(code).unwrap_or_else(|| panic!("{code} is offered"));
+            for name in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] {
+                assert!(
+                    I18N.get(lang, "", name).is_some(),
+                    "{code} names no {name}, so the viewer would print English"
+                );
+            }
+            assert!(
+                I18N.get(lang, "", "{weekday} {time}").is_some(),
+                "{code} has no row for the viewer's weekday-and-time line"
+            );
+        }
+    }
+
     /// Every literal the shell and the host app paint, raise as a notice or hand a native dialog
     /// is a catalogue row (SL-L07).
     ///

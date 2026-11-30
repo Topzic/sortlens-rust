@@ -1205,3 +1205,11 @@
 	For You shows keywords used on at least {n} photos, and memories when available.	{n} 枚以上の写真で使われたキーワードと、思い出を表示します。
 	Today {time}	今日 {time}
 	Yesterday {time}	昨日 {time}
+	Sunday	日曜日
+	Monday	月曜日
+	Tuesday	火曜日
+	Wednesday	水曜日
+	Thursday	木曜日
+	Friday	金曜日
+	Saturday	土曜日
+	{weekday} {time}	{weekday} {time}

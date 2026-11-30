@@ -1204,3 +1204,11 @@
 	For You shows keywords used on at least {n} photos, and memories when available.	Hiển thị các từ khóa được dùng trên ít nhất {n} ảnh và các kỷ niệm khi có.
 	Today {time}	Hôm nay {time}
 	Yesterday {time}	Hôm qua {time}
+	Sunday	Chủ Nhật
+	Monday	Thứ Hai
+	Tuesday	Thứ Ba
+	Wednesday	Thứ Tư
+	Thursday	Thứ Năm
+	Friday	Thứ Sáu
+	Saturday	Thứ Bảy
+	{weekday} {time}	{weekday} {time}

@@ -5481,10 +5481,8 @@ fn phone_zoom_toggle(state: &mut UiState, area: Rect, fitted: Rect, focus: Pos2)
 ///
 /// A place the library's gazetteer names is the title and the stamp is the subtitle; a photograph
 /// with no named place shows the date and time instead. The handoff asks its Mac server to
-/// reverse-geocode a GPS fix and names a weekday in the two-to-six-day window; this build has no
-/// server client and no weekday table in the six catalogues, so it reads the local gazetteer and
-/// prints the localised date in that window. Both differences are recorded in
-/// `docs/MOBILE_PLAN.md` rather than papered over.
+/// reverse-geocode a GPS fix; this build reads the local gazetteer, which is the one difference
+/// recorded in `docs/MOBILE_PLAN.md` rather than papered over.
 fn phone_viewer_caption(photo: &Photo, place: Option<&str>, now: i64) -> Option<String> {
     match (place, photo.captured) {
         (Some(place), Some(captured)) => Some(format!("{place} · {}", phone_stamp(captured, now))),
@@ -5494,15 +5492,30 @@ fn phone_viewer_caption(photo: &Photo, place: Option<&str>, now: i64) -> Option<
     }
 }
 
-/// The handoff's relative stamp: today, yesterday, or the localised date.
+/// The handoff's relative stamp: today, yesterday, a weekday in the two-to-six-day window, or
+/// the localised date.
 fn phone_stamp(captured: i64, now: i64) -> String {
     // A day is a UTC day: the engine stores capture times as UTC civil times and every other date
     // in the shell is written that way, so the word and the date under it cannot disagree.
     match now.div_euclid(86_400) - captured.div_euclid(86_400) {
         0 => crate::i18n::fmt("Today {time}", &[("time", &crate::format::time(captured))]),
         1 => crate::i18n::fmt("Yesterday {time}", &[("time", &crate::format::time(captured))]),
+        2..=6 => crate::i18n::fmt(
+            "{weekday} {time}",
+            &[("weekday", weekday_name(captured)), ("time", &crate::format::time(captured))],
+        ),
         _ => crate::format::date(captured),
     }
+}
+
+/// The handoff's long weekday, in the interface language: `Wednesday 10:00` for a photograph
+/// two to six days old (viewer.tsx's `viewerChromeLabels` asks `toLocaleDateString` for the long
+/// form). 1970-01-01 was a Thursday, so the epoch's day number plus four is a Sunday; the seven
+/// names are rows in all six catalogues.
+fn weekday_name(seconds: i64) -> &'static str {
+    const NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    let index = (seconds.div_euclid(86_400) + 4).rem_euclid(7) as usize;
+    tl!(NAMES[index])
 }
 
 /// Seconds since the Unix epoch, for the viewer's relative stamp.
@@ -34955,10 +34968,9 @@ mod tests {
     }
 
     /// The viewer's centre names the photograph the way the handoff's `viewerChromeLabels` does:
-    /// a place when the library's gazetteer has one, with today and yesterday in relative words, and
-    /// the local date and time when it has none. The two recorded differences are pinned here too:
-    /// the two-to-six-day window prints the date rather than a weekday, and "today" is a UTC day,
-    /// like every other date in the shell.
+    /// a place when the library's gazetteer has one, with today, yesterday and the next five days
+    /// in relative words, and the local date when it is older. The one recorded difference is
+    /// pinned here too: "today" is a UTC day, like every other date in the shell.
     #[test]
     fn the_viewers_caption_is_the_handoffs_date_and_place_line() {
         crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
@@ -34986,7 +34998,19 @@ mod tests {
         photo.captured = Some(1_794_996_000); // 2026-11-18 10:00 UTC: the handoff says "Wednesday 10:00"
         assert_eq!(
             plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
-            "Brighton · 2026-11-18"
+            "Brighton · Wednesday 10:00"
+        );
+
+        photo.captured = Some(1_794_909_600); // 2026-11-17 10:00 UTC: two days back
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · Tuesday 10:00"
+        );
+
+        photo.captured = Some(1_794_650_400); // 2026-11-14 10:00 UTC: seven days back leaves the window
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · 2026-11-14"
         );
 
         photo.captured = Some(1_795_341_600); // 2026-11-22 10:00 UTC: a future date is still a date
@@ -34994,6 +35018,16 @@ mod tests {
             plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
             "Brighton · 2026-11-22"
         );
+
+        // The weekday is the catalogue's word, not an English lacuna: the same Wednesday reads
+        // 水曜日 in a Japanese window.
+        crate::i18n::set_current(crate::i18n::from_code("ja").expect("Japanese is offered"));
+        photo.captured = Some(1_794_996_000);
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · 水曜日 10:00"
+        );
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
 
         photo.captured = None;
         assert_eq!(

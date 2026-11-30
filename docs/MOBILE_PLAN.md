@@ -1724,6 +1724,27 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   real-device interaction pass, since a simulator screenshot is not one. Next: weekday names in the
   2–6-day window, which needs a weekday row in all six catalogues; then the grid's drag-to-extend
   selection; People, login and the server client wait on M8.
+- **Progress (2026-11-30, M2's viewer): the two-to-six-day window names the weekday.**
+  Slice eleven of decision 6, and the last viewer difference the caption recorded. `phone_stamp` in
+  `crates/ui/src/shell.rs` now matches the handoff's `viewerChromeLabels` window exactly: two to six
+  days old reads `{weekday} {time}` through `crate::i18n::fmt`, today and yesterday keep their
+  templates, and older or future dates keep the localised date. `weekday_name` turns the epoch's UTC
+  day number into the long weekday (1970-01-01 was a Thursday), so the words are catalogue rows
+  rather than an English table. Seven weekday rows — `Sunday` … `Saturday` — and the
+  `{weekday} {time}` template joined all six catalogues (48 rows in all). The red test
+  `the_viewers_caption_is_the_handoffs_date_and_place_line` read `Brighton · 2026-11-18` where the
+  handoff says `Wednesday 10:00`; it now also pins two days back (`Tuesday 10:00`), the seven-day
+  edge (`2026-11-14`), the future date, and the Japanese catalogue's `水曜日 10:00` so a missing
+  translation cannot hide behind English. The new
+  `every_weekday_is_named_in_every_catalogue` was red first (`ar names no Sunday`) and now checks
+  all seven names plus the template in each of the six catalogues. **Still a difference:** the
+  handoff reverse-geocodes through its Mac server; this build reads the local gazetteer, and "today"
+  is a UTC day. Gates this tick: the two tests red then green, `cargo fmt --all -- --check`,
+  `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, the full `cargo xtask ci`,
+  `cargo xtask snapshot`, `cargo xtask deny` and `cargo xtask mobile` (both targets), all exit 0.
+  Not run: `cargo xtask screenshots` (the known font-gap failure) and a real-device interaction
+  pass, since a simulator screenshot is not one. Next: the grid's drag-to-extend selection, then the
+  selection's overflow menu; People, login and the server client wait on M8.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1755,7 +1776,9 @@ strip names the photograph under the position, as the handoff's `viewerChromeLab
 gazetteer's place and a today/yesterday/date stamp when the file has GPS, or the date and time when it
 has none (the M2 progress above). **(10) done 2026-11-30** — that date-or-place line is the handoff's
 Info pill: a tap opens the same Info sheet `More` does, from the words a screen reader already reads
-(the M2 progress above). **The album hierarchy's audit landed
+(the M2 progress above). **(11) done 2026-11-30** — the two-to-six-day window names the weekday from
+the six catalogues rather than printing the bare date, matching `viewerChromeLabels` (the M2 progress
+above). **The album hierarchy's audit landed
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
 collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
@@ -1776,9 +1799,9 @@ catalog and opening the grid with that kind as its only filter (M0 and M5 above)
 Places and login audits landed 2026-11-30** (M0 above): the album page's `People` row cannot be
 backed — the list is server face groups and `crates/engine`/`crates/core` have no faces — and
 `login.tsx` is a username/password gate over the handoff's plaintext server, so neither ships before
-M8. **Next: the viewer's weekday names** in the two-to-six-day window, which needs a weekday row in
-all six catalogues; then the grid's drag-to-extend selection, and the server client and its login and
-People screens follow M8's transport and credential storage, not before it.
+M8. **Next: the grid's drag-to-extend selection**, then the selection's overflow menu, and the
+server client and its login and People screens follow M8's transport and credential storage, not
+before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
