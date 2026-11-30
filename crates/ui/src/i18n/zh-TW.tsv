@@ -681,6 +681,13 @@
 	lens	鏡頭
 	keyword	關鍵字
 	Months	月份
+	Years	年份
+	Days	天
+	Unknown	未知
+	{n} item	{n} 個項目
+	{n} items	{n} 個項目
+	{month} {year}	{year} 年 {month}
+	{weekday}, {month} {day}, {year}	{year} 年 {month}{day} 日 {weekday}
 	Nothing dated yet	尚無有日期的照片
 	Busiest month	最繁忙的月份
 	Busiest day	最繁忙的一天

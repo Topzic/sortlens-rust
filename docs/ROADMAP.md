@@ -2260,9 +2260,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     before M8's transport and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
     opens the Info sheet from that line, its grid now paints a selection range from a held drag,
-    keeps scrolling while the finger rests at the grid's edge, and walks the handoff's 6/5/4/3/2 column
-    ladder one step per two-finger pinch (kept in its settings file),
-    its selection bar now opens the run's own overflow page (Favorite/Unfavorite as the handoff's
+    keeps scrolling while the finger rests at the grid's edge, walks the handoff's 6/5/4/3/2 column
+    ladder one step per two-finger pinch (kept in its settings file), offers the handoff's four Library
+    zoom levels (Years, Months and Days bucket the lattice under 36-point date headings with the
+    handoff's item counts; All Photos stays the flat grid and the default), and its selection bar now
+    opens the run's own overflow page (Favorite/Unfavorite as the handoff's
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
     scope; Share and Delete wait on a host share sheet and the cull receipt path),
     and its search screen now ships that tab's local half
@@ -3331,11 +3333,30 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     snapshot, docs, a11y and mobile for both targets; `cargo xtask deny` printed its known
     missing-tool notice because `cargo-deny` is not installed here, and no dependency or lockfile
     changed in this slice.
+  - **Shipped 2026-11-30 (the Library's zoom levels; M4's levels half):** the phone's Library now
+    offers the handoff's four levels — Years, Months, Days and All Photos — as a chip row above the
+    filter strip (`ZoomBar.tsx`), opening on All Photos as `defaultZoomLevel = 'all'` does.
+    `PhoneZoom` and `phone_zoom_bar` live in `crates/ui/src/shell.rs`; `phone_date_sections`
+    buckets `Photo.captured.or(modified)` by civil year, month and day, newest first with undated
+    photographs in a final `Unknown` bucket, and `phone_section_grid` paints each bucket under the
+    handoff's 36-point heading (`PhotoGrid.tsx`): `November 2026` or
+    `Monday, November 30, 2026` at the reading start, `1 item`/`2 items` at the far end. All
+    Photos keeps the flat lattice, and the pinch and the held range drag only move it there, matching
+    `TimelineGallery.tsx`'s `zoomLevel === 'all'` guards. The level is session state, as the
+    handoff's `useState` is. Six catalogues gained `Years`, `Days`, `Unknown`, the two count
+    rows and the month and day title templates. Red first:
+    `the_phones_zoom_bar_sections_the_library_by_year_month_and_day` failed at "three cells on one
+    row" (`[2, 1]`) because the comfortable density paints two cells; the test now pins three
+    columns so the row counts state the buckets. The full suite then caught the page-modal test's
+    covered tap landing on the settings page's language radios; the test pins English for its closing
+    frame. Tests: `the_phones_date_sections_follow_the_handoffs_buckets` and the paint test above.
+    Gates: 351 `sortlens-ui` tests, fmt, clippy `-D warnings`, `cargo xtask ci`, snapshot, a11y,
+    docs and mobile for both targets, all exit 0; `cargo xtask deny` passed (advisories, bans,
+    licenses and sources ok), and no dependency or lockfile changed.
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
-    Android NDK and Xcode; CI's runners check both targets compile); the timeline's four zoom levels
-    (date-bucket sections and their month headers, after the twelve month names join the six
-    catalogues) and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
+    Android NDK and Xcode; CI's runners check both targets compile); the timeline's live rubber-band
+    scale and its position scrubber, and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
     release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).

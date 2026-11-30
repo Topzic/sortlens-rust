@@ -681,6 +681,13 @@
 	lens	レンズ
 	keyword	キーワード
 	Months	月別
+	Years	年
+	Days	日
+	Unknown	不明
+	{n} item	{n} 件
+	{n} items	{n} 件
+	{month} {year}	{year}年{month}
+	{weekday}, {month} {day}, {year}	{year}年{month}{day}日（{weekday}）
 	Nothing dated yet	日付のある写真はまだありません
 	Busiest month	最も多い月
 	Busiest day	最も多い日

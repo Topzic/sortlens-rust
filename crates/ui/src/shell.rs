@@ -1076,6 +1076,13 @@ pub struct UiState {
     /// settings, so the grid reopens at the count the person pinched it to. Only a phone's grid
     /// reads it: a narrow desktop window keeps the density it asked for.
     pub phone_columns: Option<usize>,
+    /// Which of the handoff's four library zoom levels the phone's grid is showing: one flat
+    /// lattice at `All`, date-bucketed sections at `Years`/`Months`/`Days` (decision 6's M4
+    /// step). Session state, like the handoff's own `useState<ZoomLevel>('all')`.
+    pub phone_zoom: PhoneZoom,
+    /// The phone's date-sectioned grid, cached until its filter, sort, level or column geometry
+    /// changes, the way `justified` caches its row packing.
+    phone_sections: PhoneSections,
     /// Where a two-finger pinch has got to, as a scale from where the fingers went down.
     ///
     /// `Some` while the fingers are on the glass. The release reads it, commits at most one column
@@ -1439,6 +1446,8 @@ impl UiState {
             phone_selecting: false,
             phone_selection_page: None,
             phone_columns: None,
+            phone_zoom: PhoneZoom::All,
+            phone_sections: PhoneSections::default(),
             phone_pinch: None,
             phone_press: None,
             phone_drag: None,
@@ -6170,6 +6179,13 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 breadcrumbs(ui, t, state);
             }
             ui.add_space(8.0);
+            // The phone's date browser leaves the flat lattice alone until it is asked for: `All`
+            // is the level the app has always opened on, and the handoff's own default.
+            let library_is_empty = engine.stats().total == 0;
+            if on_phone(state) && state.view == View::Library && !library_is_empty {
+                phone_zoom_bar(ui, t, state);
+                ui.add_space(8.0);
+            }
             // The strip is a surface, not a fact: the Filter chip in the top bar puts it away, and a
             // hidden strip must leave no gap behind it. It also needs a library to narrow: over an
             // empty one it was nine controls asking about photographs that do not exist yet, sitting
@@ -6177,7 +6193,6 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             //
             // "Empty" is the catalog's own total, never the filtered one: a filter that happens to
             // hide every photo must keep its strip, because clearing it is what the strip is for.
-            let library_is_empty = engine.stats().total == 0;
             if state.filters_open && !library_is_empty {
                 filter_strip(ui, t, state, engine, total);
                 ui.add_space(10.0);
@@ -6792,6 +6807,238 @@ fn phone_cell(state: &UiState, available: f32, gap: f32, min_cell: f32) -> (usiz
     }
 }
 
+/// The height of one date-section heading on the phone's grouped grid, in points.
+///
+/// `TimelineGallery.tsx`'s `MONTH_HEADER_H` is 36, with the title painted bottom-left 12 points
+/// in and 6 points up. The count subtitle rides on the same line, at the far end.
+pub const PHONE_SECTION_HEADER: f32 = 36.0;
+
+/// The air above a section after the one before it, in points.
+pub const PHONE_SECTION_GAP: f32 = 12.0;
+
+/// The handoff's library zoom levels (`utils/grouping.ts`'s `ZoomLevel`).
+///
+/// `All` is the flat lattice the phone has always painted. The other three bucket the filtered
+/// photographs by capture date and paint one 36-point heading per bucket with the handoff's
+/// `{n} item(s)` subtitle, instead of a second screen of cover tiles. A phone at 402 points has no
+/// room for both a cover and the photograph, and the person came to the Library to see photographs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PhoneZoom {
+    Years,
+    Months,
+    Days,
+    #[default]
+    All,
+}
+
+impl PhoneZoom {
+    /// The four chips, in the handoff's `ZoomBar` order: years, months, days, all photos.
+    pub const ALL: [Self; 4] = [Self::Years, Self::Months, Self::Days, Self::All];
+
+    /// The chip's word, which is also its catalogue key.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Years => tl!("Years"),
+            Self::Months => tl!("Months"),
+            Self::Days => tl!("Days"),
+            Self::All => tl!("All Photos"),
+        }
+    }
+}
+
+/// The civil bucket key `seconds` belongs to at `level`: the handoff's year, year-month and
+/// year-month-day keys, as numbers rather than zero-padded strings so the order is the date's.
+fn phone_date_key(seconds: i64, level: PhoneZoom) -> i64 {
+    let at = sortlens_meta::civil_time(seconds);
+    match level {
+        PhoneZoom::Years | PhoneZoom::All => at.year,
+        PhoneZoom::Months => at.year * 100 + at.month,
+        PhoneZoom::Days => at.year * 10_000 + at.month * 100 + at.day,
+    }
+}
+
+/// One date bucket of the phone's grouped grid, or every undated photograph as one last bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneSection {
+    /// The bucket's civil key, or `None` for photographs with no date at all.
+    key: Option<i64>,
+    /// The first dated photograph's own instant, for the heading's month and weekday.
+    anchor: Option<i64>,
+    ids: Vec<PhotoId>,
+}
+
+/// Group photographs by `level`'s civil date, newest bucket first and undated photographs last.
+///
+/// The handoff's `groupImages` (`utils/grouping.ts` 56–102) buckets `captureDate` — EXIF, then
+/// the file's modification time, then the database's add time. This engine already resolves the
+/// first two onto a `Photo` (`captured`, then `modified`), so the caller hands in that resolved
+/// date. Within a bucket the grid's own order is kept; buckets sort by date descending, and the
+/// undated bucket is last, exactly as `groupImages` sorts `Unknown` to the end.
+fn phone_date_sections(photos: &[(PhotoId, Option<i64>)], level: PhoneZoom) -> Vec<PhoneSection> {
+    debug_assert_ne!(level, PhoneZoom::All, "the all level is one flat lattice");
+    let mut buckets: std::collections::BTreeMap<i64, (i64, Vec<PhotoId>)> = std::collections::BTreeMap::new();
+    let mut undated = Vec::new();
+    for (id, date) in photos {
+        match date {
+            Some(seconds) => {
+                let key = phone_date_key(*seconds, level);
+                buckets.entry(key).or_insert_with(|| (*seconds, Vec::new())).1.push(*id);
+            }
+            None => undated.push(*id),
+        }
+    }
+    let mut sections: Vec<PhoneSection> = buckets
+        .into_iter()
+        .rev()
+        .map(|(key, (anchor, ids))| PhoneSection {
+            key: Some(key),
+            anchor: Some(anchor),
+            ids,
+        })
+        .collect();
+    if !undated.is_empty() {
+        sections.push(PhoneSection {
+            key: None,
+            anchor: None,
+            ids: undated,
+        });
+    }
+    sections
+}
+
+/// A section's heading: the handoff's year, `November 2026`, or `Monday, November 30, 2026`.
+fn phone_section_title(level: PhoneZoom, anchor: Option<i64>) -> String {
+    let Some(seconds) = anchor else {
+        return tl!("Unknown").to_owned();
+    };
+    let at = sortlens_meta::civil_time(seconds);
+    let year = crate::format::year(at.year);
+    match level {
+        PhoneZoom::Years | PhoneZoom::All => year,
+        PhoneZoom::Months => crate::i18n::fmt("{month} {year}", &[("month", tl!(month_key(at.month as u32))), ("year", &year)]),
+        PhoneZoom::Days => crate::i18n::fmt(
+            "{weekday}, {month} {day}, {year}",
+            &[
+                ("weekday", weekday_name(seconds)),
+                ("month", tl!(month_key(at.month as u32))),
+                ("day", &crate::format::count(at.day as u64)),
+                ("year", &year),
+            ],
+        ),
+    }
+}
+
+/// A section's count line, the handoff's `1 item`/`2 items` with the reader's own digits.
+fn phone_section_subtitle(count: usize) -> String {
+    let digits = crate::format::count(count as u64);
+    if count == 1 {
+        crate::i18n::fmt("{n} item", &[("n", &digits)])
+    } else {
+        crate::i18n::fmt("{n} items", &[("n", &digits)])
+    }
+}
+
+/// The inputs a date-sectioned plan depends on. A rebuild pages the filtered library once, so
+/// anything that does not move the sections leaves the plan alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PhoneSectionsKey {
+    filter: Filter,
+    sort: Sort,
+    level: PhoneZoom,
+    count: usize,
+    columns: usize,
+    cell: u32,
+}
+
+/// One painted line of the sectioned grid: a heading, or a row of cells in a section.
+#[derive(Debug, Clone, PartialEq)]
+struct PhoneSectionRow {
+    top: f32,
+    height: f32,
+    section: usize,
+    /// `None` for a heading; otherwise the first cell's index in the section and how many there are.
+    cells: Option<(usize, usize)>,
+}
+
+/// A date-sectioned layout, cached until its inputs change.
+#[derive(Debug, Default, Clone)]
+pub struct PhoneSections {
+    key: Option<PhoneSectionsKey>,
+    sections: Vec<PhoneSection>,
+    rows: Vec<PhoneSectionRow>,
+    total: f32,
+}
+
+impl PhoneSections {
+    /// Rebuild only when an input changed: a library of fifty thousand photographs must not be
+    /// bucketed on every frame, and the paging is the expensive part, not the paint.
+    fn prepare(&mut self, engine: &Engine, filter: &Filter, sort: Sort, level: PhoneZoom, columns: usize, cell: f32, gap: f32) {
+        let key = PhoneSectionsKey {
+            filter: filter.clone(),
+            sort,
+            level,
+            count: engine.count(filter),
+            columns: columns.max(1),
+            cell: cell.round() as u32,
+        };
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        let photos = photos_with_dates(engine, filter, sort, key.count);
+        let sections = phone_date_sections(&photos, level);
+        let mut rows = Vec::new();
+        let mut top = 0.0;
+        for (index, section) in sections.iter().enumerate() {
+            if index > 0 {
+                top += PHONE_SECTION_GAP;
+            }
+            rows.push(PhoneSectionRow {
+                top,
+                height: PHONE_SECTION_HEADER,
+                section: index,
+                cells: None,
+            });
+            top += PHONE_SECTION_HEADER;
+            let mut first = 0;
+            while first < section.ids.len() {
+                let count = key.columns.min(section.ids.len() - first);
+                rows.push(PhoneSectionRow {
+                    top,
+                    height: cell + CAPTION + gap,
+                    section: index,
+                    cells: Some((first, count)),
+                });
+                top += cell + CAPTION + gap;
+                first += count;
+            }
+        }
+        self.total = top;
+        self.rows = rows;
+        self.sections = sections;
+        self.key = Some(key);
+    }
+}
+
+/// Every filtered photograph and the date its bucket uses, in the grid's own order.
+///
+/// The handoff resolves a capture date as EXIF, then the file's modification time, then the
+/// database's add time; the engine keeps the first two on the record, so a photograph with neither
+/// is the handoff's `Unknown` bucket rather than a guess from today.
+fn photos_with_dates(engine: &Engine, filter: &Filter, sort: Sort, count: usize) -> Vec<(PhotoId, Option<i64>)> {
+    const CHUNK: usize = 2048;
+    let mut photos = Vec::with_capacity(count);
+    let mut offset = 0;
+    while offset < count {
+        let page = engine.page(filter, sort, offset, CHUNK.min(count - offset));
+        if page.photos.is_empty() {
+            break;
+        }
+        photos.extend(page.photos.iter().map(|photo| (photo.id, photo.captured.or(photo.modified))));
+        offset += page.photos.len();
+    }
+    photos
+}
+
 /// How many cells fit across a width, and how wide each one ends up.
 ///
 /// Kept pure because this is the whole of "density": the setting names a minimum cell, and the grid divides
@@ -7095,6 +7342,130 @@ fn justified_grid(
     grid_rect
 }
 
+/// The phone's date-sectioned lattice: one 36-point heading per civil bucket, then its cells.
+///
+/// The handoff paints the same shape for `years`/`months`/`days` (`PhotoGrid.tsx`'s
+/// `renderSectionHeader`): the heading is the date, the count rides at the far end, and the cells
+/// below are the ordinary lattice. Only rows intersecting the viewport are painted, so a library of
+/// fifty thousand photographs still scrolls at the cost of the twenty on screen.
+fn phone_section_grid(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &mut UiState,
+    engine: &mut Engine,
+    thumbs: &mut Thumbnails,
+    filter: &Filter,
+    actions: &mut Vec<Action>,
+    requests: &mut CellRequests,
+) -> Rect {
+    let gap = t.grid_gap;
+    let (columns, cell) = phone_cell(state, ui.available_width(), gap, state.density.min_cell());
+    let level = state.phone_zoom;
+    // Taken for the paint so the plan's borrow does not meet the mutable engine a gesture needs;
+    // put back whether the paint finished or not, so nothing is lost on an early return.
+    let mut plan = std::mem::take(&mut state.phone_sections);
+    plan.prepare(engine, filter, state.sort, level, columns, cell, gap);
+    state.cell_rects.clear();
+    let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
+    let mut grid_rect = Rect::NOTHING;
+    let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let output = scroll.show_viewport(ui, |ui, viewport| {
+        grid_rect = ui.max_rect();
+        ui.set_height(plan.total);
+        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+        let first = plan.rows.partition_point(|row| row.top + row.height < viewport.min.y);
+        if let Some(row) = plan.rows.get(first) {
+            // One jump instead of one `add_space` per skipped heading: the height above the
+            // viewport is known from the plan.
+            ui.add_space(row.top);
+        }
+        for row in &plan.rows[first.min(plan.rows.len())..] {
+            if row.top > viewport.max.y {
+                break;
+            }
+            match row.cells {
+                None => phone_section_heading(ui, t, level, &plan.sections[row.section]),
+                Some((first_cell, count)) => {
+                    ui.horizontal(|ui| {
+                        for id in &plan.sections[row.section].ids[first_cell..first_cell + count] {
+                            let Some(photo) = engine.photo(*id) else {
+                                continue;
+                            };
+                            let selected = state.selection.contains(*id);
+                            let response = photo_cell(ui, t, photo, selected, cell, CAPTION, thumbs);
+                            painted_rects.push((*id, response.rect));
+                            cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            }
+        }
+    });
+    state.phone_viewport = Some(output.inner_rect);
+    state.phone_scroll = Some((
+        output.state.clamped_offset().y,
+        (output.content_size.y - output.inner_rect.height()).max(0.0),
+    ));
+    state.cell_rects = painted_rects;
+    state.phone_sections = plan;
+    grid_rect
+}
+
+/// One section heading: the date at the reading start, the count at the far end.
+fn phone_section_heading(ui: &mut Ui, t: &Tokens, level: PhoneZoom, section: &PhoneSection) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PHONE_SECTION_HEADER), Sense::hover());
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(12.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 8.0;
+    row.label(
+        RichText::new(phone_section_title(level, section.anchor))
+            .size(17.0)
+            .strong()
+            .color(t.text),
+    );
+    let count = phone_section_subtitle(section.ids.len());
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.label(RichText::new(count).size(12.0).color(t.text_muted));
+    });
+}
+
+/// The height of the phone's four-chip zoom bar, in points.
+pub const PHONE_ZOOM_HEIGHT: f32 = 34.0;
+
+/// The handoff's `ZoomBar`: four equal chips over the phone's Library, the chosen one filled.
+///
+/// The chips sit above the filter strip rather than under it: which dates are shown is a shape of
+/// the whole grid, while a keyword narrows it — the handoff draws the bar at the top of the
+/// library for the same reason. Choosing a level is session state, never saved.
+fn phone_zoom_bar(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PHONE_ZOOM_HEIGHT), Sense::hover());
+    let chip = rect.width() / PhoneZoom::ALL.len() as f32;
+    for (index, level) in PhoneZoom::ALL.iter().enumerate() {
+        let slot = Rect::from_min_size(
+            pos2(rect.left() + chip * index as f32 + 2.0, rect.top() + 3.0),
+            vec2(chip - 4.0, rect.height() - 6.0),
+        );
+        let response = ui
+            .interact(slot, ui.scope_id().with(("phone-zoom", index)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let selected = state.phone_zoom == *level;
+        if selected {
+            ui.painter().rect_filled(slot, t.corner(), t.selection);
+        }
+        let colour = if selected { t.text } else { t.text_muted };
+        ui.painter()
+            .text(slot.center(), Align2::CENTER_CENTER, level.label(), t.font(11.5), colour);
+        a11y::label_widget(ui, &response, egui::Role::Button, level.label(), selected);
+        if response.clicked() {
+            state.phone_zoom = *level;
+        }
+    }
+}
+
 fn grid(
     ui: &mut Ui,
     t: &Tokens,
@@ -7118,16 +7489,25 @@ fn grid(
     // A pinch's step lands before either layout reads the count, so the grid the release shows is
     // the grid the gesture asked for on the same frame. The count it walks from is the one this
     // frame would paint without the gesture: the density's answer until a pinch chooses.
-    if on_phone(state) {
+    // The handoff only lets a pinch or a range drag change the lattice while the library is at
+    // `all` (`TimelineGallery.tsx`'s `zoomLevel === 'all'` guards): the grouped levels follow the
+    // handoff's own cover grid, whose columns a pinch may not move, and a painted range would
+    // cross headings the finger never selected.
+    let flat = !on_phone(state) || state.phone_zoom == PhoneZoom::All;
+    if on_phone(state) && flat {
         let painted = phone_cell(state, ui.available_width(), t.grid_gap, state.density.min_cell()).0;
         phone_pinch_gesture(ui, state, painted);
     }
     let mut requests = CellRequests::default();
-    let grid_rect = match state.grid_mode {
-        GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
-        GridMode::Justified => justified_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
+    let grid_rect = if !flat {
+        phone_section_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests)
+    } else {
+        match state.grid_mode {
+            GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
+            GridMode::Justified => justified_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
+        }
     };
-    if on_phone(state) {
+    if on_phone(state) && flat {
         phone_drag_update(ui, state, engine, filter);
     }
     // A held phone drag owns the pointer for its whole paint. The press origin can slide off its
@@ -34861,6 +35241,9 @@ mod tests {
     #[test]
     fn the_phones_open_page_stands_the_bar_and_grid_out_of_the_tree() {
         let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-page-modal");
+        // The test harness may run this test on a thread a language test left Arabic on; the names
+        // below are the English catalogue's, and the shell is pinned to English to read them.
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
         // The host read the phone's light/dark setting, so the page offers to follow it.
         state.system_appearance = true;
 
@@ -34892,6 +35275,11 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell);
         assert_eq!(state.view, View::Library, "the covered cell does not open the viewer");
         assert!(state.settings_open, "and neither tap closes the page");
+        // A covered tap may land on a control of the page itself, and the settings page's language
+        // radios now sit where the moved grid's cells were: a tap there may choose a language, which
+        // is the page working, not the shell leaking. The closing frame speaks English again so the
+        // names below are the ones this test reads.
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
 
         // Closing the page puts the shell back, so modal is not the same as gone.
         let close = middle(&page, "Close");
@@ -35902,6 +36290,139 @@ mod tests {
         assert_eq!(phone_pinch_columns(3, f32::NAN), None, "a broken reading moves nothing");
         assert_eq!(phone_grid_step(5), Some(5), "a stored step is one this build can paint");
         assert_eq!(phone_grid_step(7), None, "a count that is not a step is not a grid");
+    }
+
+    /// The handoff's civil buckets: years, months and days newest first, the undated last, and the
+    /// headings its `formatMonthTitle`/`formatDayTitle` paint over each section.
+    #[test]
+    fn the_phones_date_sections_follow_the_handoffs_buckets() {
+        // The headings are the English catalogue's; a language test may have left this harness
+        // thread on another tongue, so the test speaks its own.
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        // 2026-11-30 10:00, 2026-11-17 10:00 and 2026-10-31 10:00 UTC, plus a second photograph on
+        // the first day so a bucket holds more than one.
+        const NOV_30: i64 = 1_796_032_800;
+        const NOV_17: i64 = 1_794_909_600;
+        const OCT_31: i64 = 1_793_440_800;
+        let photos = [
+            (PhotoId(1), Some(NOV_30)),
+            (PhotoId(2), Some(NOV_17)),
+            (PhotoId(3), Some(OCT_31)),
+            (PhotoId(4), None),
+            (PhotoId(5), Some(NOV_30 + 7_200)),
+        ];
+
+        let years = phone_date_sections(&photos, PhoneZoom::Years);
+        assert_eq!(years.len(), 2, "one year and the undated bucket");
+        assert_eq!(years[0].key, Some(2026));
+        assert_eq!(
+            years[0].ids,
+            vec![PhotoId(1), PhotoId(2), PhotoId(3), PhotoId(5)],
+            "within a bucket the grid's own order is kept"
+        );
+        assert_eq!(years[1].key, None, "undated photographs bucket last");
+
+        let months = phone_date_sections(&photos, PhoneZoom::Months);
+        assert_eq!(
+            months.iter().map(|section| section.key).collect::<Vec<_>>(),
+            vec![Some(202611), Some(202610), None],
+            "newest month first, undated last"
+        );
+        assert_eq!(months[0].ids, vec![PhotoId(1), PhotoId(2), PhotoId(5)]);
+
+        let days = phone_date_sections(&photos, PhoneZoom::Days);
+        assert_eq!(
+            days.iter().map(|section| section.key).collect::<Vec<_>>(),
+            vec![Some(20261130), Some(20261117), Some(20261031), None]
+        );
+        assert_eq!(days[0].ids, vec![PhotoId(1), PhotoId(5)], "two photographs on the same day");
+
+        assert_eq!(phone_section_title(PhoneZoom::Years, Some(NOV_30)), "2026");
+        assert_eq!(phone_section_title(PhoneZoom::Months, Some(NOV_30)), "November 2026");
+        assert_eq!(
+            phone_section_title(PhoneZoom::Days, Some(NOV_30)),
+            "Monday, November 30, 2026",
+            "the handoff's weekday, month, day and year"
+        );
+        assert_eq!(phone_section_title(PhoneZoom::Days, None), "Unknown");
+        assert_eq!(phone_section_subtitle(1), "1 item");
+        assert_eq!(phone_section_subtitle(2), "2 items");
+    }
+
+    /// The phone's zoom bar paints the handoff's four levels, and each dated level heads its grid
+    /// with the bucket's date and item count instead of painting a second screen of covers.
+    ///
+    /// `TimelineGallery.tsx` defaults to `all` and only pinches or paints a range there; the
+    /// catalogue's month names and the new singular/plural rows carry the headings.
+    #[test]
+    fn the_phones_zoom_bar_sections_the_library_by_year_month_and_day() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-zoom-sections");
+        // The headings below are English; this test must not inherit another language test's thread.
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), state.sort, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        engine
+            .set_captured(&[
+                (ids[0], Some(1_796_032_800)),         // 2026-11-30 10:00 UTC, Monday
+                (ids[1], Some(1_794_909_600)),         // 2026-11-17 10:00 UTC, Tuesday
+                (ids[2], Some(1_796_032_800 + 7_200)), // the same Monday, at noon
+            ])
+            .expect("capture dates");
+        // The strip's own All Photos chip would share the zoom bar's last name, and this test taps
+        // that name; a person can put the strip away, so the frames start without it.
+        state.filters_open = false;
+        // Three across, so a bucket's row count tells the sections apart: the width's own answer is
+        // two at the comfortable density, where All and Years would both paint two rows.
+        state.grid_mode = GridMode::Square;
+        state.phone_columns = Some(3);
+
+        let (all, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for chip in ["Years", "Months", "Days", "All Photos"] {
+            assert!(says(&all, chip), "the zoom bar offers {chip}: {:?}", spoken_labels(&all));
+        }
+        assert_eq!(state.phone_zoom, PhoneZoom::All, "a phone opens on the handoff's flat level");
+        assert!(label_at(&all, "November 2026").is_none(), "All is still the flat lattice");
+        assert_eq!(phone_rows(&state), vec![3], "three cells on one row");
+
+        let (years, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&all, "Years"));
+        assert_eq!(state.phone_zoom, PhoneZoom::Years);
+        assert!(says(&years, "Years"), "the chosen chip stays named");
+        assert!(
+            !word_rects(&years, "2026").is_empty(),
+            "the year heading: {:?}",
+            spoken_labels(&years)
+        );
+        assert!(!word_rects(&years, "3 items").is_empty(), "its item count");
+        assert_eq!(phone_rows(&state), vec![3], "the year's three cells share a row");
+
+        let (months, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&years, "Months"));
+        assert_eq!(state.phone_zoom, PhoneZoom::Months);
+        assert!(label_at(&months, "November 2026").is_some(), "the month heading");
+        assert!(!word_rects(&months, "3 items").is_empty());
+        assert!(word_rects(&months, "2026").is_empty(), "the bare year heading is gone");
+
+        let (days, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&months, "Days"));
+        assert_eq!(state.phone_zoom, PhoneZoom::Days);
+        assert!(label_at(&days, "Monday, November 30, 2026").is_some(), "the day heading");
+        assert!(label_at(&days, "Tuesday, November 17, 2026").is_some());
+        assert!(!word_rects(&days, "2 items").is_empty(), "Monday holds two");
+        assert!(!word_rects(&days, "1 item").is_empty(), "Tuesday holds one");
+        assert_eq!(phone_rows(&state), vec![2, 1], "Monday's pair above Tuesday's cell");
+
+        let (flat, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&days, "All Photos"));
+        assert_eq!(state.phone_zoom, PhoneZoom::All);
+        assert!(
+            label_at(&flat, "Monday, November 30, 2026").is_none(),
+            "the flat lattice has no headings"
+        );
+        assert_eq!(phone_rows(&state), vec![3], "all three cells in one row again");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A chosen column count paints the phone's square grid at that step, and the density paints

@@ -722,6 +722,13 @@
 	lens	เลนส์
 	keyword	คำค้น
 	Months	เดือน
+	Years	ปี
+	Days	วัน
+	Unknown	ไม่ทราบ
+	{n} item	{n} รายการ
+	{n} items	{n} รายการ
+	{month} {year}	{month} {year}
+	{weekday}, {month} {day}, {year}	{weekday} {day} {month} {year}
 	Nothing dated yet	ยังไม่มีอะไรมีวันที่
 	Busiest month	เดือนที่คึกคักที่สุด
 	Busiest day	วันที่คึกคักที่สุด

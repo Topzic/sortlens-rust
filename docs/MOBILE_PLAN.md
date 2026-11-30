@@ -118,9 +118,11 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `sortlens_library_grid_view`; `utils/grouping.ts` names the four zoom levels
     (`years`/`months`/`days`/`all`) and gives each section a `<n> item(s)` subtitle. Evidence is
     source reading only; no handoff build was run and no owner data or credentials were read.
-    Parity matrix (handoff → Rust phone today): a month-section timeline with 36-pt headers → none; the
-    phone paints one flat lattice of local photographs (`grid`/`square_grid` in `crates/ui/src/shell.rs`)
-    with no date sections (gap, M4); a right-edge scrubber with a position count and a relative date → none
+    Parity matrix (handoff → Rust phone today): a month-section timeline with 36-pt headers → the phone
+    buckets by year, month and day under 36-point headings with the handoff's `<n> item(s)` subtitles,
+    newest first and undated last, while `All` stays the flat lattice (`phone_section_grid` in
+    `crates/ui/src/shell.rs`, landed 2026-11-30, the M4 progress below); a right-edge scrubber with a
+    position count and a relative date → none
     on the phone — the viewer carries the relative date, the grid carries no count (gap, M4); 2–6 persisted
     columns from a pinch → the phone walks the handoff's ladder (6/5/4/3/2) one step per two-finger gesture,
     committed on the release past `1.12` or under `0.88` and kept by the host in its settings file (landed
@@ -133,7 +135,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     runs, tap ticks and the held drag landed 2026-11-30, as did the held drag's edge auto-scroll (partial);
     pull-to-refresh and load-more → the phone's `More` has `Reload library`/`Load more photos` and no
     pull gesture (partial); an offline-folder banner → the phone badges each missing cell and paints no
-    banner (partial); the four zoom levels → the phone has none of them (gap, M4). Because this screen's
+    banner (partial); the four zoom levels → the phone offers all four, the dated ones sectioned
+    (landed 2026-11-30, the M4 progress below). Because this screen's
     source is its server, its audit says nothing about how the local library pages; that is the phone's own
     `photos_page` cursor, recorded under M3 above.
   - **The timeline's held-drag range audited (2026-11-30).** `TimelineGallery.tsx` arms one
@@ -148,8 +151,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     **Mapped here:** the drag, its in-mode hold, the add/remove baseline, the empty-run exit, the
     selection's overflow page and the 88-point edge scroll ship as `phone_drag`/
     `phone_paint_range`/`phone_drag_update`/`phone_edge_scroll` in `crates/ui/src/shell.rs`; the
-    pinch ladder (the timeline's four zoom levels) remains unported (partial, known). Evidence is
-    source reading only; no handoff build was run.
+    pinch ladder and the four zoom levels landed 2026-11-30, and the live rubber-band scale and the
+    scrubber remain (partial, M4). Evidence is source reading only; no handoff build was run.
   - **The album hierarchy audited (2026-11-29): `albums.tsx` is a server-backed directory, and its album
     detail is the grid.** `ios-app/app/(tabs)/albums.tsx` (766 lines) is the Albums tab. Its data is the
     handoff server: `load()` awaits `api.listCollections()`, `api.listFolders()`, `api.listTags({limit: 40})`
@@ -1843,9 +1846,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   snapshot`, `cargo xtask deny` and `cargo xtask mobile` (both phone targets, with
   `ANDROID_HOME` pointed at the installed SDK), all exit 0. Not run: `cargo xtask
   screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure) and a real-device or simulated
-  held-finger pass. **Still open:** the timeline's four zoom levels (its pinch ladder) and the rest
-  of M4. Next: M4's zoom ladder — audit `TimelineGallery`'s level state and pinch against the
-  handoff source, then land one level per test.
+  held-finger pass. **Still open:** the timeline's live rubber-band scale and its position scrubber,
+  and the rest of M4. Next: the four levels, then those two.
 - **Progress (2026-11-30, M4's zoom ladder, the pinch half): a pinch steps the phone grid one column
   at a time.** The half of the last M4 entry's next step that needs no new translations. The audit of
   `ios-app/src/components/TimelineGallery.tsx` (786–813, 841–865), `utils/gridViewPrefs.ts` and
@@ -1880,6 +1882,42 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   handoff's four zoom levels (sectioned date buckets), its live rubber-band scale under the fingers, its
   scroll re-anchor to the photo under the pinch, and the position scrubber. Next: the four levels, one per
   test, after the twelve month names join the six catalogues.
+- **Progress (2026-11-30, M4's zoom ladder, the four levels): the phone's Library offers the handoff's
+  Years/Months/Days/All Photos, and the dated levels head the lattice with their buckets.** The audit of
+  `ios-app/src/utils/grouping.ts` (`ZoomLevel`, `groupImages` 56–102, `formatMonthTitle`,
+  `formatDayTitle`), `components/ZoomBar.tsx`'s four chips, `defaultZoomLevel = 'all'` and
+  `components/PhotoGrid.tsx`'s 36-point section heading with its `<n> item(s)` subtitle is the evidence.
+  `crates/ui/src/shell.rs` now carries `PhoneZoom` (`Years`, `Months`, `Days`, `All`; `All` is
+  the default), the four-chip `phone_zoom_bar` over the phone Library above the filter strip, and
+  `PhoneSections`/`phone_date_sections`: the filtered library is paged once per change of filter, sort,
+  level, count or column geometry, and `Photo.captured.or(modified)` is bucketed by civil year (`2026`),
+  month (`2026-11`, headed `November 2026`) or day (`2026-11-30`, headed `Monday, November 30, 2026`),
+  newest first with undated photographs in a final `Unknown` bucket. `phone_section_grid` paints a
+  36-point heading per bucket — the date at the reading start, `1 item`/`2 items` at the far end — then
+  the ordinary lattice; `All` still paints the flat grid the app has always opened on. The level is
+  session state, as the handoff's `useState` is; the pinch and the held range drag only move the lattice
+  at `All`, matching `TimelineGallery.tsx`'s `zoomLevel === 'all'` guards. The six catalogues gained
+  `Years`, `Days`, `Unknown`, `{n} item`, `{n} items`, `{month} {year}` and
+  `{weekday}, {month} {day}, {year}` (Arabic's day title puts the day before the month and uses its own
+  comma). Red first: `the_phones_zoom_bar_sections_the_library_by_year_month_and_day` failed at
+  "three cells on one row" with `[2, 1]` because the comfortable density paints two cells, not three —
+  the test's geometry assumption, not the sections — and it now pins three columns, so the row counts say
+  what each level buckets rather than what the density happens to be. The whole suite then caught the
+  page-modal test's covered tap landing on the settings page's language radios now that the chip row
+  moved the grid's cells down, which is the page working rather than the shell leaking; that test pins
+  English before its closing frame. Tests:
+  `the_phones_date_sections_follow_the_handoffs_buckets` (year/month/day keys and descending order,
+  undated last, input order inside a bucket, both titles and both counts) and the paint test above (all
+  four chips reachable by name, `All` flat, each level's heading and count painted, the day buckets' 2+1
+  cells, and back to `All`). Gates this tick: all 351 `sortlens-ui` unit tests, `cargo fmt --all
+  --check`, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo xtask ci`,
+  `cargo xtask snapshot`, `cargo xtask a11y`, `cargo xtask docs` and `cargo xtask mobile` (both
+  phone targets), all exit 0 (`cargo xtask deny` now runs here: advisories, bans, licenses and
+  sources all ok; this slice changes no dependency or lockfile). Not run:
+  `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure) and a real-device
+  pass, which a simulator screenshot does not substitute for. **Still open in M4:** the handoff's live
+  rubber-band scale under the fingers, its scroll re-anchor to the photo under the pinch, and the
+  position scrubber.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1938,13 +1976,15 @@ catalog and opening the grid with that kind as its only filter (M0 and M5 above)
 Places and login audits landed 2026-11-30** (M0 above): the album page's `People` row cannot be
 backed — the list is server face groups and `crates/engine`/`crates/core` have no faces — and
 `login.tsx` is a username/password gate over the handoff's plaintext server, so neither ships before
-M8. **Next: the timeline's four zoom levels** (M4) — `years`/`months`/`days`/`all` sections over date
-buckets, with the handoff's month headers and `<n> item(s)` subtitles (`utils/grouping.ts`,
-`components/PhotoGrid.tsx`), landed one level per test; the pinch's column ladder — the ladder half of
-that same M4 step — landed 2026-11-30 (the M4 progress above). The levels are a slice of their own
-because the month and day titles need the twelve month names in all six catalogues first. The
-server client and its login and People screens follow M8's transport and credential storage, not
-before it.
+M8. **The timeline's four zoom levels landed 2026-11-30** (M4) — the phone Library's four chips,
+the `years`/`months`/`days` date buckets with the handoff's 36-point headings and `<n> item(s)`
+subtitles, and `All` still the flat grid and the default (the M4 progress above); the pinch's column
+ladder — the ladder half of that same M4 step — landed the same day. **Next: M4's position scrubber** —
+land it from the `TimelineScrubber.tsx` audit above (the 36-point thumb, `HIDE_MS`, the
+`1,234 / 5,678` caption with its date and the two edge labels) with its own test — then the live
+rubber-band scale under the fingers and the scroll re-anchor to the photo under a pinch. The month and day titles now have their rows in all six catalogues, so no translation is a
+prerequisite. The server client and its login and People screens follow M8's transport and credential
+storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer

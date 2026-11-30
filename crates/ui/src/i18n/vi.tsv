@@ -681,6 +681,13 @@
 	lens	ống kính
 	keyword	từ khóa
 	Months	Tháng
+	Years	Năm
+	Days	Ngày
+	Unknown	Không rõ
+	{n} item	{n} mục
+	{n} items	{n} mục
+	{month} {year}	{month} {year}
+	{weekday}, {month} {day}, {year}	{weekday}, {day} {month}, {year}
 	Nothing dated yet	Chưa có gì có ngày
 	Busiest month	Tháng bận rộn nhất
 	Busiest day	Ngày bận rộn nhất

@@ -681,6 +681,13 @@
 	lens	عدسة
 	keyword	كلمة مفتاحية
 	Months	الأشهر
+	Years	سنوات
+	Days	أيام
+	Unknown	غير معروف
+	{n} item	{n} عنصر
+	{n} items	{n} عناصر
+	{month} {year}	{month} {year}
+	{weekday}, {month} {day}, {year}	{weekday}، {day} {month} {year}
 	Nothing dated yet	لا صور مؤرَّخة بعد
 	Busiest month	أكثر شهر
 	Busiest day	أكثر يوم
