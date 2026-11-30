@@ -5323,11 +5323,24 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
             );
         }
     }
+    // The handoff's viewer names the photograph under the position: its place when the library's
+    // own gazetteer knows one, and its date or relative stamp otherwise. The gazetteer is a file
+    // read on the first frame that has a GPS fix to look up, then cached by stamp in
+    // `places::Names`; a library without one simply falls through to the date.
+    let place = photo.location.and_then(|at| {
+        let file = engine.places_file();
+        state
+            .places_names
+            .for_file(file.as_deref())
+            .and_then(|names| places::place_label(names, at))
+            .map(|place| place.name.clone())
+    });
+    let caption = phone_viewer_caption(&photo, place.as_deref(), unix_now());
     // The strips are painted after the picture, so they sit on it. A control inside them claims its
     // click; a tap on the picture between them toggles the whole layer.
     let mut on_chrome = false;
     if state.photo_chrome {
-        on_chrome |= photo_top_strip(ui, t, state, engine, id, area);
+        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref());
         if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area) {
             state.selection.replace(next);
             state.photo_zoom = 1.0;
@@ -5464,11 +5477,49 @@ fn phone_zoom_toggle(state: &mut UiState, area: Rect, fitted: Rect, focus: Pos2)
     state.photo_pan = phone_pan_for(area, fitted, state.photo_zoom, state.photo_pan);
 }
 
-/// The viewer's top strip: back, the frame's position, and one overflow.
+/// The viewer's date-and-place line, from the handoff's `viewerChromeLabels` (viewer.tsx 178–226).
+///
+/// A place the library's gazetteer names is the title and the stamp is the subtitle; a photograph
+/// with no named place shows the date and time instead. The handoff asks its Mac server to
+/// reverse-geocode a GPS fix and names a weekday in the two-to-six-day window; this build has no
+/// server client and no weekday table in the six catalogues, so it reads the local gazetteer and
+/// prints the localised date in that window. Both differences are recorded in
+/// `docs/MOBILE_PLAN.md` rather than papered over.
+fn phone_viewer_caption(photo: &Photo, place: Option<&str>, now: i64) -> Option<String> {
+    match (place, photo.captured) {
+        (Some(place), Some(captured)) => Some(format!("{place} · {}", phone_stamp(captured, now))),
+        (Some(place), None) => Some(place.to_owned()),
+        (None, Some(captured)) => Some(crate::format::date_time(captured)),
+        (None, None) => None,
+    }
+}
+
+/// The handoff's relative stamp: today, yesterday, or the localised date.
+fn phone_stamp(captured: i64, now: i64) -> String {
+    // A day is a UTC day: the engine stores capture times as UTC civil times and every other date
+    // in the shell is written that way, so the word and the date under it cannot disagree.
+    match now.div_euclid(86_400) - captured.div_euclid(86_400) {
+        0 => crate::i18n::fmt("Today {time}", &[("time", &crate::format::time(captured))]),
+        1 => crate::i18n::fmt("Yesterday {time}", &[("time", &crate::format::time(captured))]),
+        _ => crate::format::date(captured),
+    }
+}
+
+/// Seconds since the Unix epoch, for the viewer's relative stamp.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// The viewer's top strip: back, the frame's position, the handoff's date-or-place line, and one
+/// overflow.
 ///
 /// Returns whether a control in the strip claimed the pointer, so the picture's own tap-to-toggle
 /// does not fire underneath a thumb that meant Back or More.
-fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, id: PhotoId, area: Rect) -> bool {
+fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, id: PhotoId, area: Rect, caption: Option<&str>) -> bool {
     let filter = state.filter();
     let position = engine.position(&filter, state.sort, id);
     let strip = Rect::from_min_max(
@@ -5519,24 +5570,56 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         claimed = true;
     }
 
-    // The position sits between the two controls, measured so it never paints under either.
-    if let Some((index, total)) = position {
-        let text = crate::i18n::fmt(
+    // The position and the date-or-place line sit between the two controls, measured so neither
+    // paints under either. One line centres when the other has nothing to say.
+    let centre = Rect::from_min_max(
+        pos2(back_rect.right() + 8.0, strip.top() + 3.0),
+        pos2(more_rect.left() - 8.0, strip.bottom() - 3.0),
+    );
+    let position = position.map(|(index, total)| {
+        crate::i18n::fmt(
             "{position} of {total}",
             &[("position", &format_count(index as u64)), ("total", &format_count(total as u64))],
-        );
-        let label = Rect::from_min_max(
-            pos2(back_rect.right() + 8.0, strip.center().y - 18.0),
-            pos2(more_rect.left() - 8.0, strip.center().y + 18.0),
-        );
+        )
+    });
+    let mut rows = 0;
+    if position.is_some() {
+        rows += 1;
+    }
+    if caption.is_some() {
+        rows += 1;
+    }
+    let line = |row: usize| {
+        let height = 18.0;
+        let top = centre.center().y - (rows as f32 * height) / 2.0 + row as f32 * height;
+        Rect::from_min_max(pos2(centre.left(), top), pos2(centre.right(), top + height))
+    };
+    if let Some(text) = &position {
+        let label = line(0);
         let response = ui.allocate_rect(label, Sense::hover());
-        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
         ui.painter().text(
             label.center(),
             Align2::CENTER_CENTER,
             text,
             t.font(12.0),
             Color32::from_white_alpha(235),
+        );
+    }
+    if let Some(caption) = caption {
+        // The handoff truncates its pill to the room left between the corner controls; the
+        // position keeps its own node, so a long place name cannot swallow it.
+        let text = truncate(caption, (centre.width() / 5.4) as usize);
+        let row = if position.is_some() { 1 } else { 0 };
+        let label = line(row);
+        let response = ui.allocate_rect(label, Sense::hover());
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        ui.painter().text(
+            label.center(),
+            Align2::CENTER_CENTER,
+            text,
+            t.font(10.5),
+            Color32::from_white_alpha(200),
         );
     }
 
@@ -34862,6 +34945,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The viewer's centre names the photograph the way the handoff's `viewerChromeLabels` does:
+    /// a place when the library's gazetteer has one, with today and yesterday in relative words, and
+    /// the local date and time when it has none. The two recorded differences are pinned here too:
+    /// the two-to-six-day window prints the date rather than a weekday, and "today" is a UTC day,
+    /// like every other date in the shell.
+    #[test]
+    fn the_viewers_caption_is_the_handoffs_date_and_place_line() {
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        // The relative templates isolate their value for right-to-left text; compare the words.
+        let plain = |text: &str| -> String { text.chars().filter(|ch| !matches!(ch, '\u{2068}' | '\u{2069}')).collect() };
+        let now = 1_795_284_000; // 2026-11-21 18:00 UTC
+        let mut photo = sample_photo(1, "IMG_0001.jpg", 0);
+
+        photo.captured = Some(1_795_271_520); // 2026-11-21 14:32 UTC
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · Today 14:32"
+        );
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, None, now).expect("a caption")),
+            "2026-11-21 14:32"
+        );
+
+        photo.captured = Some(1_795_165_500); // 2026-11-20 09:05 UTC
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · Yesterday 09:05"
+        );
+
+        photo.captured = Some(1_794_996_000); // 2026-11-18 10:00 UTC: the handoff says "Wednesday 10:00"
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · 2026-11-18"
+        );
+
+        photo.captured = Some(1_795_341_600); // 2026-11-22 10:00 UTC: a future date is still a date
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton · 2026-11-22"
+        );
+
+        photo.captured = None;
+        assert_eq!(
+            plain(&phone_viewer_caption(&photo, Some("Brighton"), now).expect("a caption")),
+            "Brighton"
+        );
+        assert_eq!(phone_viewer_caption(&photo, None, now), None, "nothing to say, no line");
+    }
+
     /// A viewer's chrome is the picture's guest: tap to call it, tap to send it away, and it leaves
     /// on its own after a few seconds; the filmstrip it brings is where the next photograph is chosen.
     ///
@@ -34908,6 +35040,10 @@ mod tests {
         // inside right-to-left text; compare the words without those marks.
         let plain = |text: &str| -> String { text.chars().filter(|ch| !matches!(ch, '\u{2068}' | '\u{2069}')).collect() };
 
+        // A photograph's date is the top strip's second line. Pin an old one so the assertion holds
+        // whatever the wall clock says; a photo with no place shows the exact date and time.
+        engine.set_captured(&[(ids[0], Some(1_795_271_520))]).expect("capture date");
+
         let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let cell = spoken_node(&grid, "IMG_0001.jpg")
             .and_then(egui::accesskit::Node::bounds)
@@ -34930,12 +35066,16 @@ mod tests {
             first_spoken.iter().any(|label| label == "IMG_0002.jpg"),
             "the bottom strip is a filmstrip: {first_spoken:?}"
         );
+        assert!(
+            first_spoken.iter().any(|label| label == "2026-11-21 14:32"),
+            "the top strip names the photograph's date under its position: {first_spoken:?}"
+        );
 
         // One tap on the photograph itself stands the strips down; the picture and its name remain.
         let picture = pos2(PHONE_CONTENT.center().x, 420.0);
         let (hidden, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
         let hidden_spoken: Vec<String> = spoken_labels(&hidden).iter().map(|label| plain(label)).collect();
-        for gone in ["Back to the grid", "1 of 3", "More", "IMG_0002.jpg"] {
+        for gone in ["Back to the grid", "1 of 3", "More", "IMG_0002.jpg", "2026-11-21 14:32"] {
             assert!(
                 !hidden_spoken.iter().any(|label| label == gone),
                 "{gone} is not painted once the strips fade: {hidden_spoken:?}"

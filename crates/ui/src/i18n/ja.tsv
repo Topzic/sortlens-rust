@@ -1203,3 +1203,5 @@
 	{n} Memories	{n} 思い出
 	Personal picks	あなたへのピック
 	For You shows keywords used on at least {n} photos, and memories when available.	{n} 枚以上の写真で使われたキーワードと、思い出を表示します。
+	Today {time}	今日 {time}
+	Yesterday {time}	昨日 {time}

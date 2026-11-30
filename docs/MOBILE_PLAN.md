@@ -1635,6 +1635,41 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
    handoff's server `exif_date` param, and every section reads the local catalog because the phone's
    server client is M8 work. Next: People & Places, which needs face groups the engine does not have
    (per the M0 audit); the server client follows its M8 transport work.
+- **Progress (2026-11-30, M2's viewer): the top strip names the date and the place under the
+  position.** The audit is `ios-app/app/viewer.tsx`: `viewerChromeLabels` (178–226) builds the
+  pill, `placeById`'s effect (929–960) asks the Mac's `api.reverseGeocode` for a GPS fix and joins
+  `[place.title, place.subtitle.split(',')[0]]` with ` - `, and the pill (1425–1457) is a
+  `Pressable` that calls `openInfo`. Its rule, exactly: today and yesterday are
+  `Today {time}` / `Yesterday {time}`; two to six days old is the long weekday and the time;
+  older is the long date; a place is the first line and the relative stamp the second, and without
+  a place the pill is the short date over the time. The phone's viewer now paints that line under
+  `{position} of {total}` in `photo_top_strip` (`crates/ui/src/shell.rs`), through
+  `phone_viewer_caption`: a photo with a place and a capture time reads `{place} · {stamp}`, a
+  place alone reads `{place}`, a time alone reads `format::date_time`, and neither paints
+  nothing. The stamp is `Today`/`Yesterday` through `crate::i18n::fmt` over the new
+  `format::time`, otherwise the localised short date. The place comes from the library's own
+  offline gazetteer (`engine.places_file` → `state.places_names.for_file` →
+  `places::place_label`), not a network lookup, so a photo whose GPS the file does not name falls
+  back to its date. `format::time_in` and two new catalogue keys (`Today {time}`,
+  `Yesterday {time}`) have rows in all six catalogues. Tests:
+  `the_viewers_caption_is_the_handoffs_date_and_place_line` pins a wall clock and exercises the
+  today, yesterday, older, future, place-only and empty cases;
+  `the_phones_viewer_strips_fade_and_a_thumb_pages` pins `IMG_0001.jpg`'s capture time, reads
+  `2026-11-21 14:32` under `1 of 3`, and checks it leaves with the strips.
+  **Still gaps, by the audit:** the handoff's pill is tappable to Info and this line is a label
+  (Info stays under `More`); the 2–6-day window prints the date, not a weekday, because the six
+  catalogues have no weekday names; the no-place fallback is one line (`2026-11-21 14:32`) rather
+  than short date over time; the clock is the app's 24-hour one, not the phone's locale; a photo
+  with neither date nor place paints no line rather than the handoff's `Photo`; and "today" is a
+  UTC day, like every other date in the shell. Gates this tick: the two new tests (the strip one was
+  also run red with the caption disabled, and failed on the missing date), 339 `sortlens-ui` tests,
+  `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny`, `cargo xtask mobile` (both targets),
+  `cargo xtask docs` and `cargo xtask a11y` each exit 0. The opt-in `cargo xtask screenshots` was run
+  and failed: with `CRAFT_FONTS_DIR` unset the painter falls back to system fonts, 25 of its 30 scenes
+  (including ones this slice does not touch) differed from the committed frames, and one scene
+  panicked in epaint's font code; its `.new.png`/`.diff.png` output is not committed. Next: the People
+  & Places audit (`people.tsx`, `login.tsx`), then the viewer's remaining polish (tap-to-Info, weekday
+  names), the grid's drag-to-extend selection, and M8's transport.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -1661,7 +1696,10 @@ zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-29** —
 `Select` starts a run, a tap ticks or unticks, the bar counts it and exports it, and `Cancel`, Escape or the
 system back drops it; drag-to-extend remains (the M2 progress above). **(8) done 2026-11-29** — an open
 page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back
-itself, so nothing behind it is reachable (the M2 progress above). **The album hierarchy's audit landed
+itself, so nothing behind it is reachable (the M2 progress above). **(9) done 2026-11-30** — the top
+strip names the photograph under the position, as the handoff's `viewerChromeLabels` does: the local
+gazetteer's place and a today/yesterday/date stamp when the file has GPS, or the date and time when it
+has none (the M2 progress above). **The album hierarchy's audit landed
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
 collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
@@ -1678,9 +1716,11 @@ above). **The album page's `Utilities` rows landed 2026-11-29** — the handoff'
 Recents, Picks and Recycling Bin as the app's `Insights`, `Cull`, `Rated`, `Recents`, `Picks` and
 `Rejects` (M0 and M5 above). **The album page's `Media Types` rows landed 2026-11-30** — the
 handoff's Photos, RAW and Videos as the engine's three `MediaKind`s, each row counting the local
-catalog and opening the grid with that kind as its only filter (M0 and M5 above). **Next: People &
-Places**, which waits on the face groups the engine does not have; the server client follows its M8
-transport work, not before it.
+catalog and opening the grid with that kind as its only filter (M0 and M5 above). **Next: the People &
+Places audit** (`people.tsx` and `login.tsx`) before deciding whether a row can be backed without the
+face groups the engine does not have; the viewer's remaining polish is a tap-to-Info on the date line
+and weekday names, the grid's drag-to-extend selection, and the server client follows its M8 transport
+work, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1696,8 +1736,8 @@ M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.ts
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
 2026-11-29, and the places screen and stats joined them with their phone pages the same day; the album
 page's Keywords chips, `Utilities` rows and `Media Types` rows landed 2026-11-29/30 (M5 above), and the
-server client and the album page's remaining server-only section — People & Places — are what is still to
-audit.
+People & Places screen is the next audit, with the album page's other server-only sections and the server
+client after it.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

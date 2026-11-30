@@ -3240,8 +3240,23 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     fmt and the full `cargo xtask ci`. Open: review progress, Space Freed, weekday, peak-year and
     per-format/byte-split cards (the Mac's server-side tables this engine lacks), pull-to-refresh and
     top-10 `Show All`, and a real-device VoiceOver pass (M10).
-  - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
-    Keywords), its create/upload/auto-upload menu and the server client; running the targets on a device (a machine with the
+  - **Shipped 2026-11-30 (the viewer's date and place line; M2 slice 9):** `photo_top_strip` in
+    `crates/ui/src/shell.rs` now paints the handoff's `viewerChromeLabels` line under the position:
+    `phone_viewer_caption` names the library gazetteer's place, then "Today"/"Yesterday" and the
+    time, or the localised date; a photo with no place and a capture time reads the localized
+    `date_time`. The place is read from `places.txt` through `engine.places_file()` and
+    `state.places_names`, never a network reverse-geocode. `format::time`/`time_in` are new, and
+    `Today {time}`/`Yesterday {time}` have rows in all six catalogues. Tests:
+    `the_viewers_caption_is_the_handoffs_date_and_place_line` and the extended
+    `the_phones_viewer_strips_fade_and_a_thumb_pages` (pins a capture time and reads the date under
+    `1 of 3`). Open: the line is a label, not a tap to Info; the 2–6-day window prints the date, not
+    a weekday; the clock is the app's 24-hour one; "today" is a UTC day. Gates: 339 `sortlens-ui`
+    tests, `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask deny` and `cargo xtask mobile`. The
+    opt-in screenshots gate failed under the unset `CRAFT_FONTS_DIR` (25 of 30 scenes, none of them the
+    viewer, and a font panic), so no baseline was updated.
+  - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
+    the server client; the viewer's date line is not yet a tap to Info and the 2–6-day window names no
+    weekday; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the

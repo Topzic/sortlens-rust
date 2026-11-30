@@ -146,10 +146,19 @@ pub(crate) fn date_time(seconds: i64) -> String {
 
 /// [`date_time`] in an explicit style.
 pub(crate) fn date_time_in(style: &Style, seconds: i64) -> String {
+    format!("{} {}", date_in(style, seconds), time_in(style, seconds))
+}
+
+/// A clock time: `14:32`, `١٤:٣٢`.
+pub(crate) fn time(seconds: i64) -> String {
+    time_in(current(), seconds)
+}
+
+/// [`time`] in an explicit style.
+pub(crate) fn time_in(style: &Style, seconds: i64) -> String {
     let at = sortlens_meta::civil_time(seconds);
     format!(
-        "{} {}:{}",
-        date_in(style, seconds),
+        "{}:{}",
         digits_in(style, at.hour.unsigned_abs(), 2),
         digits_in(style, at.minute.unsigned_abs(), 2)
     )
@@ -308,6 +317,9 @@ mod tests {
         assert_eq!(date_time_in(style("vi"), seconds), "03/10/2026 04:00");
         assert_eq!(date_time_in(style("zh-TW"), seconds), "2026/10/03 04:00");
         assert_eq!(date_time_in(style("ar"), seconds), "٠٣/١٠/٢٠٢٦ ٠٤:٠٠");
+        // The time on its own is the same clock, written with the same digits.
+        assert_eq!(time_in(style("en"), seconds), "04:00");
+        assert_eq!(time_in(style("ar"), seconds), "٠٤:٠٠");
         // A date on its own is the same day, written the same way, with the time left off.
         assert_eq!(date_in(style("en"), seconds), "2026-10-03");
         assert_eq!(date_in(style("ja"), seconds), "2026/10/03");
