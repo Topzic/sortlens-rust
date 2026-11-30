@@ -1225,3 +1225,4 @@
 	Friday	星期五
 	Saturday	星期六
 	{weekday} {time}	{weekday} {time}
+	Move {n} reject(s) ({bytes}) to the Trash?	要將 {n} 張排除的照片（{bytes}）移到垃圾桶嗎？

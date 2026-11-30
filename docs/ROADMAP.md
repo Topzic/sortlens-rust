@@ -2280,8 +2280,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `1,234 / 5,678` caption over the relative date, the newest and oldest month at the ends, revealed by
     movement and hidden 1.1 s later), and that Library now stretches under a pinch at the handoff's
     clamped 0.78–1.28 live scale, eases back over 350 ms, and re-scrolls by the photograph that was
-    at the top when a committed step changes the column count. M4's implementation is complete; its
-    on-device pass over the four levels, the pinch and the scrubber is still open. The
+    at the top when a committed step changes the column count, and its review now asks a second time
+    before `Apply` moves a reject to the Trash (the first tap opens a question naming the count and
+    bytes, `Cancel` returns to the mode choice, and `Tag only` still applies in one tap) and reopens a
+    session restored from a previous run on the frame it stopped at with its staged decisions. M4's
+    implementation is complete; its on-device pass over the four levels, the pinch and the scrubber is
+    still open, and M6's stats half follows. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.

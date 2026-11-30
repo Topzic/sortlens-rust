@@ -488,6 +488,16 @@ impl DeleteMode {
         }
     }
 
+    /// Whether an Apply in this mode would move a reject off the disk, so it needs its own answer.
+    ///
+    /// Decision 3: a destructive operation needs an explicit confirmation. `TagOnly` writes the
+    /// catalog and leaves every file where it is, and a Trash batch with no rejects moves nothing,
+    /// so neither asks twice; only a Trash batch with rejects does.
+    #[must_use]
+    pub fn moves_files(self, rejects: usize) -> bool {
+        self == Self::Trash && rejects > 0
+    }
+
     /// The engine's mode.
     pub fn mode(self) -> sortlens_cull::trash::Mode {
         match self {
@@ -1315,6 +1325,8 @@ pub struct UiState {
     pub delete_mode: DeleteMode,
     /// Whether the Apply confirmation is showing.
     pub apply_open: bool,
+    /// Whether the Apply page is asking its second, destructive question.
+    pub apply_confirm: bool,
     /// Whether the rejects bin is showing.
     pub deleted_open: bool,
     /// Whether the library health dialog is showing.
@@ -1550,6 +1562,7 @@ impl UiState {
             cull_more_open: false,
             delete_mode: DeleteMode::Trash,
             apply_open: false,
+            apply_confirm: false,
             deleted_open: false,
             health_open: false,
             export_open: false,
@@ -2394,7 +2407,13 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
         return true;
     }
     if state.apply_open {
-        state.apply_open = false;
+        // The destructive step is one deeper: Escape steps back to the mode choice before it closes
+        // the page, so one back never discards the scope a person was reading.
+        if state.apply_confirm {
+            state.apply_confirm = false;
+        } else {
+            state.apply_open = false;
+        }
         return true;
     }
     if state.shortcuts_open {
@@ -15399,6 +15418,9 @@ fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engin
             });
     }
     state.apply_open = open && !close;
+    if !state.apply_open {
+        state.apply_confirm = false;
+    }
 }
 
 /// What a cull batch's Apply would do, on the desktop window and the phone's page alike.
@@ -15412,6 +15434,12 @@ fn apply_body(
     bytes: u64,
     close: &mut bool,
 ) {
+    // A batch that would move files asks its own question first (decision 3): the mode choice below
+    // is the scope, and the next step is the answer that actually takes them off the disk.
+    if state.apply_confirm {
+        apply_confirm_body(ui, state, t, engine, rejects, bytes, close);
+        return;
+    }
     ui.label(RichText::new(apply_count_line(rejects, picks, bytes)).size(13.0).strong());
     ui.add_space(6.0);
     ui.label(RichText::new(tl!("What happens to the rejects")).size(11.0).color(t.text_muted));
@@ -15428,16 +15456,52 @@ fn apply_body(
             .add_enabled(rejects + picks > 0, Button::new(RichText::new(tl!("Apply")).size(12.0)))
             .clicked()
         {
-            match engine.cull_apply(state.delete_mode.mode()) {
-                Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
-                Err(error) => state.notice_problem(error.to_string()),
+            // The mode travels as a value: `apply_batch` borrows the state that carries it.
+            let mode = state.delete_mode;
+            if mode.moves_files(rejects) {
+                state.apply_confirm = true;
+            } else {
+                apply_batch(state, engine, mode, close);
             }
-            *close = true;
         }
         if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
             *close = true;
         }
     });
+}
+
+/// The destructive Apply's own question, in the page's body: the count and the bytes, the disk
+/// warning, and one answer that names the move. `Cancel` only steps back to the mode choice.
+fn apply_confirm_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, rejects: usize, bytes: u64, close: &mut bool) {
+    ui.label(
+        RichText::new(crate::i18n::fmt(
+            "Move {n} reject(s) ({bytes}) to the Trash?",
+            &[("n", &format_count(rejects as u64)), ("bytes", &sortlens_core::format_bytes(bytes))],
+        ))
+        .size(13.0)
+        .strong(),
+    );
+    ui.add_space(6.0);
+    ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.button(RichText::new(DeleteMode::Trash.label()).size(12.0)).clicked() {
+            apply_batch(state, engine, DeleteMode::Trash, close);
+        }
+        if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+            state.apply_confirm = false;
+        }
+    });
+}
+
+/// Commit a cull batch and close the page it was confirmed on.
+fn apply_batch(state: &mut UiState, engine: &mut Engine, mode: DeleteMode, close: &mut bool) {
+    match engine.cull_apply(mode.mode()) {
+        Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
+        Err(error) => state.notice_problem(error.to_string()),
+    }
+    state.apply_confirm = false;
+    *close = true;
 }
 
 /// The size the picture would have at fit, which is what zoom is relative to.
@@ -27519,6 +27583,18 @@ mod tests {
         assert_eq!(apply_count_line(0, 0, 0), "0 rejects · 0 picks · 0 B");
     }
 
+    /// Only an Apply that would move files needs the second question.
+    ///
+    /// Decision 3 makes a destructive operation an explicit confirmation. `Tag only` writes the
+    /// catalog and leaves every file where it is, and a Trash batch with no rejects moves nothing,
+    /// so neither should spend a second tap; a Trash batch with rejects should.
+    #[test]
+    fn only_a_batch_that_moves_files_asks_a_second_time() {
+        assert!(DeleteMode::Trash.moves_files(2), "moving two rejects needs its own answer");
+        assert!(!DeleteMode::TagOnly.moves_files(2), "tag only never moves a file");
+        assert!(!DeleteMode::Trash.moves_files(0), "a Trash batch with no rejects moves nothing");
+    }
+
     /// The Apply dialog closes on its own Cancel. The frame captures `open` before it paints, and
     /// writing that flag back afterwards used to undo the button's click and leave the modal up over
     /// the batch receipt it had just produced (UT-C10).
@@ -27562,6 +27638,183 @@ mod tests {
         let _ = paint(&ctx, &mut state, &mut engine, vec![button(false)]);
 
         assert!(!state.apply_open, "Cancel closes the dialog it stands in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Apply asks before it moves a reject to the Trash.
+    ///
+    /// Decision 3: destructive work needs an explicit confirmation of its own. The batch page already
+    /// carried the scope (counts, the rejects' bytes, the mode choice and the changed-on-disk
+    /// warning), but its `Apply` called `cull_apply` on the first tap with `Move to the Trash`
+    /// preselected. This test holds the page to two steps: the first tap asks, `Cancel` returns to
+    /// the modes without applying, and `Tag only` — which moves nothing — still applies in one tap.
+    #[test]
+    fn the_phones_apply_asks_before_it_moves_a_reject_to_the_trash() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-apply");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [20 * index as u8, 70, 130], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        engine.begin_cull(&ids).expect("cull");
+        engine.cull_decide(Decision::Reject);
+        engine.cull_decide(Decision::Reject);
+        let rejects = [root.join("IMG_0001.jpg"), root.join("IMG_0002.jpg")];
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.apply_open = true;
+        assert_eq!(state.delete_mode, DeleteMode::Trash, "the page starts on the destructive mode");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let apply = spoken_node(&page, "Apply")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the batch page offers Apply: {:?}", spoken_labels(&page)));
+        let apply_at = pos2(((apply.x0 + apply.x1) / 2.0) as f32, ((apply.y0 + apply.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, apply_at);
+
+        assert!(state.apply_confirm, "the first Apply asks instead of moving a file");
+        assert!(state.apply_open, "the question replaces the body, not the page");
+        assert!(engine.cull().is_some(), "the session is still staged");
+        assert!(rejects.iter().all(|path| path.exists()), "no reject left the disk");
+
+        let (question, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&question);
+        assert!(
+            spoken.iter().any(|label| label.contains("2 reject(s)") && label.contains("Trash")),
+            "the question names the count and the Trash: {spoken:?}"
+        );
+        assert!(
+            spoken.iter().any(|label| label == "Move to the Trash"),
+            "its answer names the move: {spoken:?}"
+        );
+
+        // Cancel goes back to the mode choice and applies nothing; the page and the session stay.
+        let cancel = spoken_node(&question, "Cancel")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the question offers Cancel");
+        let cancel_at = pos2(((cancel.x0 + cancel.x1) / 2.0) as f32, ((cancel.y0 + cancel.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cancel_at);
+        assert!(!state.apply_confirm, "Cancel returns to the mode choice");
+        assert!(state.apply_open, "and leaves the page open");
+        assert!(engine.cull().is_some(), "nothing was applied");
+
+        // Tag only moves nothing, so it applies in one tap: the second question is about files.
+        state.delete_mode = DeleteMode::TagOnly;
+        let (tagged, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let apply = spoken_node(&tagged, "Apply")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the tag-only page still offers Apply");
+        let apply_at = pos2(((apply.x0 + apply.x1) / 2.0) as f32, ((apply.y0 + apply.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, apply_at);
+        assert!(engine.cull().is_none(), "tag only applies without a second question");
+        assert!(rejects.iter().all(|path| path.exists()), "and leaves every file on disk");
+        assert!(
+            ids[..2].iter().all(|id| engine.photo(*id).expect("photo").flag == Flag::Reject),
+            "the rejects are flagged, which is what tag only promised"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A review that outlived the app reopens on the frame it stopped at, with its staged decisions.
+    ///
+    /// The engine writes `cull-session.json` beside the catalog and restores it on the next
+    /// `Engine::open`; this pins the phone's half of M6's resume: opening `Cull` with a restored
+    /// session shows the review at its saved place, not the start screen, and Undo still walks back
+    /// into the decisions that crossed the relaunch.
+    #[test]
+    fn a_phone_review_that_outlived_the_app_reopens_where_it_stopped() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-resume");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [25 * index as u8, 80, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let ids = {
+            let mut engine = Engine::open(&dir).expect("open");
+            engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+            for _ in 0..600 {
+                if engine.poll().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let ids: Vec<PhotoId> = engine
+                .page(&Filter::default(), Sort::Natural, 0, 10)
+                .photos
+                .iter()
+                .map(|photo| photo.id)
+                .collect();
+            assert_eq!(ids.len(), 3, "the fixture's three photos");
+            engine.begin_cull(&ids).expect("cull");
+            engine.cull_decide(Decision::Pick);
+            engine.cull_decide(Decision::Reject);
+            ids
+        };
+
+        // The app's next launch: a new engine on the same directory, which restores the session.
+        let mut engine = Engine::open(&dir).expect("reopen");
+        let session = engine.cull().expect("the next launch restores the queue");
+        assert_eq!(session.current(), Some(ids[2]), "it opens on the unjudged frame");
+        assert_eq!(session.decision(ids[0]), Decision::Pick, "the pick crossed the relaunch");
+        assert_eq!(session.decision(ids[1]), Decision::Reject, "so did the reject");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.view = View::Cull;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (review, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&review);
+        assert!(
+            spoken.iter().any(|label| label == "3 of 3"),
+            "the strip names the restored place: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label.starts_with("Start culling")),
+            "a restored queue is the review, not the start screen: {spoken:?}"
+        );
+
+        // Undo reaches the decision that crossed the relaunch.
+        let undo = spoken_node(&review, "Undo")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the restored review keeps Undo: {spoken:?}"));
+        let undo_at = pos2(((undo.x0 + undo.x1) / 2.0) as f32, ((undo.y0 + undo.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, undo_at);
+        let session = engine.cull().expect("the restored session survives undo");
+        assert_eq!(session.current(), Some(ids[1]), "Undo walks back into the restored queue");
+        assert_eq!(session.decision(ids[1]), Decision::Unjudged, "and takes the reject with it");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

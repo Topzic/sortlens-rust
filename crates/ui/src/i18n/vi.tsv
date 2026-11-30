@@ -1225,3 +1225,4 @@
 	Friday	Thứ Sáu
 	Saturday	Thứ Bảy
 	{weekday} {time}	{weekday} {time}
+	Move {n} reject(s) ({bytes}) to the Trash?	Chuyển {n} ảnh bị loại ({bytes}) vào Thùng rác?

@@ -1225,3 +1225,4 @@
 	Friday	금요일
 	Saturday	토요일
 	{weekday} {time}	{weekday} {time}
+	Move {n} reject(s) ({bytes}) to the Trash?	거부한 사진 {n}장({bytes})을 휴지통으로 이동할까요?

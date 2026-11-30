@@ -2038,9 +2038,39 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   failure) and a real-device pinch pass, which a simulator screenshot does not substitute for.
   **M4's implementation is now complete** (four levels, pinch ladder, scrubber, live rubber band and
   re-anchor); what remains is the on-device M4 pass over the grid, the levels, the pinch and the
-  scrubber. Next implementable slice: M6's review session (resume and the separate confirmation
-  before a destructive apply), then its stats from source state.
+  scrubber. **M6's review session landed 2026-11-30** (the M6 progress below): the destructive Apply
+  asks its own question and a restored session reopens on its saved frame. Next implementable slice:
+  **M6's stats from actual source state**, then the on-device M4/M6 pass.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
+  - **Progress (2026-11-30, M6's review session): the batch page asks before it moves a reject to the
+    Trash, and a resumed review reopens where it stopped.** Decision 3 wants a destructive operation
+    confirmed as itself. The batch page already carried the scope — counts, the rejects' bytes, the
+    mode choice and the changed-on-disk warning — but its `Apply` called `cull_apply` on the first
+    tap with `Move to the Trash` preselected, so one thumb took the files. `crates/ui/src/shell.rs`
+    now gates that tap on `DeleteMode::moves_files` (the Trash mode **and** rejects to move, so
+    `Tag only` and a Trash batch with no rejects still apply in one tap), paints
+    `Move {n} reject(s) ({bytes}) to the Trash?` in the same page body, and applies only from that
+    question's own `Move to the Trash` answer. `Cancel` steps back to the modes with the page and the
+    staged session intact; the page's `Close` and Escape step back or close, never apply. The row is
+    in all six catalogues. Session resume was already engine-backed (`cull-session.json` beside the
+    catalog, restored by `Engine::open`); this tick pins the phone's half: a restored session opens
+    `Cull` on `3 of 3` with its staged decisions, and Undo still walks back across the relaunch.
+    `swipe.tsx` writes each decision immediately and has no Apply page, so the two-step is this
+    repo's staging rule (decision 3), not a handoff screen. Tests:
+    `only_a_batch_that_moves_files_asks_a_second_time` was red on a stub answering `false` for a
+    Trash batch with two rejects; `the_phones_apply_asks_before_it_moves_a_reject_to_the_trash` taps
+    `Apply` on the 402×874 page over a two-reject fixture and requires the question, both files and
+    the staged session before `Cancel`, then the one-tap `Tag only`; and
+    `a_phone_review_that_outlived_the_app_reopens_where_it_stopped` drops and reopens the engine.
+    Gates this tick: `cargo fmt --all -- --check`, 359 `sortlens-ui` tests, `cargo clippy -p
+    sortlens-ui --all-targets -- -D warnings`, the full `cargo xtask ci` (workspace tests and the
+    layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks),
+    `cargo xtask snapshot`, `cargo xtask mobile ios` and `cargo xtask deny` — all exit 0. Not run:
+    `cargo xtask mobile android` (this Mac's NDK still lacks `aarch64-linux-android-clang`, as earlier
+    ticks found), `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure), and a
+    simulator/device pass: this slice is pinned in the `accesskit_update` tree the iOS host consumes.
+    **Next: M6's stats from actual source state** — review progress and the Stats page read from the
+    engine's catalog rather than demo values — then the on-device M4/M6 pass.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -2108,11 +2138,11 @@ the grid paints at the handoff's clamped 0.78–1.28 live scale about its centre
 own size over 350 ms, and a committed column step re-scrolls by the photograph that was at the top
 instead of by the old pixel offset. **M4's implementation is complete; next is the on-device M4
 pass** over the grid, the four levels, the pinch and the scrubber. The month and day titles now have
-their rows in all six catalogues, so no translation is a prerequisite. With the viewer slices and M4
-done, the next implementable slice is M6's review session (resume, and the separate confirmation
-before a destructive apply) over the swipe row that already draws; its stats half follows from
-source state. The server client and its login and People screens follow M8's transport and credential
-storage, not before it.
+their rows in all six catalogues, so no translation is a prerequisite. **M6's review session landed
+2026-11-30** (the M6 progress above): the batch page asks a second time before it moves a reject to
+the Trash, and a review restored from a previous run opens on the frame it stopped at. Next is **M6's
+stats from actual source state** and the on-device M4/M6 pass. The server client and its login and
+People screens follow M8's transport and credential storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer

@@ -1226,3 +1226,4 @@
 	Friday	الجمعة
 	Saturday	السبت
 	{weekday} {time}	{weekday} {time}
+	Move {n} reject(s) ({bytes}) to the Trash?	هل تريد نقل {n} من الصور المرفوضة ({bytes}) إلى سلة المهملات؟

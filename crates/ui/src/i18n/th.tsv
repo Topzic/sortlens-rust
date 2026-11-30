@@ -1227,3 +1227,4 @@
 	Friday	วันศุกร์
 	Saturday	วันเสาร์
 	{weekday} {time}	{weekday} {time}
+	Move {n} reject(s) ({bytes}) to the Trash?	ย้ายภาพที่ถูกปฏิเสธ {n} ภาพ ({bytes}) ไปยังถังขยะหรือไม่
