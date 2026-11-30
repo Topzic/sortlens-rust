@@ -625,6 +625,23 @@ pub fn place_label(gazetteer: &sortlens_geo::Gazetteer, at: LatLon) -> Option<&s
     gazetteer.nearest(at, LABEL_KM)
 }
 
+/// A coordinate in the words this app uses for one: `33.87S 151.21E`.
+///
+/// The map's selection notice and the phone's Places page name the same place by the same words. Two
+/// spellings of one coordinate — `33.87S 151.21E` on a row and `33.87S, 151.21E` in a notice — would
+/// read as two places, and the handoff's own sheet prints the bare decimals a reader cannot tell north
+/// from south by. Written once so they cannot drift.
+#[must_use]
+pub fn coordinate_label(at: LatLon) -> String {
+    format!(
+        "{}{} {}{}",
+        crate::format::decimal(at.lat.abs(), 2),
+        if at.lat >= 0.0 { 'N' } else { 'S' },
+        crate::format::decimal(at.lon.abs(), 2),
+        if at.lon >= 0.0 { 'E' } else { 'W' }
+    )
+}
+
 /// What the notice says when a dot is clicked.
 ///
 /// Written as one function so the two forms cannot drift: a named dot says where it is by name and a coordinate, an
@@ -633,13 +650,7 @@ pub fn place_label(gazetteer: &sortlens_geo::Gazetteer, at: LatLon) -> Option<&s
 /// digits; English is byte-identical to the sentence this function used to build.
 #[must_use]
 pub fn selection_notice(count: usize, at: LatLon, name: Option<&str>) -> String {
-    let coordinates = format!(
-        "{}{} {}{}",
-        crate::format::decimal(at.lat.abs(), 2),
-        if at.lat >= 0.0 { 'N' } else { 'S' },
-        crate::format::decimal(at.lon.abs(), 2),
-        if at.lon >= 0.0 { 'E' } else { 'W' }
-    );
+    let coordinates = coordinate_label(at);
     let digits = crate::i18n::count(count as u64);
     match name {
         Some(name) => crate::i18n::fmt(
@@ -1196,6 +1207,18 @@ mod tests {
 
     fn at(lat: f64, lon: f64) -> LatLon {
         LatLon::new(lat, lon).expect("a place")
+    }
+
+    /// A coordinate is spelled once, so the map's notice and the phone's page cannot name two places.
+    #[test]
+    fn a_coordinate_reads_the_same_in_a_notice_and_on_a_page() {
+        let sydney = at(-33.8688, 151.2093);
+        assert_eq!(coordinate_label(sydney), "33.87S 151.21E");
+        assert_eq!(coordinate_label(at(50.8225, -0.1372)), "50.82N 0.14W");
+        assert!(
+            selection_notice(2, sydney, None).contains("33.87S 151.21E"),
+            "the notice borrows the same words"
+        );
     }
 
     #[test]

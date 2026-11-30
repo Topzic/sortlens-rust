@@ -1271,6 +1271,15 @@ pub struct UiState {
     /// the reference app's own tab leads with. The phone keeps four destinations in its bar, so
     /// `More` opens this page and the page stands the shell down like every other phone page.
     pub phone_albums: bool,
+    /// Whether the phone's Places page is up: the library's located places, grouped the way the
+    /// handoff's map clusters its pins. A 402-point screen has no map viewport worth pinching at, so
+    /// the page lists what the map would cluster and opens one place's photographs instead of
+    /// painting the desktop map and its footer over the phone.
+    pub phone_places: bool,
+    /// The place the Places page has open under its list, as the cluster's centre. A centre is
+    /// stable across frames while a cluster's members are re-derived every frame; `None` is the
+    /// closed list with every row showing only its count.
+    pub phone_place: Option<sortlens_geo::LatLon>,
     /// The searches the phone has run, newest first, the way the handoff's recentSearches.ts
     /// keeps them: trimmed, a repeated query moved to the front instead of duplicated, and capped at
     /// RECENT_SEARCHES_MAX. The host loads and saves them through its settings file, so they
@@ -1441,6 +1450,8 @@ impl UiState {
             focus_search: false,
             phone_search: false,
             phone_albums: false,
+            phone_places: false,
+            phone_place: None,
             recent_searches: Vec::new(),
             palette_anchor: None,
             profiles: Profiles::default(),
@@ -1792,11 +1803,22 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.right_open = false;
     }
     state.narrow = narrow;
+    // A window that narrows while the map is up becomes the phone's Places page rather than the
+    // desktop map squeezed into a column: the page is what a phone has of that destination, and it
+    // is the map's own place grouping, not a second feature. Set before the shell is stood down, so
+    // the first narrow frame already paints the page instead of the map behind it.
+    if narrow && state.view == View::Places {
+        state.view = View::Library;
+        state.phone_places = true;
+        state.phone_place = None;
+    }
     if !narrow {
         // A window that grows past the phone has the bar's own field again, so the screen it needed
         // goes away rather than hiding a desktop behind a phone-only sheet.
         state.phone_search = false;
         state.phone_albums = false;
+        state.phone_places = false;
+        state.phone_place = None;
     }
     // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
     // opening search, growing past the phone, or a back gesture puts the mode away. The run itself
@@ -2054,6 +2076,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.phone_albums {
         phone_albums_page(ui, state, t, engine);
     }
+    // The Places page, likewise: the desktop map is not squeezed into a phone, and the page paints
+    // nothing on a desktop window even if its flag outlived the phone's width.
+    if state.phone_places {
+        phone_places_page(ui, state, t, engine, thumbs);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -2133,6 +2160,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || moved
         || (state.photo_info_open && photo_mode(state))
         || state.phone_albums
+        || state.phone_places
         || state.tag_edit.is_some()
         || state.quit_open
         || state.settings_open
@@ -2215,6 +2243,15 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.about_open {
         state.about_open = false;
+        return true;
+    }
+    // The Places page's open place is its own sheet: back leaves the place's photographs before it
+    // leaves the page, the way the handoff's cluster sheet closes over its map.
+    if state.phone_places && state.phone_place.take().is_some() {
+        return true;
+    }
+    if state.phone_places {
+        state.phone_places = false;
         return true;
     }
     if state.phone_albums {
@@ -7688,6 +7725,15 @@ fn collection_created_notice(name: &str) -> String {
 /// Returns `false` when the destination cannot open, so a tab does not paint itself selected for a view
 /// that did not open. The notice already says why.
 fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
+    // Places is a map on a desktop and a page on a phone. Both name the library's located
+    // photographs, but a 402-point screen gets the list of the places the map would cluster rather
+    // than its tiles, footer and pan gestures. Every way in — `More`, the palette, a key — lands
+    // on the same page.
+    if view == View::Places && state.narrow {
+        state.phone_places = true;
+        state.phone_place = None;
+        return true;
+    }
     // The second pane belongs to Compare and nowhere else. Leaving it closes it, so `compare` and the
     // open view cannot disagree about whether a compare is on screen.
     if view != View::Compare {
@@ -14504,6 +14550,178 @@ fn albums_heading(ui: &mut Ui, t: &Tokens, title: &str, count: usize) {
     ui.add_space(2.0);
 }
 
+/// The zoom the phone groups its places at.
+///
+/// The handoff clusters its pins in screen space — 75-point cells over the visible region, at most 80
+/// markers, densest first — so its grouping follows the map's own zoom. A phone page has no viewport
+/// to cluster against, so it groups at one fixed zoom instead: at zoom 9 a 64-pixel cell is about
+/// 0.18 degrees of longitude, a town and the ground around it. That is the scale a person calls a
+/// place, and it is why a library shot in one city is a few rows rather than one country-sized row.
+const PHONE_PLACES_ZOOM: u8 = 9;
+
+/// One row of the phone's Places page: the photographs that share a cell at PHONE_PLACES_ZOOM.
+struct PhonePlace {
+    /// Where the cluster's photographs average out to — the handoff's cluster centre, and the row's
+    /// key across frames.
+    centre: sortlens_geo::LatLon,
+    /// The name the library's own places.txt gives this point, when it gives one.
+    name: Option<String>,
+    /// The photographs in the cluster, in Engine::places' order (densest cluster first).
+    members: Vec<PhotoId>,
+}
+
+/// The phone's Places page: the places the desktop map would draw as pins.
+///
+/// The handoff's places.tsx is a full-screen server map whose clustering groups its images into
+/// 75-point cells, whose pins carry a cover thumbnail and a count (54 points for one photograph, 62
+/// for a cluster, capped at 99+), and whose multi-photo pin opens a sheet of the cluster's
+/// photographs. The phone keeps the grouping and the sheet and drops the map canvas: the desktop map
+/// on a 402-point screen is its own footer, style menu and consent dialog against a strip of glass.
+/// A row is a place; a tap opens that place's photographs in three columns; a photograph opens the
+/// viewer. The page is reached through More's Places destination and stands the shell down like
+/// every other phone page.
+fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.phone_places;
+    let mut selected = state.phone_place;
+    let mut opened = None;
+    // The names are read before the page paints: the body closes over the rows, and a gazetteer read
+    // inside it would borrow the state that dialog_page already holds.
+    let names = state.places_names.for_file(engine.places_file().as_deref());
+    let rows: Vec<PhonePlace> = engine
+        .places(PHONE_PLACES_ZOOM)
+        .into_iter()
+        .map(|cluster| PhonePlace {
+            centre: cluster.centre,
+            name: names
+                .and_then(|names| places::place_label(names, cluster.centre))
+                .map(|place| place.name.clone()),
+            members: cluster.members,
+        })
+        .collect();
+    // A library that changed under the page can leave the open centre gone: the page then lists
+    // every place closed rather than claiming an open one with no row to close.
+    if selected.is_some_and(|centre| !rows.iter().any(|row| row.centre == centre)) {
+        selected = None;
+    }
+    dialog_page(ui, t, tl!("Places"), "phone_places", &mut open, |ui| {
+        places_page_body(ui, t, engine, thumbs, &rows, &mut selected, &mut opened);
+    });
+    state.phone_places = open;
+    state.phone_place = if open { selected } else { None };
+    if let Some(id) = opened {
+        // A photograph is why the page exists: tapping one closes the page and opens the viewer on
+        // it, the way the handoff's cluster sheet pushes the viewer over the map.
+        state.selection.replace(id);
+        state.phone_places = false;
+        state.phone_place = None;
+        open_detail(state);
+    }
+}
+
+/// The Places page's body: one row per place, and the open place's photographs under it.
+fn places_page_body(
+    ui: &mut Ui,
+    t: &Tokens,
+    engine: &Engine,
+    thumbs: &mut Thumbnails,
+    rows: &[PhonePlace],
+    selected: &mut Option<sortlens_geo::LatLon>,
+    opened: &mut Option<PhotoId>,
+) {
+    if rows.is_empty() {
+        ui.add_space(36.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(tl!("No photo has a location yet")).size(14.0).color(t.text_muted));
+            ui.add_space(6.0);
+        });
+        hint(
+            ui,
+            t,
+            tl!(
+                "A camera records where it was in the file's EXIF. Photos taken with location services off, or stripped by another tool, do not have one."
+            ),
+        );
+        return;
+    }
+    ui.label(RichText::new(photos_sentence(engine.geotagged())).size(13.0).color(t.text_muted));
+    ui.add_space(8.0);
+    for row in rows {
+        let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
+        let count = photos_sentence(row.members.len());
+        let expanded = *selected == Some(row.centre);
+        if nav_row(ui, t, crate::icons::Icon::Pin, &title, &count, expanded).clicked() {
+            *selected = if expanded { None } else { Some(row.centre) };
+        }
+        if !expanded {
+            continue;
+        }
+        ui.add_space(6.0);
+        if row.name.is_some() {
+            // A named place says both where it is and what it is called: the handoff's sheet prints
+            // the coordinate under its count, and a row titled with a name alone would hide it.
+            let coordinates = places::coordinate_label(row.centre);
+            let line = ui.label(RichText::new(&coordinates).size(10.5).color(t.text_faint));
+            a11y::announce(ui, &line, &coordinates);
+        }
+        places_grid(ui, t, engine, thumbs, &row.members, opened);
+        ui.add_space(10.0);
+    }
+}
+
+/// One place's photographs: three columns of square thumbnails, as the handoff's cluster sheet lays
+/// them out (three columns, a 6-point gap), each one a control that opens that frame.
+fn places_grid(ui: &mut Ui, t: &Tokens, engine: &Engine, thumbs: &mut Thumbnails, members: &[PhotoId], opened: &mut Option<PhotoId>) {
+    const COLUMNS: usize = 3;
+    const GAP: f32 = 6.0;
+    let cell = ((ui.available_width() - GAP * (COLUMNS as f32 - 1.0)) / COLUMNS as f32)
+        .floor()
+        .max(1.0);
+    for chunk in members.chunks(COLUMNS) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for id in chunk {
+                let Some(photo) = engine.photo(*id) else {
+                    // A photograph that vanished between the frame's grouping and this cell keeps the
+                    // grid's shape rather than shifting every picture after it.
+                    let (rect, _) = ui.allocate_exact_size(vec2(cell, cell), Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, t.thumb_bg);
+                    continue;
+                };
+                let (rect, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                match thumbs.get(ui.ctx(), photo, GRID_SIZE) {
+                    Some(texture) => {
+                        egui::Image::new(texture)
+                            .fit_to_exact_size(vec2(cell, cell))
+                            .paint_at(ui, Rect::from_min_size(rect.min, vec2(cell, cell)));
+                    }
+                    None => {
+                        ui.painter().rect_filled(rect, 0.0, t.thumb_bg);
+                    }
+                }
+                a11y::label_widget(ui, &response, egui::Role::Button, &a11y::describe_photo(photo), false);
+                if response.clicked() {
+                    *opened = Some(*id);
+                }
+            }
+        });
+        ui.add_space(GAP);
+    }
+}
+
+/// One photograph or several, in the interface language's own plural.
+fn photos_sentence(n: usize) -> String {
+    let digits = format_count(n as u64);
+    if n == 1 {
+        crate::i18n::fmt("{n} photo", &[("n", &digits)])
+    } else {
+        crate::i18n::fmt("{n} photos", &[("n", &digits)])
+    }
+}
+
 /// The viewer's Info sheet: the facts, keywords, suggestions and histogram the desktop footer
 /// paints under the photograph, on a page of the phone's own.
 ///
@@ -18009,6 +18227,138 @@ mod tests {
             ],
         );
         assert!(!state.phone_albums, "Escape puts the page away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Places page lists the places the desktop map would cluster, opens one place's
+    /// photographs, and opens a photograph in the viewer.
+    ///
+    /// The handoff's places.tsx is the reference: its clustering groups the map's pins into
+    /// screen-space cells, and a cluster's sheet lists the photographs that share one. A phone here
+    /// has no map viewport to cluster against, so the page groups at one town-scale zoom; what a
+    /// person reads — and what this test reads — is the same either way: a place by name or
+    /// coordinate, with how many photographs it holds.
+    #[test]
+    fn the_phones_places_page_lists_locations_and_opens_one_photograph() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places");
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("SYDNEY_1.jpg", -33.8688, 151.2093),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        std::fs::copy(fixture.jpeg("NOWHERE_1.jpg", [10, 20, 30], 48, 32), root.join("NOWHERE_1.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.all_photos().len(), 4);
+        assert_eq!(engine.geotagged(), 3, "three of the four carry a location");
+        assert_eq!(engine.places(PHONE_PLACES_ZOOM).len(), 2, "two towns are two rows");
+        // The library's own gazetteer names one of them: the page borrows the map's naming rather
+        // than inventing a second one, so Brighton reads by name and Sydney by coordinate.
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+        assert!(state.phone_places, "the row opens the page");
+        assert!(state.phone_place.is_none(), "every place starts closed");
+        assert!(says(&page, "Places"), "the page is named: {:?}", spoken_labels(&page));
+        assert!(
+            says(&page, "3 photos"),
+            "it counts the located photographs: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Brighton, 2 photos"),
+            "Brighton is named and counted: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "33.87S 151.21E, 1 photo"),
+            "Sydney is another: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            !says(&page, "Library"),
+            "the page stands the bar and grid down: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(!says(&page, "NOWHERE_1.jpg"), "a photograph without a location is not on the page");
+
+        // A tap opens that place's two photographs, and only those.
+        let brighton = middle(&page, "Brighton, 2 photos");
+        let (expanded, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, brighton);
+        assert!(state.phone_place.is_some(), "the row is the open place");
+        assert!(
+            says(&expanded, "BRIGHTON_1.jpg"),
+            "its photographs are listed: {:?}",
+            spoken_labels(&expanded)
+        );
+        assert!(says(&expanded, "BRIGHTON_2.jpg"));
+        assert!(
+            !says(&expanded, "SYDNEY_1.jpg"),
+            "another place's photograph stays out: {:?}",
+            spoken_labels(&expanded)
+        );
+        assert!(says(&expanded, "50.82N 0.14W"), "the named place still says where it is");
+
+        // Back leaves the place's photographs before it leaves the page.
+        let escape = vec![
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let (collapsed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape);
+        assert!(state.phone_places, "the page is still up");
+        assert!(state.phone_place.is_none(), "the place closed");
+        assert!(!says(&collapsed, "BRIGHTON_1.jpg"), "its photographs went with it");
+
+        // Reopened, a photograph opens the viewer on that frame and puts the page away.
+        let (expanded, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, brighton);
+        let (viewer, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&expanded, "BRIGHTON_1.jpg"));
+        assert!(!state.phone_places, "the viewer replaces the page");
+        assert_eq!(state.view, View::Detail);
+        let opened = state.selection.primary().expect("a photograph is selected");
+        let photo = engine.photo(opened).expect("the photograph");
+        assert!(photo.path().ends_with("BRIGHTON_1.jpg"), "the right frame: {}", photo.path());
+        assert!(says(&viewer, "BRIGHTON_1.jpg"), "the viewer names it: {:?}", spoken_labels(&viewer));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

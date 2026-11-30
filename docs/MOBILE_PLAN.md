@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) joined them the same day, but For You, places, stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, and the places screen (`places.tsx`) joined them with its phone page on 2026-11-29; stats, the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; the phone stores the token in its settings file. LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -67,7 +67,7 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   label, status). The grid's selection semantics are audited under decision 6's (7) entry below. The
   album/folder grid route's filter and source behavior and the Library tab's `TimelineGallery` date
   sections are audited in the next two bullets; the album hierarchy is audited in the one after them, and
-  search ranking, For You, places, stats, the data model, the backend protocol, settings and migration are
+  search ranking, stats, the data model, the backend protocol, settings and migration are
   still unaudited. This screen is what decision 6's viewer is
   matched against.
   - **The album/folder grid route audited (2026-11-29).** `ios-app/app/grid.tsx` is the
@@ -230,6 +230,59 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     can name what comes next; and a memory opens the phone's own filtered viewer instead of a
     per-card session, which is this phone's already-audited viewer behavior.
 
+  - **The places screen audited (2026-11-29): `places.tsx` is a server map whose clustering is
+    screen-space, not geographic.** `ios-app/app/places.tsx` (530 lines) is a full-screen
+    `react-native-maps` `MapView` over `api.getMapImages({ collection_id, folder_ids })` (184–186), so
+    its scope is the collection or folder it was opened with, and it is a route of its own rather than
+    a tab. Loading is a centred `ActivityIndicator`, a failed load prints the error's own
+    message, and a library with no locations reads `No geotagged photos yet` over a tinted `Close`
+    that calls `router.back()` (315–335). The initial region is the payload's bounding box with its
+    span ×1.35 and floored at 0.08° per axis, and a photo opened from its Info sheet starts on that
+    photo at 0.06° (203–226); the top-left is a 40-pt `GlassCircleButton` close, the top-right a
+    two-button glass stack — map style and locate — whose menu is `Map`, `Satellite`, `Hybrid` with a
+    checkmark on the current one (347–430). From Info the screen also offers `Hide Nearby Photos` /
+    `Show Nearby Photos` (400–420). A marker is a cover thumbnail and a count: 54 pt for one
+    photograph, 62 pt for a cluster, a `99+` badge above that, anchored bottom-centre, with
+    `tracksViewChanges` switched off after 1,200 ms because custom markers left frozen make the map
+    unresponsive (38–66); the cover is an `AuthImage` with the auth headers, so a pin is the server's
+    own thumbnail.
+    **The clustering is the map's, so it moves with the viewport.** `src/utils/mapClustering.ts` (127
+    lines) is the whole of it: `CLUSTER_PX` 75, `MAX_MARKERS` 80, `MAX_CLUSTER_INPUT` 600.
+    `clusterMapImages(images, region, size)` projects each image into the viewport with that region's
+    deltas — so clustering happens in points at the current zoom — buckets by
+    `Math.max(16, radiusPx)` square cells, averages each bucket's latitudes and longitudes into its
+    centre, sorts by count and cuts at 80, keying each cluster by its first image's id and its
+    count. `prepareMapImages` keeps only the images inside the region plus a 15 % pad on every edge,
+    and when that subset exceeds 600 it samples every `ceil(n / 600)`-th image instead of clustering
+    all of them. `places.tsx` debounces a region change by 180 ms before it reclusters (271–282), so
+    panning is cheap and the pins follow the map. A one-photo cluster is not a sheet:
+    `onClusterPress` opens the viewer session over that id. A larger one sets `selectedCluster`, and
+    its `ClusterSheet` is a page-sheet `Modal` titled `{n} Item`/`{n} Items` over
+    `{lat.toFixed(4)}, {lng.toFixed(4)}`, with a close glyph and a three-column wrapped grid (`gap`
+    6, tile `(width - 32 - 12) / 3`, radius 10) of `AuthImage` tiles, each opening the viewer at the
+    tapped index (95–160, 287–299).
+    **Mapped here:** the phone's Places page is `phone_places_page` in `crates/ui/src/shell.rs`, a
+    `dialog_page` reached from `More`'s `Places` row. Every route to `View::Places` lands on it while
+    the window is narrow — `activate_view` diverts, and a window that narrows with the map up adopts
+    the page — so the desktop map is never squeezed onto a phone. It groups with
+    `engine.places(PHONE_PLACES_ZOOM)`, the engine's densest-first clusters, at a fixed zoom 9
+    (~0.18° cells) rather than in screen space, because a 402-point page has no viewport to cluster
+    against. A row's title is the library gazetteer's name when `places.txt` names the point within
+    30 km (`places::place_label`) and `places::coordinate_label` otherwise (`50.82N 0.14W`; the same
+    words the desktop's selection notice uses, extracted this tick so they cannot drift), and its
+    count is `{n} photo`/`{n} photos`. A tap opens the place: under a named row the coordinate, then
+    a three-column, 6-gap, square grid of the cluster's photographs, each a labelled button whose tap
+    selects that id and opens the viewer. Back (Escape or the host's) collapses the open place before
+    it closes the page. The empty state reuses the map's `No photo has a location yet` and its EXIF
+    sentence rather than inventing the handoff's wording. **Gaps, explicit:** there is no map canvas,
+    tile fetch, panning, pinch, style menu, locate control, consent or attribution, because the map
+    is what this page replaces on a phone and its data is the handoff's server; a place is read as a
+    row rather than seen as a cover pin; the grouping is geographic and fixed rather than
+    viewport-relative, so the same library always makes the same rows; the scope is the phone's
+    whole local library, not the collection or folder the handoff opened the map from; the 600-image
+    sample and the 80-marker cap are absent because the page groups once and scrolls; and the
+    handoff's `{first}-{count}` cluster id is not needed where the centre is the key. Nothing on this
+    path talks to a server, so M8's transport is not involved.
   - **The swipe review screen audited (2026-11-29):** `ios-app/app/swipe.tsx` is the handoff's review
     surface, and it is full-screen black. Its top row is three glass controls: a chevron-down back at the
     left, a progress pill reading
@@ -1331,7 +1384,7 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   collection to one grid cell and the folder back to three, and closes on Escape. Still M5's: search, For
   You, the handoff's server-only sections (People & Places, Media Types, Utilities, Keywords), the
   create/upload/auto-upload menu and the server semantics, each after its own audit; the phone's people
-  and places pages remain M7/M5 work.
+  page remains M7/M5 work, and M7's map canvas is not on the phone's path (its places page landed 2026-11-29).
   **Progress (2026-11-29): the phone's search screen is the handoff's Recents page, and its results
   name their count.** The audit above (`search.tsx`, `recentSearches.ts`, `SearchChromeContext.tsx`)
   is the reference. On a narrow screen with `phone_search` up, `crates/ui/src/shell.rs` now paints
@@ -1382,11 +1435,32 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   `tag_filters == ["beach"]`, an empty root and collection, and twenty grid cells. The six new
   literals (`{n} Album`, `{n} Albums`, `{n} Memory`, `{n} Memories`, `Personal picks`, and the
   empty sentence) have rows in all six catalogues.
+  **Progress (2026-11-29): the phone's Places page reads the map's clusters as rows.** The audit
+  above (`places.tsx`, `mapClustering.ts`) is the reference. On a narrow screen `More`'s `Places`
+  destination now opens `phone_places_page` in `crates/ui/src/shell.rs`, a `dialog_page` titled
+  `Places` that lists `engine.places(PHONE_PLACES_ZOOM)` — the engine's densest-first clusters,
+  grouped at a fixed town-scale zoom of 9 — each row `nav_row`'s pin, the gazetteer's name (when
+  `places.txt` names the point within `LABEL_KM`) or `places::coordinate_label`'s `50.82N 0.14W`,
+  and `{n} photo`/`{n} photos`. A tap expands the row: a named place also paints its coordinate in
+  10.5-pt faint text (as an announced label), then a three-column, 6-gap, square-tile grid of that
+  cluster's photographs, each a labelled button. A tile tap selects that photograph, closes the page
+  and opens the viewer on it; Escape first closes the expanded place and then the page, and `show()`
+  clears both flags when the window widens. `UiState::phone_places` and `UiState::phone_place` carry
+  the page and its open place (the cluster's centre, which is stable across frames), `phone_page_open`
+  stands the shell down, and `activate_view` diverts every route to `View::Places` on a phone, so the
+  desktop map is never painted at 402 points. The empty state is the shared map's `No photo has a
+  location yet` over its EXIF sentence; no new catalogue keys were needed. The red test
+  `the_phones_places_page_lists_locations_and_opens_one_photograph` first read no page at all; it now
+  builds four disposable JPEGs (two Brighton frames 0.02° apart, one Sydney, one without a location)
+  plus a `places.txt` naming Brighton, opens `More` → `Places`, reads `3 photos`,
+  `Brighton, 2 photos` and `33.87S 151.21E, 1 photo`, stands the shell down, opens Brighton to its
+  two photographs (and only those), presses Escape to collapse it, then opens `BRIGHTON_1.jpg` in
+  `View::Detail` and checks the selected id is that file. **Still M7's:** the map canvas itself —
+  tiles, attribution, consent, style menu, locate — which the phone deliberately does not paint.
   **Still M5's:** the handoff's People row (no face groups in this engine, per the M0 audit); its
   server-only sections; search thumbnails, semantic search and server-page paging, which wait on M8/M9
-  or on a local index the phone does not have yet. Next: the places page's audit (`places.tsx`; the
-  phone's `More` has no page for it yet), then stats, the album page's server-only sections and the
-  server client.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
+  or on a local index the phone does not have yet. Next: stats (`stats.tsx`), then the album page's
+  server-only sections and the server client.- [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
@@ -1418,9 +1492,11 @@ collection — and its local half now ships as the phone's `Albums` page (M0 and
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page
 and results count (M0 and M5 above). **The For You tab's audit landed 2026-11-29** —
 `for-you.tsx` is a server-backed card feed over the Mac's tags and faces, and the phone now ships the
-feed's cards, floors, subtitle and empty sentence (M0 and M5 above). **Next: the places page's audit**,
-then the album hierarchy's server-only sections (people, places, media types, keywords), stats and the
-server client.
+feed's cards, floors, subtitle and empty sentence (M0 and M5 above). **The places screen's audit landed
+2026-11-29** — `places.tsx` is a server map whose clustering is screen-space, and the phone now ships its
+places as rows, the same clusters read instead of pinned (M0 and M5 above). **Next: stats**
+(`stats.tsx`), then the album hierarchy's server-only sections (people, places, media types, keywords)
+and the server client.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
@@ -1434,8 +1510,8 @@ desktop keeps select-then-double-click. (7) now starts a multi-photo run from a 
 M0 is no longer blocked on access: the audits of `PhotoInfoSheet.tsx`, `swipe.tsx` and the album/folder
 `grid.tsx` route are in M0 above, the grid's selection semantics are in (7) here, and the Library tab's
 `TimelineGallery` and `(tabs)/albums.tsx` are now audited there too, and the search tab joined them on
-2026-11-29; For You, places, stats, the server client and the albums page's server-only sections are the
-screens still to audit.
+2026-11-29, and the places screen joined them with its phone page the same day; stats, the server client
+and the albums page's server-only sections are the screens still to audit.
 
 1. Get access to the handoff folder and do M0. In parallel only with that dependency, M1's reproducible host and safe launch are valid foundation work. Verify current files and devices first; keep the existing uncommitted `entry.rs` change and any other agent's edits intact.
    **Next (2026-11-29, after the M1 launch report):** the handoff folder still returns `ls: ~/Documents/sortlens-mac-handoff-20260504-190347-main: Operation not permitted` (macOS EPERM from macOS TCC; Python's `os.listdir` reports `[Errno 1] Operation not permitted`), so M0 remains blocked and its parity matrix stays unwritten. Done so far: (a) **the controls are in the iOS accessibility tree**; (b) **the phone's bottom bar is a fingertip row**; (c) **Search is its own phone screen**; (d) **`More`'s rows are in the iOS accessibility tree** (the M2 progress above). Next, in order: (e) the rest of M3 — **done 2026-11-28:** cancel a running export (M3 progress above); **done 2026-11-28:** the library-change observer and its `Reload library` row (M3 progress above); **done 2026-11-28:** the reload removes the previews of photos the library no longer holds, and says how many (M3 progress above); next drop a root whose directory vanished (the reinstall moved the container and left a dead one in the index) — **done 2026-11-28:** a photo that appears below the page seam is read by the newest page (M3 progress above); **done 2026-11-28:** a video is a photo the grid can show — its poster frame is one JPEG derivative, counted in the page and painted under its name (M3 progress above); **done 2026-11-28:** an import counts only the derivatives it wrote and finishes on a photo it cannot deliver, and the HEIC probe came back upright — the suspected sideways-portrait defect did not reproduce (M3 progress above); **done 2026-11-29:** the `UIFileSharingEnabled` folder is visible on a fresh install; a return scans a folder whose stamp moved, and a relaunch after termination reads the saved stamps (M3 progress above), with the guide keeping the door open (RAW waits for a disposable DNG); (f) **done 2026-11-28** — the page cursor survives a relaunch (`photos_page.rs`), and paging is now a key rather than an offset: the bridge sorts the library into one explicit (capture time, local identifier) order and resumes strictly after the photo the last page attempted, so a library edited between pages moves nothing across the seam (M3 progress above); (g) Albums, only once M5's album hierarchy exists — naming an Albums tab before then would be a placeholder; (h) **done 2026-11-29:** the phone follows the OS's own light/dark setting — `theme = "system"` is the default, the iOS host hands in a style reader and wakes the app on a trait change, and Settings offers `Match phone appearance` where the host can read it (M2 progress above); **(i) next:** make the Settings dialog walkable on iOS — it is an egui `Window`, which `accesskit_ios` publishes as one leaf, so none of its rows (this one included) reaches VoiceOver or Maestro; paint it as an anchored area on the phone the way the bell's history was, and pin the tree with a test. VoiceOver's own reading order on a real device is still M10's acceptance pass.

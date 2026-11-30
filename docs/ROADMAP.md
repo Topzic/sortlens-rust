@@ -2252,10 +2252,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
-    (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`) and the For You tab
-    (`(tabs)/for-you.tsx`), while the albums page's server-only sections, places, stats and the server
-    client remain; the phone's search screen now ships that tab's local half (Recents, clear, and the
-    results count), and its For You now ships the card feed's keyword albums and memories. The screenshots are visual evidence,
+    (`(tabs)/albums.tsx`), the Search tab (`(tabs)/search.tsx`), the For You tab
+    (`(tabs)/for-you.tsx`) and the places screen (`places.tsx`), while the albums page's server-only
+    sections, stats and the server client remain; the phone's search screen now ships that tab's local half
+    (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
+    memories, and its Places page now reads the map's clusters as rows (the map canvas remains M7). The screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
@@ -3195,8 +3196,26 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     wheels the feed and opens `Beach, 20 photos` to a twenty-cell filtered grid). Six new literals have
     rows in all six catalogues. Open: the People row (no face groups in this engine), a shuffled feed and
     per-card viewer sessions (both recorded as divergences), and a real-device VoiceOver pass (M10).
+  - **Shipped 2026-11-29 (the phone's Places page; M0 places screen):** `places.tsx` is now audited in
+    `MOBILE_PLAN.md`: a server `react-native-maps` view whose `mapClustering.ts` buckets by 75-point
+    screen cells over the visible region (15 % pad, a 600-image sample, 80 markers), whose pins are
+    cover thumbnails counting up to `99+`, and whose multi-photo pin opens a page-sheet `{n} Items`
+    over `lat.toFixed(4), lng.toFixed(4)` and a three-column grid. The phone's shell now paints
+    `phone_places_page` when `state.phone_places` (from `More`'s `Places` row; `activate_view` diverts
+    every `View::Places` route on a narrow window, and a window that narrows with the map up adopts
+    the page): a `dialog_page` of `engine.places(PHONE_PLACES_ZOOM)` at zoom 9, each row the
+    gazetteer's name or `places::coordinate_label` and `{n} photo(s)`, a tap expanding to that
+    place's photographs in a three-column grid, and a tile opening the viewer. `places::coordinate_label`
+    now spells the selection notice's coordinate for the page too, so the two cannot drift. Tests:
+    `the_phones_places_page_lists_locations_and_opens_one_photograph` (red first: no page; now reads
+    `3 photos`, `Brighton, 2 photos` and `33.87S 151.21E, 1 photo`, opens Brighton's two frames only,
+    collapses on Escape, and opens `BRIGHTON_1.jpg` in `View::Detail`) and
+    `a_coordinate_reads_the_same_in_a_notice_and_on_a_page`. Gates: 334 `sortlens-ui` tests, clippy
+    `-D warnings`, fmt and the full `cargo xtask ci`. Open: the map canvas itself (tiles, attribution,
+    consent, style menu, locate — M7), a collection/folder scope for the page, and a real-device
+    VoiceOver pass (M10).
   - **Still open:** the albums page's server-only sections (People & Places, Media Types, Utilities,
-    Keywords), its create/upload/auto-upload menu and the server client; places and stats; running the targets on a device (a machine with the
+    Keywords), its create/upload/auto-upload menu and the server client; stats; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the grid's drag-to-extend selection and the
     selection's overflow menu; the rest of M3 (a limited selection that reaches past the newest page,
     RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
