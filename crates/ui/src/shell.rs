@@ -1089,6 +1089,14 @@ pub struct UiState {
     /// step ([`phone_pinch_columns`]) and clears it, so one gesture is one step — the handoff's
     /// `onEnd`/`onFinalize` pair in `TimelineGallery.tsx`.
     phone_pinch: Option<f32>,
+    /// Where the rubber band was when the fingers lifted, and on what egui time: the handoff's
+    /// `withSpring(1, { damping: 18, stiffness: 220 })` on `liveScale`. `Some` only while the grid
+    /// is easing back to its own size; a frame that passes the release time clears it.
+    phone_pinch_release: Option<(f32, f64)>,
+    /// The one-based photograph the next grid paint must keep at the top after a pinch changed the
+    /// column count, the handoff's `finishZoomRestore`/`visibleGlobalIndexRef`: the same photograph
+    /// stays under the eye rather than a stale pixel offset landing somewhere else in the library.
+    phone_anchor_to: Option<usize>,
     /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
     /// a selection is read on the frame it is due. `None` while no finger is on a cell.
     phone_press: Option<(PhotoId, f64)>,
@@ -1472,6 +1480,8 @@ impl UiState {
             phone_zoom: PhoneZoom::All,
             phone_sections: PhoneSections::default(),
             phone_pinch: None,
+            phone_pinch_release: None,
+            phone_anchor_to: None,
             phone_press: None,
             phone_drag: None,
             phone_scroll_to: None,
@@ -6607,11 +6617,12 @@ fn phone_edge_scroll(ui: &Ui, state: &mut UiState, pointer: Pos2) {
 /// the long-press drag-select (841–865), and neither is offered inside selection mode. This reads
 /// egui's `multi_touch` instead of a native recogniser — the same input the viewer's pinch uses —
 /// and accumulates the gesture's scale so a slow pinch reaches the handoff's `1.12`/`0.88`
-/// thresholds. The live rubber-band scale is not painted: the grid redraws at its new step on the
-/// release, which is a difference recorded in `docs/MOBILE_PLAN.md`.
+/// thresholds. The grid itself is painted at the live scale by `phone_live_scale`; the lift starts
+/// the release ease and, when a step commits, records the photograph to re-anchor the scroll on.
 fn phone_pinch_gesture(ui: &Ui, state: &mut UiState, painted: usize) {
     if !on_phone(state) || state.view != View::Library || state.phone_selecting {
         state.phone_pinch = None;
+        state.phone_pinch_release = None;
         return;
     }
     let Some(touch) = ui.input(|input| input.multi_touch()) else {
@@ -6624,6 +6635,17 @@ fn phone_pinch_gesture(ui: &Ui, state: &mut UiState, painted: usize) {
         let current = state.phone_columns.unwrap_or(painted);
         if let Some(next) = phone_pinch_columns(current, scale) {
             state.phone_columns = Some(next);
+            // The photograph at the top is the one the eye is holding. The new column count moves
+            // every row, so the next paint scrolls by that photograph rather than by the old
+            // offset — `TimelineGallery.tsx` 292–300 and 427–450.
+            state.phone_anchor_to = state.phone_top_index;
+        }
+        // A gesture that never moved the grid has nothing to spring back from, so it asks for no
+        // frames; a real wobble stores the clamped scale it left and the time it lifted.
+        let from = phone_pinch_scale(Some(scale));
+        if (from - 1.0).abs() > f32::EPSILON {
+            let now = ui.input(|input| input.time);
+            state.phone_pinch_release = Some((from, now));
         }
         return;
     };
@@ -6631,8 +6653,64 @@ fn phone_pinch_gesture(ui: &Ui, state: &mut UiState, painted: usize) {
     // open the photograph under it.
     state.phone_press = None;
     state.phone_drag = None;
+    state.phone_pinch_release = None;
     let scale = state.phone_pinch.unwrap_or(1.0) * touch.zoom_delta;
     state.phone_pinch = scale.is_finite().then(|| scale.clamp(0.25, 4.0));
+}
+
+/// The visual scale the phone's grid is painted at this frame, or `None` at its own size.
+///
+/// While the fingers are down this is the handoff's clamped `liveScale`; after the lift it is the
+/// release ease, and when that has run out the state is cleared so a still grid paints no
+/// transform at all.
+fn phone_live_scale(state: &mut UiState, now: f64) -> Option<f32> {
+    if let Some(pinch) = state.phone_pinch {
+        return Some(phone_pinch_scale(Some(pinch)));
+    }
+    let (from, released) = state.phone_pinch_release?;
+    let elapsed = (now - released).max(0.0) as f32;
+    if elapsed >= PHONE_PINCH_RELEASE_SECONDS {
+        state.phone_pinch_release = None;
+        return None;
+    }
+    Some(phone_pinch_release_scale(from, elapsed))
+}
+
+/// Paint the grid and scale everything it painted around the field's centre, clipped to the field.
+///
+/// The handoff puts `transform: [{ scale: liveScale }]` on its list (`TimelineGallery.tsx`
+/// 867–869), which is a visual scale: the layout and the scroll offset are not moved by it, only
+/// the pixels are. This build moves the pixels at paint time too, so a cell's hit rectangle keeps
+/// its layout position during the ease — a difference `docs/MOBILE_PLAN.md` records. egui's
+/// `Ui::with_visual_transform` does the same, but it scales the clip rectangle outward too, which
+/// would let a magnified grid paint over the bar; intersecting each clip back with the field keeps
+/// the pinch inside its own rectangle.
+fn phone_rubber_paint<R>(ui: &mut Ui, scale: f32, paint: impl FnOnce(&mut Ui) -> R) -> R {
+    let layer = ui.layer_id();
+    let field = ui.available_rect_before_wrap();
+    // The grid paints into a layer that already holds the shell's own shapes, so only the range
+    // this call adds may be touched; without a layer to read there is nothing to scope, and the
+    // grid is painted untransformed rather than guessed at.
+    let Some(start) = ui.ctx().graphics(|graphics| graphics.get(layer).map(|painted| painted.next_idx())) else {
+        return paint(ui);
+    };
+    let out = paint(ui);
+    let Some(end) = ui.ctx().graphics(|graphics| graphics.get(layer).map(|painted| painted.next_idx())) else {
+        return out;
+    };
+    let transform = egui::emath::TSTransform::new(field.center().to_vec2() * (1.0 - scale), scale);
+    ui.ctx().graphics_mut(|graphics| {
+        let Some(painted) = graphics.get_mut(layer) else {
+            return;
+        };
+        for index in start.0..end.0 {
+            painted.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                clipped.transform(transform);
+                clipped.clip_rect = clipped.clip_rect.intersect(field);
+            });
+        }
+    });
+    out
 }
 
 /// What a click, a modifier-click, a double-click and the context menu mean on one cell.
@@ -6818,6 +6896,59 @@ pub fn phone_pinch_columns(columns: usize, scale: f32) -> Option<usize> {
         return None;
     };
     PHONE_GRID_STEPS.get(next).copied().filter(|next| *next != columns)
+}
+
+/// How far a live pinch may stretch or squeeze the phone's grid, from the handoff's own clamp.
+///
+/// `TimelineGallery.tsx` 789–805 clamps `liveScale` to this band on every update, whatever the
+/// fingers do; the clamp is the rubber band, and the release eases back to 1 from inside it.
+pub const PHONE_PINCH_MIN_SCALE: f32 = 0.78;
+
+/// The other end of the handoff's live pinch clamp.
+pub const PHONE_PINCH_MAX_SCALE: f32 = 1.28;
+
+/// How long the grid takes to settle after the pinch lifts, in seconds.
+///
+/// The handoff finishes with `withSpring(1, { damping: 18, stiffness: 220 })`
+/// (`TimelineGallery.tsx` 802); this build paints a cubic ease over 350 ms instead, so it settles
+/// without the spring's slight overshoot. The difference is recorded in `docs/MOBILE_PLAN.md`.
+pub const PHONE_PINCH_RELEASE_SECONDS: f32 = 0.35;
+
+/// The visual scale the phone's grid is painted at while a pinch is down.
+///
+/// The handoff's `liveScale` clamp, as a pure function: a scale the gesture has not yet reached is
+/// its reading clamped into `[PHONE_PINCH_MIN_SCALE, PHONE_PINCH_MAX_SCALE]`, and no pinch (or a
+/// broken reading) is the grid's own size.
+pub fn phone_pinch_scale(pinch: Option<f32>) -> f32 {
+    match pinch {
+        Some(scale) if scale.is_finite() => scale.clamp(PHONE_PINCH_MIN_SCALE, PHONE_PINCH_MAX_SCALE),
+        _ => 1.0,
+    }
+}
+
+/// Where the rubber band has eased to `elapsed` seconds after the lift.
+///
+/// Starts at the scale the fingers left and reaches 1 at `PHONE_PINCH_RELEASE_SECONDS`, along a
+/// cubic ease-out (the handoff springs; see the constant). A broken or negative lapse holds the
+/// release scale rather than teleporting the grid.
+pub fn phone_pinch_release_scale(from: f32, elapsed: f32) -> f32 {
+    let from = phone_pinch_scale(Some(from));
+    if !elapsed.is_finite() || elapsed <= 0.0 {
+        return from;
+    }
+    let t = (elapsed / PHONE_PINCH_RELEASE_SECONDS).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    from + (1.0 - from) * eased
+}
+
+/// The scroll offset that puts the row holding the one-based `index` at the top of a square grid.
+///
+/// The handoff re-scrolls by photograph, not by pixel (`scrollOffsetForGlobalIndex`): after a
+/// column change the old offset would land on a different row, so the row is recomputed from the
+/// photograph that was at the top.
+fn phone_square_anchor(index: usize, columns: usize, row_height: f32) -> f32 {
+    let row = index.saturating_sub(1) / columns.max(1);
+    row as f32 * row_height
 }
 
 /// The phone's columns and cell size, from the pinch's chosen count when there is one.
@@ -7201,6 +7332,19 @@ impl JustifiedPlan {
         self.total = top;
         self.key = Some(key);
     }
+
+    /// The scroll offset that puts the row holding the one-based `index` at the top of the grid.
+    ///
+    /// A justified row's height is the photograph's shape, so the offset cannot be derived from a
+    /// row stride: the packed plan is asked which row the photograph is in. `None` when the plan
+    /// does not hold that photograph, which a column change can make true at the very end.
+    fn anchor_offset(&self, index: usize) -> Option<f32> {
+        let at = index.checked_sub(1)?;
+        self.rows
+            .iter()
+            .find(|row| at >= row.start && at < row.start + row.ids.len())
+            .map(|row| row.top)
+    }
 }
 
 /// Every photo and its width/height ratio, in the filtered order.
@@ -7242,10 +7386,17 @@ fn square_grid(
     let total = engine.count(filter);
     let rows = total.div_ceil(columns);
 
+    // A pinch that just changed the column count leaves the photograph the eye was holding; its
+    // row is found at the new stride, so the scroll is recomputed from the photograph instead of
+    // kept as a pixel offset that now lands somewhere else (`TimelineGallery.tsx` 427–450).
+    let anchor = state.phone_anchor_to.take();
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(offset) = anchor.map(|index| phone_square_anchor(index, columns, row_height)) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     // The scrubber's request stands whether or not a range drag is in flight: a thumb on the track
     // is its own gesture, and the offset it asked for is taken on the very next paint.
     if let Some(offset) = state.phone_scrub_to.take() {
@@ -7264,37 +7415,47 @@ fn square_grid(
             scroll = scroll.vertical_scroll_offset(offset);
         }
     }
-    let output = scroll.show_rows(ui, row_height, rows, |ui, range| {
-        grid_rect = ui.max_rect();
+    // `show_rows` derives its row stride from this ui's `item_spacing` and adds it to the row
+    // height it is handed; the rows below are painted with that spacing zeroed and the gap inside
+    // the row height, so zeroing it here too keeps the scroll's model and the paint's pitch equal.
+    // (Left to differ, every window is reported one row off and the content ends short.)
+    let output = {
+        let spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-        let offset = range.start * columns;
-        let limit = (range.end - range.start) * columns;
-        let page = engine.page(filter, state.sort, offset, limit);
-        if let Some(photo) = page.photos.first() {
-            state.phone_top_index = Some(offset + 1);
-            state.phone_top_date = photo.captured.or(photo.modified);
-        }
-        for row in 0..(range.end - range.start) {
-            ui.horizontal(|ui| {
-                for column in 0..columns {
-                    let index = row * columns + column;
-                    match page.photos.get(index) {
-                        Some(photo) => {
-                            let selected = state.selection.contains(photo.id);
-                            let response = photo_cell(ui, t, photo, selected, cell, caption, thumbs);
-                            painted_rects.push((photo.id, response.rect));
-                            cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
-                        }
-                        None => {
-                            let (_, response) = ui.allocate_exact_size(vec2(cell, cell + caption), Sense::hover());
-                            let _ = response;
+        let output = scroll.show_rows(ui, row_height, rows, |ui, range| {
+            grid_rect = ui.max_rect();
+            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+            let offset = range.start * columns;
+            let limit = (range.end - range.start) * columns;
+            let page = engine.page(filter, state.sort, offset, limit);
+            if let Some(photo) = page.photos.first() {
+                state.phone_top_index = Some(offset + 1);
+                state.phone_top_date = photo.captured.or(photo.modified);
+            }
+            for row in 0..(range.end - range.start) {
+                ui.horizontal(|ui| {
+                    for column in 0..columns {
+                        let index = row * columns + column;
+                        match page.photos.get(index) {
+                            Some(photo) => {
+                                let selected = state.selection.contains(photo.id);
+                                let response = photo_cell(ui, t, photo, selected, cell, caption, thumbs);
+                                painted_rects.push((photo.id, response.rect));
+                                cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
+                            }
+                            None => {
+                                let (_, response) = ui.allocate_exact_size(vec2(cell, cell + caption), Sense::hover());
+                                let _ = response;
+                            }
                         }
                     }
-                }
-            });
-            ui.add_space(gap);
-        }
-    });
+                });
+                ui.add_space(gap);
+            }
+        });
+        ui.spacing_mut().item_spacing = spacing;
+        output
+    };
     state.phone_viewport = Some(output.inner_rect);
     state.phone_scroll = Some((
         output.state.clamped_offset().y,
@@ -7335,9 +7496,15 @@ fn justified_grid(
     plan.prepare(engine, filter, state.sort, width, target, gap);
 
     state.cell_rects.clear();
+    // A step from the pinch changes every row's height, so the row holding the photograph that was
+    // at the top is asked for by photograph; the packed plan is the only thing that knows its top.
+    let anchor = state.phone_anchor_to.take();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(offset) = anchor.and_then(|index| plan.anchor_offset(index)) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
     // The scrubber's offset is taken on the next paint, whichever layout the phone is in.
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
@@ -7805,13 +7972,32 @@ fn grid(
         let painted = phone_cell(state, ui.available_width(), t.grid_gap, state.density.min_cell()).0;
         phone_pinch_gesture(ui, state, painted);
     }
+    // The rubber band is a phone's gesture and belongs to the flat lattice the pinch can step.
+    // `Some` while the fingers are down or the release ease is running; a grid at its own size
+    // paints no transform.
+    let live = if on_phone(state) && flat {
+        let scale = phone_live_scale(state, ui.input(|input| input.time));
+        if state.phone_pinch_release.is_some() {
+            ui.ctx().request_repaint();
+        }
+        scale.filter(|scale| (*scale - 1.0).abs() > f32::EPSILON)
+    } else {
+        None
+    };
     let mut requests = CellRequests::default();
     let grid_rect = if !flat {
+        // A grouped level cannot be pinched, so a restore meant for the lattice must not fire
+        // later when the person returns to `All`.
+        state.phone_anchor_to = None;
         phone_section_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests)
     } else {
-        match state.grid_mode {
+        let mut paint = |ui: &mut Ui| match state.grid_mode {
             GridMode::Square => square_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
             GridMode::Justified => justified_grid(ui, t, state, engine, thumbs, filter, actions, &mut requests),
+        };
+        match live {
+            Some(scale) => phone_rubber_paint(ui, scale, paint),
+            None => paint(ui),
         }
     };
     if on_phone(state) && flat {
@@ -36582,6 +36768,18 @@ mod tests {
         rows.into_iter().map(|(_, count)| count).collect()
     }
 
+    /// Whether the frame painted a square `side` points on a side.
+    ///
+    /// A cell's fill is a square the size of the photograph's box; under the pinch's visual
+    /// transform it is the same square scaled about the grid's centre, which is what the frame's
+    /// shapes say rather than what the layout rectangles (which the transform does not touch) say.
+    fn painted_square(output: &egui::FullOutput, side: f32) -> bool {
+        output.shapes.iter().any(|clipped| {
+            let rect = clipped.shape.visual_bounding_rect();
+            (rect.width() - side).abs() < 1.5 && (rect.height() - side).abs() < 1.5
+        })
+    }
+
     /// A two-finger pinch moves the phone's grid one step along the handoff's ladder, and a gesture
     /// too small to mean one moves nothing.
     ///
@@ -36603,6 +36801,45 @@ mod tests {
         assert_eq!(phone_pinch_columns(3, f32::NAN), None, "a broken reading moves nothing");
         assert_eq!(phone_grid_step(5), Some(5), "a stored step is one this build can paint");
         assert_eq!(phone_grid_step(7), None, "a count that is not a step is not a grid");
+    }
+
+    /// The live pinch clamp and the release ease are the handoff's rubber band, without a widget.
+    ///
+    /// `TimelineGallery.tsx` clamps `liveScale` into `[0.78, 1.28]` (789–805) and starts a spring
+    /// back to 1 on `onFinalize`; the ease here is the cubic this build paints instead of that
+    /// spring, which the plan records as the one difference.
+    #[test]
+    fn the_pinch_rubber_band_is_the_handoffs_clamped_scale() {
+        assert_eq!(PHONE_PINCH_MIN_SCALE, 0.78);
+        assert_eq!(PHONE_PINCH_MAX_SCALE, 1.28);
+        assert_eq!(phone_pinch_scale(None), 1.0, "no pinch is the grid's own size");
+        assert_eq!(phone_pinch_scale(Some(0.5)), 0.78, "a squeeze stops at the handoff's floor");
+        assert_eq!(phone_pinch_scale(Some(2.0)), 1.28, "and a spread at its ceiling");
+        assert_eq!(phone_pinch_scale(Some(0.95)), 0.95, "inside the band the reading is the scale");
+        assert_eq!(phone_pinch_scale(Some(f32::NAN)), 1.0, "a broken reading is no pinch");
+
+        let close = |left: f32, right: f32| (left - right).abs() < 1e-5;
+        assert!(
+            close(phone_pinch_release_scale(0.8, 0.0), 0.8),
+            "the release starts where the fingers left it"
+        );
+        assert!(
+            close(phone_pinch_release_scale(0.8, -1.0), 0.8),
+            "a lapse before the lift holds the scale instead of jumping"
+        );
+        assert!(
+            close(phone_pinch_release_scale(0.8, PHONE_PINCH_RELEASE_SECONDS), 1.0),
+            "and it reaches the grid's own size when the ease is spent"
+        );
+        assert!(
+            close(phone_pinch_release_scale(0.8, 9.0), 1.0),
+            "never overshoots the grid's own size"
+        );
+        let half = phone_pinch_release_scale(0.8, PHONE_PINCH_RELEASE_SECONDS / 2.0);
+        assert!(half > 0.8 && half < 1.0, "the ease climbs back rather than snapping: {half}");
+        let squeezed = phone_pinch_release_scale(1.28, PHONE_PINCH_RELEASE_SECONDS / 2.0);
+        assert!(squeezed > 1.0 && squeezed < 1.28, "and comes back down from a spread: {squeezed}");
+        assert!(close(phone_pinch_release_scale(0.8, f32::NAN), 0.8), "a broken lapse holds");
     }
 
     /// The handoff's civil buckets: years, months and days newest first, the undated last, and the
@@ -37057,6 +37294,186 @@ mod tests {
         );
         let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert_eq!(phone_rows(&state).first().copied(), Some(3), "and the grid paints it");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pinch paints the grid at the handoff's live, clamped scale while the fingers are down, and
+    /// eases back to its own size after the lift.
+    ///
+    /// `TimelineGallery.tsx` 789–805 keeps `liveScale` inside `[0.78, 1.28]`, and 801–804 springs it
+    /// back to 1 on `onFinalize`. This gesture stays between the 1.12/0.88 commit thresholds, so the
+    /// column count must not move: the only thing changing is the transform on the painted shapes.
+    #[test]
+    fn a_pinch_rubber_bands_the_phones_grid_under_the_fingers() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-pinch-rubber", 6);
+        state.grid_mode = GridMode::Square;
+        let (steady, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(10.0), Vec::new());
+        let cell = state.cell_rects.first().map(|(_, rect)| rect.width()).expect("a painted cell");
+        assert!(painted_square(&steady, cell), "at rest a cell is painted at its own size");
+        assert!(!painted_square(&steady, cell * 0.95), "and nothing is painted at the pinched size");
+
+        let touch = |id: u64, phase: egui::TouchPhase, x: f32, y: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        };
+        let centre = egui::Event::PointerMoved(pos2(190.0, 300.0));
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(10.1), vec![centre.clone()]);
+        let _ = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(10.2),
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Start, 140.0, 300.0),
+                touch(1, egui::TouchPhase::Start, 240.0, 300.0),
+            ],
+        );
+        let (live, _) = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(10.3),
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Move, 145.0, 300.0),
+                touch(1, egui::TouchPhase::Move, 240.0, 300.0),
+            ],
+        );
+        let scale = state.phone_pinch.expect("the fingers are still down");
+        assert!((scale - 0.95).abs() < 0.01, "the fingers moved from 100 apart to 95: {scale}");
+        assert!(
+            painted_square(&live, cell * phone_pinch_scale(Some(scale))),
+            "the grid is painted at the pinch's live scale {}, not its own size",
+            phone_pinch_scale(Some(scale))
+        );
+
+        let (lifted, _) = phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(10.4),
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::End, 145.0, 300.0),
+                touch(1, egui::TouchPhase::End, 240.0, 300.0),
+            ],
+        );
+        assert_eq!(state.phone_columns, None, "a wobble between the thresholds changes no column");
+        let (from, released) = state.phone_pinch_release.expect("the lift starts the release ease");
+        assert!((released - 10.4).abs() < 1e-6);
+        assert!(
+            painted_square(&lifted, cell * phone_pinch_release_scale(from, 0.0)),
+            "the lift starts the ease where the fingers left it"
+        );
+
+        let (mid, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(10.45), Vec::new());
+        assert!(
+            state.phone_pinch_release.is_some(),
+            "the ease is still running a twentieth of a second later"
+        );
+        let mid_scale = phone_pinch_release_scale(from, 0.05);
+        assert!(
+            painted_square(&mid, cell * mid_scale),
+            "the grid has eased back to {mid_scale} rather than snapping"
+        );
+
+        let (settled, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(10.95), Vec::new());
+        assert!(state.phone_pinch_release.is_none(), "the ease is spent");
+        assert!(painted_square(&settled, cell), "and the grid is painted at its own size again");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pinch that changes the column count keeps the photograph the eye was holding in the grid's
+    /// first row.
+    ///
+    /// `TimelineGallery.tsx` freezes the visible photograph across a column change and re-scrolls by
+    /// it — `scrollOffsetForGlobalIndex` at 292–300 and 427–450 — because the old pixel offset read
+    /// at the new row stride lands several rows further into the library. Without the re-anchor this
+    /// test's anchored photograph is no longer painted at all.
+    #[test]
+    fn a_pinch_keeps_the_photograph_under_it_at_the_top() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-pinch-anchor", 60);
+        state.grid_mode = GridMode::Square;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let mut tops: Vec<f32> = state.cell_rects.iter().map(|(_, rect)| rect.top()).collect();
+        tops.sort_by(f32::total_cmp);
+        tops.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        let row_height = tops[1] - tops[0];
+        state.phone_scrub_to = Some(row_height * 6.0);
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(
+            state.phone_top_index,
+            Some(13),
+            "six rows down at two across is the thirteenth photograph"
+        );
+        let anchor_index = state.phone_top_index.expect("the scrub frame reports a top photograph");
+        let anchored = state.cell_rects.first().map(|(id, _)| *id).expect("the top row is painted");
+
+        let touch = |id: u64, phase: egui::TouchPhase, x: f32, y: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        };
+        let centre = egui::Event::PointerMoved(pos2(190.0, 300.0));
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![centre.clone()]);
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Start, 140.0, 300.0),
+                touch(1, egui::TouchPhase::Start, 240.0, 300.0),
+            ],
+        );
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre.clone(),
+                touch(0, egui::TouchPhase::Move, 160.0, 300.0),
+                touch(1, egui::TouchPhase::Move, 240.0, 300.0),
+            ],
+        );
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                centre,
+                touch(0, egui::TouchPhase::End, 160.0, 300.0),
+                touch(1, egui::TouchPhase::End, 240.0, 300.0),
+            ],
+        );
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.phone_columns, Some(3), "the pinch took one step");
+        assert_eq!(
+            state.phone_top_index,
+            Some(anchor_index),
+            "the photograph under the pinch is still the top row's first photograph"
+        );
+        let top = state.cell_rects.iter().map(|(_, rect)| rect.top()).fold(f32::INFINITY, f32::min);
+        let held = state.cell_rects.iter().find(|(id, _)| *id == anchored);
+        assert!(
+            held.is_some_and(|(_, rect)| (rect.top() - top).abs() < 0.5),
+            "the photograph under the pinch is still in the grid's first row; the top is {:?}",
+            state.phone_top_index
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

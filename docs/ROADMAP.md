@@ -2278,7 +2278,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     local catalog and opening the grid filtered to that kind), and its Library now rides the handoff's
     right-edge position scrubber (a 36-point thumb over a 2-point track and a 22-point finger strip, a
     `1,234 / 5,678` caption over the relative date, the newest and oldest month at the ends, revealed by
-    movement and hidden 1.1 s later). The
+    movement and hidden 1.1 s later), and that Library now stretches under a pinch at the handoff's
+    clamped 0.78–1.28 live scale, eases back over 350 ms, and re-scrolls by the photograph that was
+    at the top when a committed step changes the column count. M4's implementation is complete; its
+    on-device pass over the four levels, the pinch and the scrubber is still open. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     Current remote transport is plaintext and must not be exposed to the Internet.

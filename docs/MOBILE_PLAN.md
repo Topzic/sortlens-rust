@@ -1919,7 +1919,8 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   sources all ok; this slice changes no dependency or lockfile). Not run:
   `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap failure) and a real-device
   pass, which a simulator screenshot does not substitute for. **Still open in M4:** the handoff's live
-  rubber-band scale under the fingers and its scroll re-anchor to the photo under the pinch.
+  rubber-band scale under the fingers and its scroll re-anchor to the photo under the pinch — both
+  landed in the next entry (2026-11-30, the rubber band and its re-anchor).
 - **Progress (2026-11-30, M4's position scrubber): the phone's Library has the handoff's right-edge track,
   its position count and its date.** The last of M4's three named phone gaps (the four levels and the pinch
   ladder landed earlier the same day) and the one the handoff's `TimelineScrubber.tsx` audit above fixes.
@@ -1978,6 +1979,67 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
   failure) and a real-device scrub pass, which a simulator screenshot does not substitute for. Still
   open in this slice: the slider's numeric AccessKit value and range, and an on-device pass over the
   scrubber, the four levels and the pinch.
+- **Progress (2026-11-30, M4's live pinch rubber band and its re-anchor): a pinch now stretches the
+  phone's grid under the fingers and keeps the photograph it started on at the top.** The last M4
+  implementation gap named in the two entries above, taken from the same audit of
+  `ios-app/src/components/TimelineGallery.tsx`: the handoff clamps `liveScale` into `[0.78, 1.28]`
+  on every update (789–805), puts `transform: [{ scale: liveScale }]` on the list (867–869), freezes
+  the top visible photograph in `visibleGlobalIndexRef` and re-scrolls by it after a column change
+  with `scrollOffsetForGlobalIndex` (292–300, 427–450), and finishes with
+  `withSpring(1, { damping: 18, stiffness: 220 })` (801–804). `crates/ui/src/shell.rs` now carries
+  `PHONE_PINCH_MIN_SCALE = 0.78`, `PHONE_PINCH_MAX_SCALE = 1.28` and
+  `PHONE_PINCH_RELEASE_SECONDS = 0.35`, the pure `phone_pinch_scale` (clamp, broken reading = no
+  pinch) and `phone_pinch_release_scale` (cubic ease to 1, no overshoot), the state
+  `UiState::phone_pinch_release` (the scale and egui time of the lift) and
+  `UiState::phone_anchor_to` (the one-based photograph to keep at the top), and `phone_live_scale`,
+  which reports the live clamp while the fingers are down and the ease after the lift, clearing the
+  release when it is spent. `phone_rubber_paint` takes the range of shapes the grid paints in one
+  layer, transforms each `ClippedShape` about the field's centre with
+  `egui::emath::TSTransform::new(centre * (1 - scale), scale)` and intersects every clip back with
+  the field — `Ui::with_visual_transform` does the same except that it grows the clip rectangle with
+  the scale, which would let a magnified grid paint over the bar. `grid()` paints the flat lattice
+  through it and requests a repaint while the ease runs; the grouped levels are not pinched, as the
+  handoff's `zoomLevel === 'all'` guards, and a restore left over when the phone leaves `All` is
+  dropped. `phone_pinch_gesture` starts `phone_pinch_release` when the fingers lift and, only when a
+  step commits, sets `phone_anchor_to` from `phone_top_index`. `square_grid` turns the photograph
+  into `phone_square_anchor` (its row at the new column count times the row stride) and
+  `justified_grid` asks the cached `JustifiedPlan::anchor_offset` for the packed row's top; both
+  apply the anchor before the scrubber's offset, so a scrub in flight still wins. The same tick
+  found and fixed a pre-existing stride bug: `ScrollArea::show_rows` adds the caller's
+  `item_spacing.y` to the row height it is handed, while `square_grid` paints its rows with that
+  spacing zeroed and the gap counted inside `row_height`, so the scroll area's model ran 3 points
+  longer per row than the paint and reported a window one row early (a scrub to row six reported
+  photograph 11, not 13, and the content ended short). Zeroing the spacing before `show_rows` as
+  well makes the scroll's stride and the paint's pitch agree; the re-anchor test is what exposed it
+  (the first run landed on photograph 7 at three across). Tests:
+  `the_pinch_rubber_band_is_the_handoffs_clamped_scale` pins both ends of the clamp, the broken
+  reading, the release's start, its end at 350 ms, that it never overshoots, and that a lapse before
+  the lift holds; `a_pinch_rubber_bands_the_phones_grid_under_the_fingers` drives a 100 → 95 point
+  pinch on six photographs at fixed times and finds the cell's own square fill painted at 0.95 of its
+  size, asserts the wobble between the 0.88/1.12 thresholds commits no column, then finds the lift at
+  the pinched size, the grid at the ease's value 50 ms later and its own size after the ease is
+  spent; `a_pinch_keeps_the_photograph_under_it_at_the_top` scrolls a sixty-photograph grid to row
+  six (photograph 13), pinches 100 → 80 so the grid steps two to three across, and requires
+  photograph 13 to still be painted in the first row with the top position still 13. Red first, both
+  halves: with the transform bypassed the rubber-band test failed at "the grid is painted at the
+  pinch's live scale 0.95, not its own size", and with the anchor assignment removed the re-anchor
+  test's top position jumped from 13 to 25 (the old pixel offset read at the new stride, the defect
+  this slice exists to remove). Honest differences from the handoff: the release is a 350 ms cubic
+  ease rather than the spring with `damping: 18, stiffness: 220`, so it settles without the spring's
+  slight overshoot; and the scale is applied to the painted shapes at paint time, so the cells' hit
+  rectangles keep their layout positions during the ease, where a CSS transform would move the
+  browser's hit testing with the picture. Neither changes the resting grid. Gates this tick: all 356
+  `sortlens-ui` unit tests, `cargo fmt --all -- --check`, `cargo clippy -p sortlens-ui --all-targets
+  -- -D warnings`, the full `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask a11y`,
+  `cargo xtask docs` and `cargo xtask mobile` (both phone targets), all exit 0. `cargo xtask deny`
+  is the one gate that did not run: it reports `cargo-deny` as not installed on this machine — the
+  same environment gap an earlier tick recorded — and this slice changes no dependency or lockfile
+  (`Cargo.lock` is untouched). Not run: `cargo xtask screenshots` (the known unset-`CRAFT_FONTS_DIR` font-gap
+  failure) and a real-device pinch pass, which a simulator screenshot does not substitute for.
+  **M4's implementation is now complete** (four levels, pinch ladder, scrubber, live rubber band and
+  re-anchor); what remains is the on-device M4 pass over the grid, the levels, the pinch and the
+  scrubber. Next implementable slice: M6's review session (resume and the separate confirmation
+  before a destructive apply), then its stats from source state.
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
@@ -2041,10 +2103,15 @@ the `years`/`months`/`days` date buckets with the handoff's 36-point headings an
 subtitles, and `All` still the flat grid and the default (the M4 progress above); the pinch's column
 ladder — the ladder half of that same M4 step — landed the same day. **M4's position scrubber landed 2026-11-30** (the M4 progress above): the 36-point thumb,
 `HIDE_MS`, the `1,234 / 5,678` caption with its date and the two edge labels, with its own tests.
-**Next: M4's live rubber-band scale under the fingers** and its scroll re-anchor to the photo
-under a pinch — then an on-device M4 pass over the grid, the four levels, the pinch and the
-scrubber. The month and day titles now have their rows in all six catalogues, so no translation is a
-prerequisite. The server client and its login and People screens follow M8's transport and credential
+**M4's live rubber band and its scroll re-anchor landed 2026-11-30** (the last M4 progress entry):
+the grid paints at the handoff's clamped 0.78–1.28 live scale about its centre, eases back to its
+own size over 350 ms, and a committed column step re-scrolls by the photograph that was at the top
+instead of by the old pixel offset. **M4's implementation is complete; next is the on-device M4
+pass** over the grid, the four levels, the pinch and the scrubber. The month and day titles now have
+their rows in all six catalogues, so no translation is a prerequisite. With the viewer slices and M4
+done, the next implementable slice is M6's review session (resume, and the separate confirmation
+before a destructive apply) over the swipe row that already draws; its stats half follows from
+source state. The server client and its login and People screens follow M8's transport and credential
 storage, not before it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
