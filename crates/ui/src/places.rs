@@ -497,6 +497,16 @@ impl OnlineMap {
         }));
     }
 
+    /// Record the failure a frame would report, for the shell's fallback and Retry tests.
+    ///
+    /// A real failure comes from [`show`](Self::show), which needs a wgpu frame; the phone's test
+    /// frames have no renderer, so this is how the sentence and its button are exercised without
+    /// inventing a second error path.
+    #[cfg(test)]
+    pub(crate) fn fail_for_test(&mut self, message: &str) {
+        self.error = Some(message.to_owned());
+    }
+
     /// Drop the failed map and build it again at the last camera, keeping the style.
     pub fn retry(&mut self) {
         let mut inputs = self.map.inputs().clone();

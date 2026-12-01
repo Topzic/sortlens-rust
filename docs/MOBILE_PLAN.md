@@ -2257,7 +2257,35 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
      `unavailable` and the booted iPhone 17 is a simulator); a drawn online tile has no automated evidence here
      because the test frames have no wgpu renderer, so the desktop's GPU screenshot scene remains the only pixel
      proof of OpenFreeMap's map in this tree; and a map that fails to draw falls back to the land with its credit but
-     no sentence saying why — that failure line and Retry are the next polish.
+     no sentence saying why — that failure line and Retry are the next polish, and the entry below lands them.
+  - **Progress (2026-11-30, M7's failed online map): the map says why it fell back, and Retry rebuilds it.**
+    The audit above (`places.tsx`) puts the online map behind a glass stack with no dead end; the desktop
+    Places footer already paints `OpenFreeMap could not draw: {error} · showing the offline map` with a
+    Retry action, but the phone's canvas silently kept the credited land when an OpenFreeMap frame failed.
+    `crates/ui/src/shell.rs` now reads the held map's `failure()` before choosing the basemap and, when it
+    is set, paints the same sentence under the credit in the reject colour plus a 44-point `Retry` control.
+    `Retry` calls `places::OnlineMap::retry`, which drops the failed map and rebuilds it at its last camera
+    with the chosen style; the next healthy frame draws OpenFreeMap again, and until then the credit stays
+    the shipped land's because that is the frame that was drawn. The line sits inside the map body, so it is
+    reachable while the style sheet or a cluster sheet is open and disappears with the page.
+    `crates/ui/src/places.rs` gains a `#[cfg(test)] fail_for_test` because a real failure comes from
+    `show`, which needs a wgpu frame the test harness does not have; it injects only the record the frame
+    already reads and adds no second error path.
+    Test: `the_phones_places_map_says_why_online_failed_and_retries` first failed with the page's spoken tree
+    naming only Brighton, the Natural Earth credit, Locate, the style control, the pin and the canvas; it now
+    opens on a chosen online style with an injected `connection failed`, reads the failure sentence and
+    `Retry`, confirms the land's credit and no OpenFreeMap credit, taps `Retry`, and requires the held map's
+    failure to be gone and the sentence to leave the frame. Gates this tick: all 370 `sortlens-ui` tests,
+    `cargo fmt --all -- --check`, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, the full
+    `cargo xtask ci` (workspace tests plus layers, roots, assets, fonts, version, attribution, a11y, docs,
+    templates and workflows), `cargo xtask snapshot` (five unchanged goldens), `cargo xtask mobile ios` and
+    `cargo xtask deny` (advisories, bans, licenses and sources) are all exit 0. `cargo xtask mobile android`
+    still cannot run: this Mac's NDK has no `aarch64-linux-android-clang`, so the Android cross-check is an
+    environment gap, not a passing gate. No simulator or device gesture was taken, so this is interaction
+    evidence from the real shell tree, not a screen recording.
+    Still M7's: the on-device pass over the canvas, the sheet, the online map and this fallback (the paired
+    iPhone is still `unavailable` and the booted iPhone 17 is a simulator), and a drawn online tile still has
+    no automated evidence here because the test frames have no wgpu renderer.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
@@ -2345,9 +2373,11 @@ cluster sheet under the map. **Its style menu and consent-gated online tiles lan
 style-menu progress above): the top-right stack now has the handoff's style control, an online style asks
 before a tile is fetched, `Not now` leaves the credited offline land untouched, `Use online map` draws
 OpenFreeMap through the host's wgpu renderer and prints and announces the map's own attribution, and the
-credit always names the frame that was drawn. Next in dependency order is **M8's transport and credential
-storage**, which the remote client, login and People screens wait on; still owed inside M7 are the failure
-sentence and Retry for a map that cannot draw, and the on-device pass. That pass is still owed because:
+credit always names the frame that was drawn. **M7's failed-map sentence and Retry landed 2026-11-30**
+(the failure progress above): a frame that cannot draw OpenFreeMap keeps the credited land, says why under
+it, and offers a 44-point Retry that rebuilds the map at its last camera. Next in dependency order is
+**M8's transport and credential storage**, which the remote client, login and People screens wait on;
+still owed inside M7 is the on-device pass. That pass is still owed because:
 `xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
 simulator, so this tick could not do it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed

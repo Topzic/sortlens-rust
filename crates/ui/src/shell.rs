@@ -17303,6 +17303,31 @@ fn phone_places_map(
     let credit_text = online_credit.as_deref().unwrap_or(sortlens_geo::land::CREDIT);
     let credit = ui.label(RichText::new(credit_text).size(9.5).color(t.text_muted));
     a11y::announce(ui, &credit, credit_text);
+    // A map that failed says so under the credit, with the way to try it again. The desktop's map
+    // footer already does this; without it a phone kept the land silently after the person had
+    // chosen the online map.
+    if let Some(error) = online_failure.as_deref() {
+        ui.add_space(2.0);
+        phone_map_failure(ui, t, state, error);
+    }
+}
+
+/// The phone's failed-online-map line and its 44-point Retry control.
+///
+/// The sentence is the desktop map footer's own words, so the two surfaces cannot explain the same
+/// failure differently. Retry drops the failed map at its last camera; the next frame builds it
+/// again and, once healthy, the online basemap returns.
+fn phone_map_failure(ui: &mut Ui, t: &Tokens, state: &mut UiState, error: &str) {
+    let sentence = crate::i18n::fmt("OpenFreeMap could not draw: {error} · showing the offline map", &[("error", error)]);
+    let line = ui.label(RichText::new(&sentence).size(10.5).color(t.reject));
+    a11y::announce(ui, &line, &sentence);
+    let retry = ui.add_sized(vec2(72.0, 44.0), egui::Button::new(tl!("Retry")));
+    if retry.clicked() {
+        if let Some(map) = &state.places_online {
+            map.borrow_mut().retry();
+        }
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Which basemap the phone's canvas paints this frame.
@@ -21964,6 +21989,90 @@ mod tests {
         assert!(state.places_online_style.is_none(), "the offline treatment is chosen");
         assert!(state.places_online.is_none(), "and the online map is dropped");
         assert!(says(&offline, sortlens_geo::land::CREDIT), "{:?}", spoken_labels(&offline));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed online map says why it fell back and offers Retry; Retry drops the failed map so the
+    /// next frame can draw it again.
+    ///
+    /// The desktop map already paints this line in its footer, but the phone's canvas kept the
+    /// credited land silently when an OpenFreeMap frame failed. The handoff's glass map has no such
+    /// dead end, and a person who chose the online map deserves to know why it is not on screen.
+    #[test]
+    fn the_phones_places_map_says_why_online_failed_and_retries() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places-failure");
+        std::fs::copy(
+            fixture.jpeg_with_location("BRIGHTON_1.jpg", [40, 90, 160], 48, 32, 50.8225, -0.1372),
+            root.join("BRIGHTON_1.jpg"),
+        )
+        .expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The page is open on the person's online choice, and the map they chose has failed. No
+        // renderer is needed to paint the fallback: the failure is the record the last frame left.
+        state.phone_places = true;
+        state.places_online_consent = true;
+        state.places_online_style = Some(places::OpenFreeMapStyle::Dark);
+        let at = sortlens_geo::LatLon::new(50.8225, -0.1372).expect("a place");
+        let mut map = places::OnlineMap::new(places::OpenFreeMapStyle::Dark, at, 9.0);
+        map.fail_for_test("connection failed");
+        state.places_online = Some(Rc::new(RefCell::new(map)));
+
+        let (failed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let sentence = "OpenFreeMap could not draw: connection failed · showing the offline map";
+        assert!(
+            says(&failed, sentence),
+            "the page says why it fell back: {:?}",
+            spoken_labels(&failed)
+        );
+        assert!(says(&failed, "Retry"), "and offers the way back: {:?}", spoken_labels(&failed));
+        assert!(
+            says(&failed, sortlens_geo::land::CREDIT),
+            "the offline map is what is drawn, so it is what is credited: {:?}",
+            spoken_labels(&failed)
+        );
+        assert!(
+            !says(&failed, places::OPENFREEMAP_CREDIT),
+            "a failed map is not credited as if it drew: {:?}",
+            spoken_labels(&failed)
+        );
+
+        let (retried, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&failed, "Retry"));
+        assert!(
+            state
+                .places_online
+                .as_ref()
+                .expect("the chosen map is still held for the retry")
+                .borrow()
+                .failure()
+                .is_none(),
+            "Retry drops the failed map so the next frame can draw it again"
+        );
+        assert!(
+            !says(&retried, "could not draw"),
+            "and the failure sentence goes with it: {:?}",
+            spoken_labels(&retried)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
