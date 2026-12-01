@@ -25,8 +25,14 @@
   the same bytes now sit under `tests/snapshots/lavapipe` — and by the CI run the next push starts.
 - **Files.** `Cargo.toml`, `apps/sortlens-mobile/src/secret.rs`, `crates/ui/tests/snapshots/lavapipe/*.png`,
   `CHECKPOINT.md`.
-- **Next.** Tag `v0.2.0` and let `release.yml` build the macOS, Linux, Windows and Android artefacts;
-  read the release page against the tag before announcing it.
+- **Released.** `v0.2.0` is tagged and published by `release.yml` run 46754375929 — all five jobs
+  green (verify, android, the three builds, attach). The release carries `sortlens-0.2.0` for
+  `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, the signed
+  `sortlens-0.2.0-android.apk`, a `.sha256` beside each and one `SHA256SUMS`. The Windows zip was
+  downloaded from the release page, its checksum compared against the attached `.sha256`, and the
+  binary inside it run: `sortlens-cli 0.2.0`, so the attached build is the tagged tree.
+- **Next.** The MSI, the notarised macOS bundle and the AppImage stay M10 work, as `docs/RELEASE.md`
+  says; everything else in this entry is shipped.
 ## 2026-12-01 (two-hundred-and-sixth) — the basemap is a file, so it gets a file's stamp
 
 - **Why.** The last open item from the audit. Places asked `Engine::tileset()` for the basemap on every
