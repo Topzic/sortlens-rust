@@ -261,6 +261,19 @@ fn main() -> Result<(), String> {
     let started = Instant::now();
     let _ = engine.history(60);
     pair("change log, 60 entries", cold, started.elapsed());
+    let started = Instant::now();
+    let queued = engine.retry_count();
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.retry_count();
+    pair("photos queued for a metadata retry", cold, started.elapsed());
+    let started = Instant::now();
+    let exifless = engine.exifless_count();
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.exifless_count();
+    pair("photos with no camera and no date", cold, started.elapsed());
+    println!("{:<34} {:>12} {:>14}", "  queued / without EXIF", queued, exifless);
     println!();
 
     // 7. Headless frames: the real shell, one frame per measurement, no GPU, no texture uploads.

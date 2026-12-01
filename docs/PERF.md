@@ -90,13 +90,20 @@ frame after it is an `Arc` clone:
 | subfolders of the root | 413 µs | 0.1 µs |
 | map dots at zoom 6 | 78 µs | 0.0 µs |
 | keyword packs on disk | 47 µs | 19.4 µs |
-| change log, 60 entries | 5.6 ms | 0.1 µs |
+| change log, 60 entries | 4.6 ms | 0.1 µs |
+| photos queued for a metadata retry | 68 µs | 0.0 µs |
+| photos with no camera and no date | 71 µs | 0.0 µs |
 
 The packs row is the one warm number that is not zero: a pack is a file, not an operation, so it is keyed
 on the folder's contents (count, total bytes, newest mtime) and costs one `read_dir` per frame to be sure
 it has not changed. The change log's first ask was **29.1 ms** before it read the log backwards: the newest
 record is the last line, so it now stops once the window is full instead of decoding every record in the
 file — of which the ones that touch the whole library carry every id they touched.
+
+The two Health counters were asked for by the panel every frame, and both used to be answered by building
+the list and reading its length: with four thousand photographs and not one of them carrying EXIF, that was
+a clone and a sort of all four thousand, twice, per frame. The count is a walk with no allocation; the
+measured 71 µs is that walk, and the memo means only a change pays it again.
 
 What this does not measure: a library with a basemap installed. `Engine::tileset()` is still asked on
 every frame of the Places view, and with a `tiles.mbtiles` archive beside the catalog that is a SQLite

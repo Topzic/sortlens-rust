@@ -1663,6 +1663,25 @@ impl Catalog {
         Ok(outcome)
     }
 
+    /// How many photos are queued for a metadata retry, without building the list.
+    ///
+    /// The Health panel asks for this on every frame to decide whether a button is enabled; counting
+    /// is a walk, and cloning and sorting every queued photograph to read a length was a per-frame
+    /// cost that grew with the library.
+    pub fn retry_count(&self) -> usize {
+        self.photos.values().filter(|photo| photo.retry).count()
+    }
+
+    /// How many photos have no camera and no capture date, without building the list.
+    ///
+    /// Asked for on every frame of the same panel, for the same reason as `Self::retry_count`.
+    pub fn exifless_count(&self) -> usize {
+        self.photos
+            .values()
+            .filter(|photo| !photo.missing && photo.camera.is_empty() && photo.captured.is_none())
+            .count()
+    }
+
     /// Photos whose metadata could not be read when they were indexed, oldest first.
     pub fn retrying_photos(&self) -> Vec<Photo> {
         let mut photos: Vec<Photo> = self.photos.values().filter(|photo| photo.retry).cloned().collect();
@@ -2667,12 +2686,18 @@ mod tests {
         let queued = catalog.retrying_photos();
         assert_eq!(queued.len(), 1);
         assert!(queued[0].retry);
+        // The count the Health panel paints every frame is the same answer, and it must not be a
+        // second implementation that can disagree with the list.
+        assert_eq!(catalog.retry_count(), 1);
+        assert_eq!(catalog.exifless_count(), catalog.exifless_photos().len());
 
         // Marking it done is one undoable op with an exact inverse.
         catalog.mark_retry(&[PhotoId(1)], false).expect("clear");
         assert!(catalog.retrying_photos().is_empty());
+        assert_eq!(catalog.retry_count(), 0, "the count follows the queue");
         catalog.undo().expect("undo");
         assert_eq!(catalog.retrying_photos().len(), 1, "the queue is back");
+        assert_eq!(catalog.retry_count(), 1);
         assert_eq!(catalog.mark_retry(&[PhotoId(1)], true).expect("no-op"), 0, "already queued");
     }
 

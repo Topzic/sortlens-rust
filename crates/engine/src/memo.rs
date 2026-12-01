@@ -77,6 +77,10 @@ pub struct Memos {
     pub packs: Option<(PackStamp, Arc<Vec<PackSummary>>)>,
     /// The change log, read as deep as the one window that shows it.
     pub history: Option<(usize, Arc<Vec<HistoryEntry>>)>,
+    /// How many photos are queued for a metadata retry, as the Health panel asks every frame.
+    pub retry: Option<usize>,
+    /// How many photos have no camera and no date, asked for on the same frame.
+    pub exifless: Option<usize>,
 }
 
 impl Memos {

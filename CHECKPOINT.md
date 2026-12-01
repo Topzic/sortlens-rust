@@ -1,5 +1,47 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-fourth) — a count is not a list, and a review is not rebuilt every frame
+
+- **Why.** The audit for work on the paint path, continued. Two more were found, both in views a person
+  leaves open. (1) Settings → Health asks `retry_count()` and `exifless_count()` on **every frame** to
+  decide whether two buttons are enabled — and both answered by building the whole list of matching
+  photographs, cloning every field of every one and sorting it, to read a `.len()`. On this machine's
+  4000-photo fixture library, where not one fixture carries EXIF, that was a clone and a sort of all
+  4000 photographs, twice, per frame. (2) Soft Focus asks for the sharpness review on every frame, and
+  the review copies every stored score, **sorts** them, bins a histogram and materialises the list of
+  photographs a cut would select — O(n log n) and two allocations per frame for a table that changes
+  only when a score does.
+- **What shipped.** `crates/catalog/src/store.rs` gains `retry_count()` and `exifless_count()`: the
+  same predicates as `retrying_photos()` and `exifless_photos()`, counted instead of collected, with a
+  test that requires the count to agree with the list and to follow a mark and its undo. The engine
+  remembers both counts in `Memos` (`retry`, `exifless`) against the revision, so a frame pays a field
+  read. `crates/ui/src/shell.rs` keeps the sharpness review in `UiState` as
+  `(revision, percentile, Arc<Review>)`: the sort happens on the frame a score or the cut changes, and
+  the histogram, the label and the select button all read the same `Arc` from then on, so they cannot
+  disagree with each other or with what the button will select.
+- **Red first.** The catalog test was extended before the counters existed (a compile error, then
+  green). The shell test was written against the cache: painting the section twice at one revision must
+  hand back the **same `Arc`**, and that reuse assertion was proved by bypassing the cache — it failed
+  with "the review is not rebuilt for every frame" — before being restored. The same test then flattens
+  every score and requires the section to paint a *new* review that refuses to cut, which is the
+  invalidation half.
+- **Measured after.** `sortlens-perf --photos 4000` gains both counters: photos queued for a retry
+  **68 µs** first ask and **0.0 µs** per frame after; photos with no camera and no date **71 µs** and
+  **0.0 µs**. Both numbers are the walk, not a clone. The review is not in the harness (its fixtures
+  carry no scores); what is known is that the work it removed was a copy, a sort and two allocations
+  over every scored photograph, per frame.
+- **Gates.** `cargo test --workspace` exits 0 — engine 150, ui 374, catalog 109, app 25, thumbs 28.
+  Clippy with `-D warnings` on engine, ui, catalog, cli and perf is clean; `cargo fmt --all -- --check`,
+  `cargo xtask layers|roots|assets|fonts|docs` exit 0. `cargo xtask ci` still stops in the *mobile*
+  crate's Windows build (`unused import: open`): pre-existing and untouched.
+- **Not verified.** A library that actually holds soft-focus scores and a place on the map in the real
+  window; this one has no scores and no locations, so both paths are covered by the shell tests and by
+  the harness rows above rather than by a frame timer.
+- **Files.** `crates/catalog/src/store.rs`, `crates/engine/src/{memo,lib}.rs`, `crates/ui/src/shell.rs`,
+  `apps/sortlens-perf/src/main.rs`, `docs/PERF.md`, `CHECKPOINT.md`.
+- **Next.** `Engine::tileset()` (still opened on every frame of Places) and the map's pin layer, which
+  builds a sorted `Vec<usize>` of every dot at the current zoom each frame and scans each dot's members
+  for a selected photograph. Both want the same treatment: answer once per change, or cull to the map.
 ## 2026-12-01 (two-hundred-and-third) — the frame asks cheap questions, and the log is read from the end
 
 - **Why.** The owner asked for more of the same class, so the audit continued past the six defects of the

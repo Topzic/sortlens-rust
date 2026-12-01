@@ -833,13 +833,29 @@ impl Engine {
     }
 
     /// Photos whose metadata could not be read when they were indexed.
+    ///
+    /// Remembered against the revision: the Health panel asks on every frame to decide whether its
+    /// button is enabled, and the list the catalog keeps for the retry itself is every queued
+    /// photograph, cloned and sorted, for a length.
     pub fn retry_count(&self) -> usize {
-        self.catalog.as_ref().map_or(0, |catalog| catalog.retrying_photos().len())
+        if let Some(count) = self.memos().retry {
+            return count;
+        }
+        let count = self.catalog.as_ref().map_or(0, sortlens_catalog::Catalog::retry_count);
+        self.memos().retry = Some(count);
+        count
     }
 
     /// How many photos have no camera and no capture date, so a better reader could still help.
+    ///
+    /// Remembered for the same reason as [`Self::retry_count`], and asked for on the same frame.
     pub fn exifless_count(&self) -> usize {
-        self.catalog.as_ref().map_or(0, |catalog| catalog.exifless_photos().len())
+        if let Some(count) = self.memos().exifless {
+            return count;
+        }
+        let count = self.catalog.as_ref().map_or(0, sortlens_catalog::Catalog::exifless_count);
+        self.memos().exifless = Some(count);
+        count
     }
 
     /// Retry metadata extraction for queued photos, and optionally for every photo with no EXIF.

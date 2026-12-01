@@ -1193,6 +1193,12 @@ pub struct UiState {
     /// The cut is relative on purpose: a sharpness score is unitless and only comparable inside one library, so an
     /// absolute threshold would be a guess dressed up as a measurement.
     pub sharpness_percentile: f32,
+    /// The review painted for the scores at this revision and this cut, with both it was built from.
+    ///
+    /// The review sorts every scored photograph and materialises the selection it would make. That was
+    /// happening on every frame of Soft Focus, for a table that only changes when a score or the cut
+    /// does — so it is kept here against the catalog's revision.
+    pub sharpness_review: Option<(u64, f32, std::sync::Arc<crate::sharpness::Review>)>,
     /// The map's zoom, session state like the softness cut: a remembered zoom would open Places somewhere the person
     /// did not choose.
     ///
@@ -1629,6 +1635,7 @@ impl UiState {
             send_code: String::new(),
             send_remove: false,
             sharpness_percentile: sharpness::DEFAULT_PERCENTILE,
+            sharpness_review: None,
             places_zoom: places::DEFAULT_ZOOM,
             places_zoom_chosen: false,
             places_zoom_exact: f64::from(places::DEFAULT_ZOOM),
@@ -13278,8 +13285,22 @@ fn sharpness_section(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut 
         );
     }
 
-    let scores: Vec<(PhotoId, f32)> = engine.scores().into_iter().map(|(id, score)| (id, score.value)).collect();
-    let review = sharpness::review(&scores, state.sharpness_percentile);
+    // The review sorts every scored photograph and builds the selection a cut would make, for a
+    // histogram that is drawn on every frame. It only changes when a score or the cut does, so it is
+    // kept against the catalog's revision and the cut it was built for.
+    let revision = engine.revision();
+    let kept = match &state.sharpness_review {
+        Some((kept, percent, review)) if *kept == revision && *percent == state.sharpness_percentile => Some(std::sync::Arc::clone(review)),
+        _ => None,
+    };
+    let review = if let Some(review) = kept {
+        review
+    } else {
+        let scores: Vec<(PhotoId, f32)> = engine.scores().into_iter().map(|(id, score)| (id, score.value)).collect();
+        let review = std::sync::Arc::new(sharpness::review(&scores, state.sharpness_percentile));
+        state.sharpness_review = Some((revision, state.sharpness_percentile, std::sync::Arc::clone(&review)));
+        review
+    };
     ui.add_space(6.0);
     if review.scored == 0 {
         ui.label(
@@ -24437,6 +24458,20 @@ mod tests {
         assert_eq!(review.below.len(), 1, "10% of five photos is the softest one");
         assert_eq!(review.below[0], ids[0], "and the softest is the one measured lowest");
 
+        // The section paints the review from a cache: the same scores at the same cut on the next
+        // frame must be the same review, not a second sort of every scored photograph.
+        let kept = std::sync::Arc::clone(&state.sharpness_review.as_ref().expect("a review was built").2);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                sharpness_section(ui, &tokens, &mut state, &mut engine);
+            });
+        });
+        output.textures_delta.clear();
+        assert!(
+            std::sync::Arc::ptr_eq(&kept, &state.sharpness_review.as_ref().expect("still built").2),
+            "the review is not rebuilt for every frame"
+        );
+
         // Every score identical: the review refuses rather than selecting the whole library, and the section says so.
         let flat: Vec<(PhotoId, sortlens_quality::Score)> = ids
             .iter()
@@ -24462,6 +24497,12 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty(), "a flat library paints too");
+        // A score that changed is a score that changes the review; a cache keyed on the cut alone
+        // would keep painting the old histogram here.
+        let flat_kept = std::sync::Arc::clone(&state.sharpness_review.as_ref().expect("a review was built").2);
+        assert!(!std::sync::Arc::ptr_eq(&kept, &flat_kept), "a new score builds a new review");
+        assert_eq!(flat_kept.scored, 5);
+        assert!(!flat_kept.can_select(), "and the review painted is the flat one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
