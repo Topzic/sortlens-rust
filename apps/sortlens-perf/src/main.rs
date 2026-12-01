@@ -98,6 +98,11 @@ fn main() -> Result<(), String> {
 
     // 2. Index: scan through the engine, which also reads EXIF and applies the catalog op.
     let library = root.join("library");
+    // A basemap, so the Places view has one to ask about: a tile folder with a credit and one zoom
+    // level is all a frame needs to open.
+    let tiles = library.join("tiles");
+    std::fs::create_dir_all(tiles.join("2")).map_err(|error| format!("{}: {error}", tiles.display()))?;
+    std::fs::write(tiles.join("attribution.txt"), "perf fixture tiles, CC0").map_err(|error| format!("{}: {error}", tiles.display()))?;
     let mut engine = sortlens_engine::Engine::open(&library).map_err(|error| error.to_string())?;
     let started = Instant::now();
     engine
@@ -267,6 +272,14 @@ fn main() -> Result<(), String> {
     let started = Instant::now();
     let _ = engine.retry_count();
     pair("photos queued for a metadata retry", cold, started.elapsed());
+    let started = Instant::now();
+    let _ = engine.tileset();
+    let cold = started.elapsed();
+    // The first three stats pay for a cold directory entry; the second ask is the steady state.
+    let _ = engine.tileset();
+    let started = Instant::now();
+    let _ = engine.tileset();
+    pair("basemap, opened then remembered", cold, started.elapsed());
     let started = Instant::now();
     let exifless = engine.exifless_count();
     let cold = started.elapsed();

@@ -44,7 +44,10 @@ pub const MAX_TILE_ZOOM: u8 = 30;
 pub const MAX_ATTRIBUTION_BYTES: u64 = 4 * 1024;
 
 /// Why a tile folder could not be used.
-#[derive(Debug)]
+///
+/// Cloneable so the answer can be kept: a view asks on every frame for a basemap that changes when
+/// someone writes a credit or drops in an archive, not between frames.
+#[derive(Debug, Clone)]
 pub enum TileError {
     /// There is no folder there.
     Missing(PathBuf),

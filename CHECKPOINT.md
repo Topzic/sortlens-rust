@@ -1,5 +1,41 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-sixth) — the basemap is a file, so it gets a file's stamp
+
+- **Why.** The last open item from the audit. Places asked `Engine::tileset()` for the basemap on every
+  frame, and every frame called `TileSet::open`: for a tile folder, a 4 KB-capped credit read plus a
+  `read_dir` walk for zoom levels; for an MBTiles archive, a SQLite connection and its metadata
+  queries. A basemap changes when a person writes a credit or drops in an archive — not between two
+  frames — and it is *not* part of the catalog's revision, so it needs a stamp of its own rather than
+  the memo the other whole-library answers use.
+- **What shipped.** `TileError` is `Clone` (it is a `PathBuf` and a `String`), so the answer can be
+  kept: `memo::TileStamp` is three `FileStamp`s — the tile folder, the archive, and the folder's
+  `attribution.txt`, each its length and modified time — and `Memos::tileset` holds the stamp with the
+  `Option<Result<TileSet, TileError>>` it produced. `Engine::tileset()` pays three stats a frame and
+  clones the remembered answer; a folder or archive that has gone resets the memo and answers `None`,
+  so the page does not serve a basemap that was deleted.
+- **Not a walk.** The folder's own modification moves when a zoom level is added, which is the shape
+  change that alters the answer; tiles inside a zoom that already exists are read from disk as they
+  are drawn, so they are not stale, and `Tileset::has_zoom`/`tile_path` still ask the filesystem.
+- **Test.** `the_basemap_is_read_again_when_it_changes` opens on a library with no basemap (`None`),
+  creates a tile folder with a zoom and no credit (an `Err`: an unlabelled map is refused), writes the
+  credit while the engine is open and requires the *next* ask to succeed with that credit and that zoom
+  range — the invalidation a cache keyed on the revision alone would miss — then deletes the folder and
+  requires `None` rather than the last answer. The reuse itself is the stamp comparison; the harness
+  measures it, the test cannot see it.
+- **Measured.** `sortlens-perf --photos 4000` gains a basemap fixture (a `tiles/2` folder with a credit):
+  **449 µs** for the cold open a frame used to pay, **84 µs** warm for the three stats on this machine.
+- **Gates.** `cargo test --workspace` exits 0 (engine 151, ui 374, catalog 109, app 25, thumbs 28);
+  clippy `-D warnings` on engine/ui/geo/catalog/cli/perf, `cargo fmt --all -- --check`, and
+  `cargo xtask layers|roots|docs` are all clean. `cargo xtask ci` still stops in the *mobile* crate's
+  Windows build (`unused import: open`), pre-existing and untouched.
+- **Not verified in the window.** This machine has no basemap, so the Places frame was not timed in the
+  real app; the memo is covered by the engine test and the harness row above.
+- **Files.** `crates/geo/src/tiles.rs`, `crates/engine/src/{memo,lib}.rs`, `apps/sortlens-perf/src/main.rs`,
+  `docs/PERF.md`, `CHECKPOINT.md`.
+- **Next.** Nothing known from this family on the paint path. What is left is inherent: the grid still
+  decodes and uploads thumbnails as it scrolls, and a 100k-photo library's `all_photos()` clones every
+  field of every photo for callers that want a `Vec<Photo>` rather than an order or an `Arc`.
 ## 2026-12-01 (two-hundred-and-fifth) — nothing selected means no dot is selected
 
 - **Why.** The Places pin layer asked, for every dot it paints, whether any of that cluster's

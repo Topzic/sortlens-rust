@@ -52,6 +52,18 @@ pub type FolderScope = (String, String, Arc<Vec<(String, usize)>>);
 /// change without the revision moving, and it costs one directory read and one stat per pack.
 pub type PackStamp = (usize, u64, Option<std::time::SystemTime>);
 
+/// A file or folder as it looked when the basemap was last read: its length and modified time.
+pub type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+/// What the basemap looked like when it was last opened: the tile folder, the archive and the
+/// folder's attribution file, each as a length and a modified time.
+///
+/// The basemap is not part of the catalog's revision — a credit written or an archive dropped in is
+/// not an operation — so it needs a stamp of its own, and the tile folder is not walked here: the
+/// folder's own modification moves when a zoom level is added, which is the shape change that
+/// matters. Tiles inside a zoom that already exists are read from disk as they are drawn.
+pub type TileStamp = (FileStamp, FileStamp, FileStamp);
+
 /// Answers derived from every photo, held until the catalog's revision moves.
 #[derive(Default)]
 pub struct Memos {
@@ -81,6 +93,11 @@ pub struct Memos {
     pub retry: Option<usize>,
     /// How many photos have no camera and no date, asked for on the same frame.
     pub exifless: Option<usize>,
+    /// The basemap as it looked, and the answer it gave.
+    pub tileset: Option<(
+        TileStamp,
+        Option<Result<sortlens_geo::tiles::TileSet, sortlens_geo::tiles::TileError>>,
+    )>,
 }
 
 impl Memos {

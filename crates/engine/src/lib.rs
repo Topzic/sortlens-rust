@@ -2908,12 +2908,21 @@ impl Engine {
     /// and the message says why.
     pub fn tileset(&self) -> Option<Result<sortlens_geo::tiles::TileSet, sortlens_geo::tiles::TileError>> {
         let dir = self.dir.as_ref()?;
-        let folder = dir.join(sortlens_geo::tiles::TILE_DIR);
-        let archive = dir.join(sortlens_geo::mbtiles::MBTILES_FILE);
-        if !folder.is_dir() && !archive.is_file() {
+        let stamp = basemap_stamp(dir);
+        if stamp == (None, None, None) {
+            // Neither a folder nor an archive: there is no answer to remember, and making one up
+            // every frame would be a stat per frame to say the same nothing.
+            self.memos().tileset = None;
             return None;
         }
-        Some(sortlens_geo::tiles::TileSet::open(dir))
+        if let Some((kept, answer)) = &self.memos().tileset
+            && *kept == stamp
+        {
+            return answer.clone();
+        }
+        let answer = Some(sortlens_geo::tiles::TileSet::open(dir));
+        self.memos().tileset = Some((stamp, answer.clone()));
+        answer
     }
 
     /// Where the tile folder would go, whether or not there is one.
@@ -5314,6 +5323,26 @@ pub const PREVIEW_EDGE: u32 = 384;
 /// What the suggestion paths share as a loaded detector.
 type SessionDetector = std::sync::Arc<sortlens_ai::Detector>;
 
+/// What the basemap looks like now: the tile folder, the archive beside it, and the folder's
+/// attribution.
+///
+/// Three stats per frame, against opening a tile folder (a credit read and a walk for zoom levels)
+/// or an MBTiles archive (a SQLite connection and its metadata queries) every frame.
+fn basemap_stamp(dir: &Path) -> crate::memo::TileStamp {
+    let unchanged = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+    };
+    let folder = dir.join(sortlens_geo::tiles::TILE_DIR);
+    let archive = dir.join(sortlens_geo::mbtiles::MBTILES_FILE);
+    (
+        unchanged(&folder),
+        unchanged(&archive),
+        unchanged(&folder.join(sortlens_geo::tiles::ATTRIBUTION_FILE)),
+    )
+}
+
 /// What the packs folder holds now: how many pack files, their total size, and the newest
 /// modification.
 ///
@@ -6026,6 +6055,39 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("the sharpness pass did not finish");
+    }
+
+    /// The basemap is a file in the library, not an operation, so it needs its own stamp.
+    ///
+    /// Places asks for the tile set on every frame, and opening it is a credit read and a walk for
+    /// zoom levels (or a SQLite connection). The answer is remembered against the folder, the
+    /// archive and the credit's length and modification — so the frame pays three stats, and a
+    /// credit written while the window is open still lands on the next frame rather than at the next
+    /// launch.
+    #[test]
+    fn the_basemap_is_read_again_when_it_changes() {
+        let dir = Temp::new("basemap");
+        let engine = Engine::open(&dir.0).expect("open");
+
+        // No folder and no archive: nothing is promised.
+        assert!(engine.tileset().is_none());
+
+        // A tile folder with a zoom level and no credit is refused, not drawn unlabelled.
+        let folder = dir.0.join(sortlens_geo::tiles::TILE_DIR);
+        std::fs::create_dir_all(folder.join("2")).expect("zoom level");
+        let answer = engine.tileset().expect("there is a folder now");
+        assert!(answer.is_err(), "a folder with no credit is refused");
+
+        // The credit is written while the window is open: the next ask must see it, not a
+        // remembered refusal.
+        std::fs::write(folder.join(sortlens_geo::tiles::ATTRIBUTION_FILE), "Test credit, CC0").expect("credit");
+        let answer = engine.tileset().expect("still there").expect("and now usable");
+        assert_eq!(answer.attribution(), "Test credit, CC0");
+        assert_eq!(answer.zoom_range(), (2, 2));
+
+        // Removing it puts the page back to "no basemap", rather than serving the last answer.
+        std::fs::remove_dir_all(&folder).expect("remove the folder");
+        assert!(engine.tileset().is_none(), "a basemap that is gone is not remembered");
     }
 
     /// A scan reads a photo's GPS into the catalog, and the map groups it.

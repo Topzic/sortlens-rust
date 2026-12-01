@@ -93,6 +93,7 @@ frame after it is an `Arc` clone:
 | change log, 60 entries | 4.6 ms | 0.1 µs |
 | photos queued for a metadata retry | 68 µs | 0.0 µs |
 | photos with no camera and no date | 71 µs | 0.0 µs |
+| basemap, a tile folder with a credit | 449 µs | 84 µs |
 
 The packs row is the one warm number that is not zero: a pack is a file, not an operation, so it is keyed
 on the folder's contents (count, total bytes, newest mtime) and costs one `read_dir` per frame to be sure
@@ -104,6 +105,13 @@ The two Health counters were asked for by the panel every frame, and both used t
 the list and reading its length: with four thousand photographs and not one of them carrying EXIF, that was
 a clone and a sort of all four thousand, twice, per frame. The count is a walk with no allocation; the
 measured 71 µs is that walk, and the memo means only a change pays it again.
+
+The basemap is the last one: Places asks for the tile set on every frame, and `TileSet::open` reads the
+credit and walks the zoom levels (or opens the MBTiles archive and queries its metadata). It is not part
+of the catalog's revision — a credit written or an archive dropped in is not an operation — so it is
+remembered against a stamp of its own: the folder's and the archive's length and modification, and the
+credit's. The measured warm 84 µs is those three stats on this machine (Windows, a temp directory); the
+449 µs cold is the open the frame used to pay every time.
 
 What this does not measure: a library with a basemap installed. `Engine::tileset()` is still asked on
 every frame of the Places view, and with a `tiles.mbtiles` archive beside the catalog that is a SQLite
