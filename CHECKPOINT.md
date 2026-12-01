@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-seventh) — 0.2.0, and the trunk is green on every runner again
+
+- **Why.** Cutting the release the version is for. `docs/RELEASE.md` asks for `cargo xtask ci` green on
+  `main` before a tag, and it was not: every push since the phone bar landed had failed CI twice over.
+  (1) `ci (windows-latest)` stopped on `unused import: open` in `apps/sortlens-mobile/src/secret.rs`: the
+  test module imports `open` for one test, and that test is `#[cfg(unix)]`, so on Windows the import was
+  dead and `-D warnings` made it an error. (2) The `screenshots` job compared against `lavapipe`
+  baselines that predated the phone bar and the settings work — six frames painted differently and the
+  job failed, which also means the gate had stopped protecting anything.
+- **What shipped.** The `open` import moved into the one test that uses it, so Windows lints clean while
+  the Unix test still compiles. The six lavapipe baselines were adopted from the frames that red run
+  painted — `gh run download 46717831125 -n screenshot-set`, then
+  `SORTLENS_SNAPSHOT_SET=lavapipe cargo xtask screenshots --adopt target\ci-shots`, the repository's own
+  documented path. Each was opened first: the phone frames show the handoff's Library/For You/Albums/
+  Search bar and the settings frames show the real dialog, so what was adopted is the shipped interface,
+  not a rendering regression adopted to turn a light green.
+- **Version.** `[workspace.package] version` 0.1.0 → 0.2.0; `cargo xtask version` agrees, and nothing
+  else carries a number (69 commits since v0.1.0: the sharpness pass, the phone bar, places, packs,
+  cull, the sync surface, and this week's paint-path work).
+- **Gates.** `cargo xtask ci` exits 0 on Windows (fmt, clippy, tests, layers, roots, assets, fonts);
+  `cargo clippy -p sortlens-mobile --all-targets -- -D warnings` exits 0, which is the failure this
+  entry fixes. The screenshot gate itself was verified by the run that painted the adopted frames —
+  the same bytes now sit under `tests/snapshots/lavapipe` — and by the CI run the next push starts.
+- **Files.** `Cargo.toml`, `apps/sortlens-mobile/src/secret.rs`, `crates/ui/tests/snapshots/lavapipe/*.png`,
+  `CHECKPOINT.md`.
+- **Next.** Tag `v0.2.0` and let `release.yml` build the macOS, Linux, Windows and Android artefacts;
+  read the release page against the tag before announcing it.
 ## 2026-12-01 (two-hundred-and-sixth) — the basemap is a file, so it gets a file's stamp
 
 - **Why.** The last open item from the audit. Places asked `Engine::tileset()` for the basemap on every

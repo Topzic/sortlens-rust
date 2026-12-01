@@ -3,7 +3,7 @@ exit 0
 {
   "arch": "<host>",
   "commands": 105,
-  "engine": "0.1.0",
+  "engine": "0.2.0",
   "os": "<host>",
   "photos": 6,
   "planned": 2,
@@ -13,7 +13,7 @@ exit 0
     "Photos",
     "Archive"
   ],
-  "sortlens": "0.1.0",
+  "sortlens": "0.2.0",
   "warnings": []
 }
 --- stderr
