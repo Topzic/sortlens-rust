@@ -1,5 +1,26 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-fifth) — nothing selected means no dot is selected
+
+- **Why.** The Places pin layer asked, for every dot it paints, whether any of that cluster's
+  photographs were in the selection: `cluster.members.iter().any(|id| selection.contains(*id))`. A
+  cluster can hold the whole library, so a frame at a zoom that groups everything together walked every
+  photograph in it — to answer a question whose answer is always no while nothing is selected, which is
+  how the page is usually opened.
+- **What shipped.** The membership test is guarded by `!state.selection.is_empty()`, which is the same
+  answer (an empty selection contains nothing) without the walk. One line, no behaviour change: the 38
+  Places tests, including the ones that click a pin and check what it selects, all pass.
+- **Not changed.** The same function still builds and sorts a `Vec<usize>` of every drawn dot each frame
+  to paint the largest last. That list is already culled to the viewport by `places::dots`, so it is a
+  few hundred entries at most and the sort is not worth a cache.
+- **Still open, from the same audit.** `Engine::tileset()` opens the tile folder or MBTiles archive on
+  every frame of Places (`TileSet::open`: an attribution read plus a walk for zoom levels, or a SQLite
+  connection and its metadata queries). It cannot be cloned out of a memo until `TileError` is `Clone`;
+  the fix is a memo keyed on the folder's or archive's `(len, mtime)` and a cloned `TileSet` in the
+  view. Unmeasured, because this machine has no basemap.
+- **Gates.** `cargo test -p sortlens-ui` 374 passed; clippy `-D warnings` on the UI crate and
+  `cargo fmt --all -- --check` clean.
+- **Files.** `crates/ui/src/shell.rs`, `CHECKPOINT.md`.
 ## 2026-12-01 (two-hundred-and-fourth) — a count is not a list, and a review is not rebuilt every frame
 
 - **Why.** The audit for work on the paint path, continued. Two more were found, both in views a person

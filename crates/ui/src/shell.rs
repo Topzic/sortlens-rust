@@ -12473,7 +12473,10 @@ fn paint_places_pins(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, 
     for index in order {
         let dot = &scene.dots[index];
         let cluster = &scene.clusters[dot.cluster];
-        let selected = cluster.members.iter().any(|id| state.selection.contains(*id));
+        // Nothing selected is the common case, and then no dot can be — checking it first keeps the
+        // frame from walking the members of every visible cluster (a cluster can hold the whole
+        // library) to answer a question with no possible yes.
+        let selected = !state.selection.is_empty() && cluster.members.iter().any(|id| state.selection.contains(*id));
         let scale = if scene.hovered == Some(index) { 1.07 } else { 1.0 };
         let centre = egui::pos2(scene.map.min.x + dot.at.0, scene.map.min.y + dot.at.1);
         if cluster.is_single() {
