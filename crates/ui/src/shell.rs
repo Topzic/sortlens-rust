@@ -29,6 +29,7 @@ use sortlens_engine::{Decision, Engine, Filter, Job, JobDetail, Photo, ScanFinis
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A top-level destination in the bottom bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1940,6 +1941,8 @@ fn a_pass_is_running(engine: &Engine) -> bool {
         || engine.insights_progress().is_some()
         || engine.export_progress().is_some()
         || engine.model_progress().is_some()
+        || engine.verifying_models()
+        || engine.suggestions_for_all_pending()
 }
 
 /// Draw the whole window.
@@ -5210,8 +5213,7 @@ fn keywords_editor(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
         }
     });
 
-    let suggestions: Vec<(String, usize)> = engine
-        .tag_vocabulary()
+    let suggestions: Vec<(String, usize)> = Arc::unwrap_or_clone(engine.tag_vocabulary())
         .into_iter()
         .filter(|(tag, _)| !photo.has_tag(tag))
         .take(8)
@@ -5268,10 +5270,22 @@ fn suggestions_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
         return;
     }
 
+    // The proposals are computed on a worker: the detector and the image embedder take seconds to
+    // load and run, and this panel is painted on a frame. Until the answer lands, the panel says what
+    // it is doing instead of freezing while it does it.
+    let _ = engine.poll_suggestions_for_all();
+    engine.ask_suggestions_for_all(&ids);
+    let Some(answered) = engine.suggestions_for_all_ready(&ids) else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(tl!("Looking at the selection…")).size(11.0).color(t.text_muted));
+        });
+        return;
+    };
     // One row per keyword, not per photo: a keyword proposed for eight of the twelve selected photographs is one
     // decision, and the count says how far-reaching it would be.
     let mut merged: std::collections::BTreeMap<String, Proposal> = std::collections::BTreeMap::new();
-    for (_, suggestions) in engine.suggestions_for_all(&ids) {
+    for (_, suggestions) in answered {
         for suggestion in suggestions {
             merged
                 .entry(suggestion.tag.clone())
@@ -8616,8 +8630,7 @@ fn filter_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, t
                         );
                         ui.separator();
                         let needle = state.tag_picker_query.trim().to_lowercase();
-                        let vocabulary: Vec<(String, usize)> = engine
-                            .tag_vocabulary_in(state.tag_order)
+                        let vocabulary: Vec<(String, usize)> = Arc::unwrap_or_clone(engine.tag_vocabulary_in(state.tag_order))
                             .into_iter()
                             .filter(|(tag, _)| needle.is_empty() || tag.contains(&needle))
                             .collect();
@@ -13822,8 +13835,7 @@ struct ForYouCard {
 /// The keyword albums of the phone's For You: the most used keywords that clear the handoff's
 /// floor, most used first and then by the name a person reads, at most `TOP_TAG_ALBUMS` of them.
 fn for_you_albums(engine: &Engine) -> Vec<(String, usize)> {
-    let mut albums: Vec<(String, usize)> = engine
-        .tag_vocabulary()
+    let mut albums: Vec<(String, usize)> = Arc::unwrap_or_clone(engine.tag_vocabulary())
         .into_iter()
         .filter(|(_, count)| *count >= FOR_YOU_MIN_TAG)
         .collect();
@@ -15762,8 +15774,7 @@ fn tag_edit_body(ui: &mut Ui, t: &Tokens, engine: &Engine, from: &str, text: &mu
     if ui.input(|input| input.key_pressed(Key::Enter)) {
         *commit = true;
     }
-    let exists = engine
-        .tag_vocabulary()
+    let exists = Arc::unwrap_or_clone(engine.tag_vocabulary())
         .into_iter()
         .any(|(tag, _)| tag == text.trim().to_lowercase() && tag != from);
     if exists {
@@ -17805,8 +17816,14 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
         .size(10.5)
         .color(t.text_faint),
     );
-    match engine.models_status() {
-        Ok(rows) => {
+    // The rows come from a worker: verifying hashes every installed model, which is not a frame's
+    // work. Until they arrive the section says what it is doing, and a spinner keeps the frame
+    // coming, rather than freezing the dialog on the frame that first shows it.
+    if engine.poll_model_verify().is_some() {
+        // The rows are cached now; this same frame paints them below.
+    }
+    match engine.model_rows_ready() {
+        Some(rows) => {
             for row in rows {
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
@@ -17875,7 +17892,13 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
                 // A finished download is announced through the row's own state; nothing to keep.
             }
         }
-        Err(_) => {
+        None if engine.begin_model_verify() => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tl!("Checking the models on disk…")).size(10.5).color(t.text_faint));
+            });
+        }
+        None => {
             ui.label(
                 RichText::new(tl!("Open a library to manage models — they are stored beside its catalog."))
                     .size(10.5)
@@ -28643,7 +28666,7 @@ mod tests {
 
         // One undo brings the keyword back on every photo it was on.
         assert!(engine.undo().expect("undo"));
-        assert_eq!(engine.tag_vocabulary(), vec![("beach".to_string(), 2)]);
+        assert_eq!(*engine.tag_vocabulary(), vec![("beach".to_string(), 2)]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -36124,6 +36147,34 @@ mod tests {
             "an empty selection is answered in words"
         );
 
+        // The proposals are computed on a worker, because the detector and the embedder take seconds to
+        // load and run: the first frame asks and says what it is doing, and the answer lands a moment
+        // later. Waiting for it, rather than assuming three frames are enough, keeps this test about
+        // the tab rather than about how busy the machine is.
+        // One frame, exactly: the ask is made on it and the worker cannot have answered yet, so this
+        // is the frame that must say the work is under way rather than paint an empty list.
+        let mut busy = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), screen)),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    actions.extend(show(ui, &mut state, &mut engine, &mut thumbs));
+                });
+            },
+        );
+        busy.textures_delta.clear();
+        assert!(
+            label_at(&busy, "Looking at the selection…").is_some(),
+            "the tab says the worker is looking rather than painting nothing"
+        );
+        for _ in 0..600 {
+            if engine.suggestions_for_all_ready(&ids).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let painted = paint_shell(&ctx, screen, &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(label_at(&painted, "Scene").is_some(), "a pack proposal is under Scene, not EXIF");
         let accept = label_at(&painted, "+ jpeg").expect("the proposal is a button");

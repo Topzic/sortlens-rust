@@ -10,6 +10,7 @@
 pub mod command;
 pub mod diagnostics;
 pub mod job;
+mod memo;
 pub mod moves;
 
 pub mod models;
@@ -45,6 +46,7 @@ pub use sortlens_similar::{
     MatchSense as SimilarSense, MatchWord as SimilarWord, Member as SimilarMember,
 };
 
+use memo::Memos;
 use serde_json::{Value, json};
 use sortlens_catalog::{Catalog, Seed};
 use sortlens_scan::{ScanControl, ScanProgress, ScanReport};
@@ -111,6 +113,29 @@ struct PendingBatch {
 struct PendingSuggest {
     id: PhotoId,
     rx: Receiver<(Arc<SuggestionInputs>, Vec<Suggestion>)>,
+}
+
+/// A selection's suggestions being computed off the frame.
+///
+/// The panel that shows them is a frame, and a pass over a dozen photographs runs the detector and
+/// the image embedder a dozen times each after loading them: seconds of work that, on the paint
+/// path, froze the panel for as long as the selection stayed on screen.
+struct PendingMulti {
+    /// The selection asked for, sorted, so two orders of the same set share one answer.
+    ids: Vec<PhotoId>,
+    /// The catalog's revision the answer describes.
+    revision: u64,
+    rx: Receiver<Vec<(PhotoId, Vec<Suggestion>)>>,
+}
+
+/// One selection's answered proposals.
+struct AnsweredMulti {
+    /// The selection asked for, sorted.
+    ids: Vec<PhotoId>,
+    /// The catalog's revision the answer describes.
+    revision: u64,
+    /// Each photograph's proposals, in selection order.
+    answer: Vec<(PhotoId, Vec<Suggestion>)>,
 }
 
 /// Everything one photo's suggestion pass needs, loaded once and shared with the worker.
@@ -269,7 +294,19 @@ pub struct Engine {
     /// The per-photo pass in flight, and the photograph asked for while it was running.
     pending_suggest: Option<PendingSuggest>,
     wanted_suggest: Option<PhotoId>,
-    insights_ready: Option<Insights>,
+    /// A selection's suggestions being computed on a worker, and the last answer: the panel repaints
+    /// many times a second and the pass takes seconds.
+    pending_multi: Option<PendingMulti>,
+    /// The last answered selection: what was asked, which revision it described, what came back.
+    multi: Option<AnsweredMulti>,
+    /// The finished insights pass and the revision it counted, so an edit made afterwards is not
+    /// reported through numbers that predate it.
+    insights_ready: Option<(u64, Arc<Insights>)>,
+    /// Answers derived from every photo, remembered until the catalog changes: the order of a view,
+    /// the library's totals, the keyword list, the memories cards, the map's pins. Interior
+    /// mutability because the accessors read (they take a reference) and a frame calls them several
+    /// times: the grid asks for its order and the detail view asks for the same one from six places.
+    memos: std::cell::RefCell<Memos>,
     similar_members: Vec<SimilarMember>,
     similar: Vec<SimilarGroup>,
     receipt: Option<ApplyReceipt>,
@@ -296,6 +333,9 @@ pub struct Engine {
     /// Settings → AI rows, verified once per session and invalidated by install and remove: a
     /// verified status hashes every model file, which is not a per-frame cost.
     model_rows: Option<Vec<crate::models::ModelRow>>,
+    /// A verification of the same rows running on a worker: hashing every installed model is the one
+    /// thing in Settings that cannot happen on a frame.
+    pending_verify: Option<std::sync::mpsc::Receiver<Vec<crate::models::ModelRow>>>,
     /// The manifest the model verbs answer from. The shipped pins, unless a test swaps in a
     /// loopback one — the manifest is the contract, and the contract is data, not a constant.
     model_manifest: sortlens_ai::Manifest,
@@ -369,7 +409,10 @@ impl Engine {
             suggestion_cache: Vec::new(),
             pending_suggest: None,
             wanted_suggest: None,
+            pending_multi: None,
+            multi: None,
             insights_ready: None,
+            memos: std::cell::RefCell::new(Memos::default()),
             similar_members: Vec::new(),
             similar: Vec::new(),
             receipt: None,
@@ -386,6 +429,7 @@ impl Engine {
             pending_model: None,
             models_consent: false,
             model_rows: None,
+            pending_verify: None,
             model_manifest: sortlens_ai::Manifest::shipped(),
             pending_update: None,
             #[cfg(test)]
@@ -491,22 +535,20 @@ impl Engine {
     /// Detail navigation walks the same order the grid shows, so `←`/`→` never jumps somewhere the
     /// user cannot see. Returns `None` at the ends rather than wrapping.
     pub fn neighbour(&self, filter: &Filter, sort: Sort, id: PhotoId, delta: isize) -> Option<PhotoId> {
-        const WINDOW: usize = 5000;
-        let page = self.page(filter, sort, 0, WINDOW);
-        let index = page.photos.iter().position(|photo| photo.id == id)?;
+        let order = self.order_of(filter, sort);
+        let index = order.iter().position(|photo| photo.id == id)?;
         let target = index as isize + delta;
-        if target < 0 {
-            return None;
-        }
-        page.photos.get(target as usize).map(|photo| photo.id)
+        usize::try_from(target)
+            .ok()
+            .and_then(|target| order.get(target))
+            .map(|photo| photo.id)
     }
 
     /// Position of a photo in the current view order, one-based, with the total.
     pub fn position(&self, filter: &Filter, sort: Sort, id: PhotoId) -> Option<(usize, usize)> {
-        const WINDOW: usize = 5000;
-        let page = self.page(filter, sort, 0, WINDOW);
-        let index = page.photos.iter().position(|photo| photo.id == id)?;
-        Some((index + 1, page.photos.len()))
+        let order = self.order_of(filter, sort);
+        let index = order.iter().position(|photo| photo.id == id)?;
+        Some((index + 1, order.len()))
     }
 
     /// Immediate subfolders of a scope, with recursive photo counts.
@@ -1385,12 +1427,56 @@ impl Engine {
         self.catalog.as_ref().map(|catalog| catalog.roots()).unwrap_or(&[])
     }
 
+    /// The catalog's revision, or zero with no library open.
+    ///
+    /// Every answer derived from every photo is remembered against it, so it is the one number a
+    /// cache has to watch.
+    fn catalog_revision(&self) -> u64 {
+        self.catalog.as_ref().map_or(0, Catalog::revision)
+    }
+
+    /// The remembered whole-library answers, emptied when the catalog has changed since they were made.
+    fn memos(&self) -> std::cell::RefMut<'_, Memos> {
+        let mut memos = self.memos.borrow_mut();
+        memos.adopt(self.catalog_revision());
+        memos
+    }
+
+    /// Every photo by reference.
+    ///
+    /// The [`Self::all_photos`] counterpart for questions that only read a field — "how many are
+    /// geotagged", "which have a score" — which used to clone and sort the whole library to answer.
+    fn photo_refs(&self) -> impl Iterator<Item = &Photo> {
+        self.catalog.iter().flat_map(|catalog| catalog.photos())
+    }
+
     /// One page of photos.
+    ///
+    /// The filtered, sorted order is remembered against the catalog's revision: a frame asks for the
+    /// same page, or asks for the same order from several places (the detail view's position, its
+    /// prefetched neighbour and four lookahead thumbnails), and filtering, sorting and cloning the
+    /// whole library for each ask is what made a large library feel heavy.
     pub fn page(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Page {
-        match &self.catalog {
-            Some(catalog) => catalog.page(filter, sort, offset, limit),
-            None => Page::default(),
+        let order = self.order_of(filter, sort);
+        Page {
+            photos: order.iter().skip(offset).take(limit).cloned().collect(),
+            total: order.len(),
+            offset,
         }
+    }
+
+    /// The whole library in one filter and sort, computed once per revision.
+    fn order_of(&self, filter: &Filter, sort: Sort) -> Arc<Vec<Photo>> {
+        if let Some(order) = self.memos().order(filter, sort) {
+            return order;
+        }
+        let photos: Vec<Photo> = match &self.catalog {
+            Some(catalog) => catalog.page(filter, sort, 0, usize::MAX).photos,
+            None => Vec::new(),
+        };
+        let order = Arc::new(photos);
+        self.memos().remember_order(filter.clone(), sort, Arc::clone(&order));
+        order
     }
 
     /// How many photos match a filter.
@@ -1856,15 +1942,26 @@ impl Engine {
         Ok(count)
     }
 
-    /// Statistics over the whole library, recomputed each time.
-    pub fn insights(&self) -> Insights {
-        if let Some(ready) = self.insights_ready.clone() {
-            return ready;
+    /// Statistics over the whole library, computed once per revision.
+    ///
+    /// A finished pass is preferred while it still describes the library: it was counted from a
+    /// snapshot, so an edit made afterwards outdates it, and the numbers are recounted rather than
+    /// reporting a state that no longer exists.
+    pub fn insights(&self) -> Arc<Insights> {
+        if let Some((revision, ready)) = &self.insights_ready
+            && *revision == self.catalog_revision()
+        {
+            return Arc::clone(ready);
         }
-        match self.catalog.as_ref() {
+        if let Some(insights) = self.memos().insights.clone() {
+            return insights;
+        }
+        let insights = Arc::new(match &self.catalog {
             Some(catalog) => Insights::compute(catalog.photos()),
             None => Insights::empty(),
-        }
+        });
+        self.memos().insights = Some(Arc::clone(&insights));
+        insights
     }
 
     /// Set or clear the capture time on photos, for when EXIF is wrong or missing.
@@ -1921,8 +2018,16 @@ impl Engine {
     /// Resurfacing cards for a given day, defaulting to today.
     ///
     /// `today` exists so the cards can be reproduced and tested; the app passes the clock.
-    pub fn memories(&self, today: Option<i64>) -> sortlens_memories::Memories {
+    ///
+    /// The cards are built once per revision and day: the library's front page asks for them every
+    /// frame, and building them walks every photo to group it by month and day.
+    pub fn memories(&self, today: Option<i64>) -> Arc<sortlens_memories::Memories> {
         let day = today.unwrap_or_else(sortlens_catalog::now_seconds);
+        if let Some((kept_day, memories)) = &self.memos().memories
+            && *kept_day == day
+        {
+            return Arc::clone(memories);
+        }
         let candidates: Vec<sortlens_memories::Candidate> = match self.catalog.as_ref() {
             Some(catalog) => catalog
                 .photos()
@@ -1939,7 +2044,9 @@ impl Engine {
                 .collect(),
             None => Vec::new(),
         };
-        sortlens_memories::Memories::build(&candidates, day, sortlens_memories::CARD_PHOTOS)
+        let memories = Arc::new(sortlens_memories::Memories::build(&candidates, day, sortlens_memories::CARD_PHOTOS));
+        self.memos().memories = Some((day, Arc::clone(&memories)));
+        memories
     }
 
     /// Start counting the library on a worker, so a large library does not freeze the view.
@@ -1955,6 +2062,7 @@ impl Engine {
             None => Vec::new(),
         };
         let total = photos.len();
+        let revision = self.catalog_revision();
         let progress = std::sync::Arc::new(InsightsProgress::new());
         let worker_progress = progress.clone();
         let job = self.start_job(JobKind::Insights, format!("Counting · {total} photos"));
@@ -1973,7 +2081,13 @@ impl Engine {
                 let _ = tx.send(accumulator.finish());
             })
             .map_err(|error| Error::Invalid(format!("insights worker: {error}")))?;
-        self.pending_insights = Some(PendingInsights { rx, progress, job, total });
+        self.pending_insights = Some(PendingInsights {
+            rx,
+            progress,
+            job,
+            total,
+            revision,
+        });
         Ok(total)
     }
 
@@ -2001,7 +2115,7 @@ impl Engine {
         let pending = self.pending_insights.take()?;
         let total = insights.stats.total;
         self.finish_job(pending.job, JobStatus::Done, total, 0, 0, None);
-        self.insights_ready = Some(insights);
+        self.insights_ready = Some((pending.revision, Arc::new(insights)));
         Some(total)
     }
 
@@ -2026,11 +2140,20 @@ impl Engine {
         if self.pending_batch.is_some() {
             return Err(Error::Invalid("a suggestion pass is already running".into()));
         }
-        let photos: Vec<Photo> = self.all_photos().to_vec();
-        let packs = self.enabled_pack_rules();
-        let detector = self.detector_session();
-        let image_embedder = self.image_embedder_session();
-        let keyword_embeddings = self.pack_keyword_embeddings();
+        let photos: Vec<Photo> = self.all_photos();
+        // The models and the pack vocabulary are loaded *inside* the worker, not here: verifying the
+        // detector streams its file and the embedder pair costs more than a second on this machine,
+        // and this call is a button. A frame that loaded them first would freeze for as long as it
+        // takes before the pass had even started.
+        let inputs = self.suggestion_inputs.clone();
+        let dir = self.dir.clone();
+        let models_dir = self.models_dir();
+        let manifest = self.model_manifest.clone();
+        let enabled = self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.enabled_packs().clone())
+            .unwrap_or_default();
         let total = photos.len();
         let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2042,6 +2165,7 @@ impl Engine {
         std::thread::Builder::new()
             .name("sortlens-suggest".into())
             .spawn(move || {
+                let inputs = inputs.unwrap_or_else(|| Arc::new(load_suggestion_inputs(dir, models_dir, manifest, enabled)));
                 let mut out = Vec::new();
                 for (index, photo) in photos.iter().enumerate() {
                     if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2049,11 +2173,11 @@ impl Engine {
                     }
                     let suggestions = suggestions_for(
                         photo,
-                        &packs,
+                        &inputs.packs,
                         &caps,
-                        detector.as_ref(),
-                        image_embedder.as_ref(),
-                        &keyword_embeddings,
+                        inputs.detector.as_ref(),
+                        inputs.image_embedder.as_ref(),
+                        &inputs.keyword_embeddings,
                     );
                     if !suggestions.is_empty() {
                         out.push((photo.id, suggestions));
@@ -2310,6 +2434,112 @@ impl Engine {
                 })
             })
             .collect()
+    }
+
+    /// The proposals for a selection, if they are ready and still describe the library.
+    ///
+    /// The answer is cloned: the panel holds it for a whole frame while its own buttons write through
+    /// the engine, and a borrow cannot be held across those writes.
+    pub fn suggestions_for_all_ready(&self, ids: &[PhotoId]) -> Option<Vec<(PhotoId, Vec<Suggestion>)>> {
+        let mut key = ids.to_vec();
+        key.sort_unstable();
+        let answered = self.multi.as_ref()?;
+        (answered.revision == self.catalog_revision() && answered.ids == key).then(|| answered.answer.clone())
+    }
+
+    /// Whether a selection's proposals are being computed.
+    pub fn suggestions_for_all_pending(&self) -> bool {
+        self.pending_multi.is_some()
+    }
+
+    /// Ask a worker for a selection's proposals, unless they are already answered or under way.
+    ///
+    /// The panel that shows them is a frame, and answering it here would run the detector and the
+    /// image embedder over every selected photograph after loading both: seconds of work per frame,
+    /// which is the freeze this exists to prevent. One pass at a time, like the single-photo ask: the
+    /// selection the person settles on is answered once the running pass has finished.
+    pub fn ask_suggestions_for_all(&mut self, ids: &[PhotoId]) {
+        let mut key = ids.to_vec();
+        key.sort_unstable();
+        let revision = self.catalog_revision();
+        if self.suggestions_for_all_ready(ids).is_some() {
+            return;
+        }
+        if self
+            .pending_multi
+            .as_ref()
+            .is_some_and(|pending| pending.ids == key && pending.revision == revision)
+        {
+            return;
+        }
+        if self.pending_multi.is_some() {
+            return;
+        }
+        let photos: Vec<Photo> = key.iter().filter_map(|id| self.photo(*id).cloned()).collect();
+        if photos.is_empty() {
+            self.multi = Some(AnsweredMulti {
+                ids: key,
+                revision,
+                answer: Vec::new(),
+            });
+            return;
+        }
+        let inputs = self.suggestion_inputs.clone();
+        let dir = self.dir.clone();
+        let models_dir = self.models_dir();
+        let manifest = self.model_manifest.clone();
+        let enabled = self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.enabled_packs().clone())
+            .unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("sortlens-suggest-many".into()).spawn(move || {
+            let inputs = inputs.unwrap_or_else(|| Arc::new(load_suggestion_inputs(dir, models_dir, manifest, enabled)));
+            let caps = sortlens_ai::Caps::default();
+            let answer: Vec<(PhotoId, Vec<Suggestion>)> = photos
+                .iter()
+                .map(|photo| {
+                    (
+                        photo.id,
+                        suggestions_for(
+                            photo,
+                            &inputs.packs,
+                            &caps,
+                            inputs.detector.as_ref(),
+                            inputs.image_embedder.as_ref(),
+                            &inputs.keyword_embeddings,
+                        ),
+                    )
+                })
+                .collect();
+            let _ = tx.send(answer);
+        });
+        if spawned.is_ok() {
+            self.pending_multi = Some(PendingMulti { ids: key, revision, rx });
+        }
+    }
+
+    /// Collect a finished selection pass; true when an answer landed.
+    pub fn poll_suggestions_for_all(&mut self) -> bool {
+        let Some(pending) = self.pending_multi.take() else {
+            return false;
+        };
+        match pending.rx.try_recv() {
+            Ok(answer) => {
+                self.multi = Some(AnsweredMulti {
+                    ids: pending.ids,
+                    revision: pending.revision,
+                    answer,
+                });
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_multi = Some(pending);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+        }
     }
 
     /// Accept one suggestion: add the keyword, through the same op every other tag uses.
@@ -2646,20 +2876,26 @@ impl Engine {
     ///
     /// Unlocated photos are left out rather than given a placeholder: "we do not know where this was" is not a place,
     /// and a map that averaged it into one would be wrong about all of them.
-    pub fn located(&self) -> Vec<(PhotoId, sortlens_geo::LatLon)> {
-        self.all_photos()
-            .into_iter()
+    ///
+    /// Remembered against the catalog's revision: the map and the phone's Places page ask for it on
+    /// every frame, and walking the whole library to rebuild it each time was wasted work.
+    pub fn located(&self) -> Arc<Vec<(PhotoId, sortlens_geo::LatLon)>> {
+        if let Some(located) = self.memos().located.clone() {
+            return located;
+        }
+        let located: Vec<(PhotoId, sortlens_geo::LatLon)> = self
+            .photo_refs()
             .filter(|photo| !photo.missing)
             .filter_map(|photo| photo.location.map(|location| (photo.id, location)))
-            .collect()
+            .collect();
+        let located = Arc::new(located);
+        self.memos().located = Some(Arc::clone(&located));
+        located
     }
 
     /// How many photos have a location at all.
     pub fn geotagged(&self) -> usize {
-        self.all_photos()
-            .into_iter()
-            .filter(|photo| !photo.missing && photo.location.is_some())
-            .count()
+        self.photo_refs().filter(|photo| !photo.missing && photo.location.is_some()).count()
     }
 
     /// The photos grouped into map dots at a zoom level.
@@ -2676,16 +2912,14 @@ impl Engine {
     /// "has no usable score" rather than "has no score": a score from an older `SCORE_VERSION` is not usable and
     /// counts here.
     pub fn sharpness_todo(&self) -> usize {
-        self.all_photos()
-            .into_iter()
+        self.photo_refs()
             .filter(|photo| !photo.missing && sortlens_quality::needs_rescore(photo.sharpness.as_ref()))
             .count()
     }
 
     /// Every stored score, paired with its photo, in photo order.
     pub fn scores(&self) -> Vec<(PhotoId, sortlens_quality::Score)> {
-        self.all_photos()
-            .into_iter()
+        self.photo_refs()
             .filter_map(|photo| photo.sharpness.map(|score| (photo.id, score)))
             .collect()
     }
@@ -2888,16 +3122,25 @@ impl Engine {
     }
 
     /// Every keyword in use, most used first.
-    pub fn tag_vocabulary(&self) -> Vec<(String, usize)> {
+    pub fn tag_vocabulary(&self) -> Arc<Vec<(String, usize)>> {
         self.tag_vocabulary_in(TagOrder::Count)
     }
 
     /// Every keyword in use, in the requested order.
-    pub fn tag_vocabulary_in(&self, order: TagOrder) -> Vec<(String, usize)> {
-        self.catalog
-            .as_ref()
-            .map(|catalog| catalog.tag_vocabulary_in(order))
-            .unwrap_or_default()
+    ///
+    /// Remembered against the catalog's revision: the keyword dock builds its list from this on
+    /// every frame, and counting every keyword of every photo to do it is a per-photo cost.
+    pub fn tag_vocabulary_in(&self, order: TagOrder) -> Arc<Vec<(String, usize)>> {
+        if let Some(vocabulary) = self.memos().keyword_list(order) {
+            return vocabulary;
+        }
+        let vocabulary = Arc::new(
+            self.catalog
+                .as_ref()
+                .map_or_else(Vec::new, |catalog| catalog.tag_vocabulary_in(order)),
+        );
+        self.memos().remember_keyword_list(order, Arc::clone(&vocabulary));
+        vocabulary
     }
 
     /// Start a cull session over the listed photos, in the order given.
@@ -3723,7 +3966,7 @@ impl Engine {
             "tag.keywords" => {
                 let keywords: Vec<Value> = self
                     .tag_vocabulary()
-                    .into_iter()
+                    .iter()
                     .map(|(tag, photos)| json!({ "tag": tag, "photos": photos }))
                     .collect();
                 Ok(json!({ "keywords": keywords, "count": keywords.len() }))
@@ -4447,6 +4690,10 @@ impl Engine {
 
     /// Every manifest model, with what is on disk for it. Verified once per session; installs and
     /// removals invalidate the cache, so the rows always answer with the store's own verdict.
+    ///
+    /// The synchronous form, for the CLI and the tests: it verifies the store and waits. A frame must
+    /// not call it — verifying streams and hashes every installed model, hundreds of megabytes — and
+    /// goes through [`Self::model_rows_ready`] and [`Self::begin_model_verify`] instead.
     pub fn models_status(&mut self) -> Result<Vec<crate::models::ModelRow>> {
         if self.model_rows.is_none() {
             self.recompute_model_rows()?;
@@ -4454,30 +4701,83 @@ impl Engine {
         Ok(self.model_rows.clone().unwrap_or_default())
     }
 
-    /// Re-verify the store and refill the rows cache.
-    fn refresh_model_rows(&mut self) {
-        self.model_rows = None;
-        let _ = self.recompute_model_rows();
+    /// The rows already verified this session, if they are.
+    pub fn model_rows_ready(&self) -> Option<Vec<crate::models::ModelRow>> {
+        self.model_rows.clone()
+    }
+
+    /// Whether the model store is being verified on a worker.
+    pub fn verifying_models(&self) -> bool {
+        self.pending_verify.is_some()
+    }
+
+    /// Ask a worker to verify the model store. Returns whether a verification is running afterwards,
+    /// so a view can say what it is waiting for instead of painting an empty panel.
+    ///
+    /// Verifying streams every installed model and hashes it — sub-second for a small one and
+    /// multi-second for hundreds of megabytes — which the settings dialog used to do on the frame
+    /// that first painted its rows, freezing the window for exactly that long. The rows arrive on a
+    /// later frame and are cached here, so the cost is paid once and never on the paint path.
+    pub fn begin_model_verify(&mut self) -> bool {
+        if self.pending_verify.is_some() {
+            return true;
+        }
+        if self.model_rows.is_some() {
+            return false;
+        }
+        let Ok(store) = self.model_store() else {
+            return false;
+        };
+        let models = self.model_manifest.models.clone();
+        let downloading = self.pending_model.as_ref().map(|pending| pending.download.id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("sortlens-model-verify".into()).spawn(move || {
+            let _ = tx.send(rows_for(&store, &models, downloading.as_deref()));
+        });
+        if spawned.is_err() {
+            return false;
+        }
+        self.pending_verify = Some(rx);
+        true
+    }
+
+    /// Collect a finished verification; the rows are cached exactly as a synchronous answer would be.
+    pub fn poll_model_verify(&mut self) -> Option<Vec<crate::models::ModelRow>> {
+        let rows = match self.pending_verify.as_ref()?.try_recv() {
+            Ok(rows) => rows,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.pending_verify = None;
+        self.model_rows = Some(rows.clone());
+        Some(rows)
+    }
+
+    /// Re-verify one model and update its row, leaving the others alone.
+    ///
+    /// The store changes one file at a time — an install, a removal — and re-verifying every model
+    /// to redraw one row hashed hundreds of megabytes for nothing.
+    fn refresh_model_row(&mut self, id: &str) {
+        if self.model_rows.is_none() {
+            let _ = self.recompute_model_rows();
+            return;
+        }
+        if let (Ok(store), Some(model)) = (self.model_store(), self.model_manifest.get(id)) {
+            let downloading = self.pending_model.as_ref().is_some_and(|pending| pending.download.id == id);
+            let row = row_for(&store, model, downloading);
+            if let Some(rows) = self.model_rows.as_mut()
+                && let Some(index) = rows.iter().position(|kept| kept.id == id)
+            {
+                rows[index] = row;
+            }
+        }
     }
 
     fn recompute_model_rows(&mut self) -> Result<Vec<crate::models::ModelRow>> {
         let store = self.model_store()?;
-        let rows: Vec<crate::models::ModelRow> = self
-            .model_manifest
-            .models
-            .iter()
-            .map(|model| {
-                let status = store.status(model);
-                crate::models::ModelRow {
-                    id: model.id.clone(),
-                    label: model.label.clone(),
-                    summary: model.summary(),
-                    status: status.label(),
-                    installed: status.is_installed(),
-                    downloading: self.pending_model.as_ref().is_some_and(|pending| pending.download.id == model.id),
-                }
-            })
-            .collect();
+        let models = self.model_manifest.models.clone();
+        let downloading = self.pending_model.as_ref().map(|pending| pending.download.id.clone());
+        let rows = rows_for(&store, &models, downloading.as_deref());
         self.model_rows = Some(rows.clone());
         Ok(rows)
     }
@@ -4515,7 +4815,7 @@ impl Engine {
             format!("{} · {}", model.label, sortlens_core::format_bytes(model.bytes)),
         );
         self.pending_model = Some(PendingModel { job, download });
-        self.refresh_model_rows();
+        self.refresh_model_row(&model.id);
         Ok(())
     }
 
@@ -4572,8 +4872,7 @@ impl Engine {
         if matches!(outcome, crate::models::Outcome::Installed(_)) {
             self.reset_model_sessions();
         }
-        self.refresh_model_rows();
-        let _ = id;
+        self.refresh_model_row(&id);
         Some(finished)
     }
 
@@ -4591,7 +4890,7 @@ impl Engine {
         let reclaimed = store.remove(model).map_err(Error::Invalid)?;
         // The removed model may be the one a session cache is holding; the next pass re-derives.
         self.reset_model_sessions();
-        self.refresh_model_rows();
+        self.refresh_model_row(id);
         Ok(reclaimed)
     }
 
@@ -5264,6 +5563,28 @@ impl InsightsProgress {
     }
 }
 
+/// One Settings → AI row, from one model and the store's verdict on it.
+fn row_for(store: &sortlens_ai::Store, model: &sortlens_ai::Model, downloading: bool) -> crate::models::ModelRow {
+    let status = store.status(model);
+    crate::models::ModelRow {
+        id: model.id.clone(),
+        label: model.label.clone(),
+        summary: model.summary(),
+        status: status.label(),
+        installed: status.is_installed(),
+        downloading,
+    }
+}
+
+/// Every row, verifying each model once. Shared by the synchronous path and the worker, so the two
+/// cannot disagree about what a row says.
+fn rows_for(store: &sortlens_ai::Store, models: &[sortlens_ai::Model], downloading: Option<&str>) -> Vec<crate::models::ModelRow> {
+    models
+        .iter()
+        .map(|model| row_for(store, model, downloading == Some(model.id.as_str())))
+        .collect()
+}
+
 /// An insights pass running on a worker.
 #[derive(Debug)]
 struct PendingInsights {
@@ -5271,6 +5592,9 @@ struct PendingInsights {
     progress: std::sync::Arc<InsightsProgress>,
     job: u64,
     total: usize,
+    /// The catalog's revision the snapshot was taken at: the answer describes that state and no
+    /// later one.
+    revision: u64,
 }
 
 /// How many recent changes the change viewer and the support report cover.
@@ -5312,6 +5636,89 @@ mod tests {
         }
     }
 
+    /// Verifying the model store is what Settings → AI used to do on the frame that first painted its
+    /// rows — hashing every installed model, hundreds of megabytes. It must now happen on a worker and
+    /// land in the same cache the synchronous path fills.
+    #[test]
+    fn verifying_the_models_happens_off_the_frame() {
+        let (_lib, mut engine) = library("model-verify");
+        assert!(engine.model_rows_ready().is_none(), "nothing is verified yet");
+        assert!(engine.begin_model_verify(), "a library with a store can be verified");
+        assert!(engine.verifying_models());
+        let mut rows = None;
+        for _ in 0..600 {
+            if let Some(found) = engine.poll_model_verify() {
+                rows = Some(found);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let rows = rows.expect("the worker answers");
+        assert!(!engine.verifying_models());
+        assert_eq!(Some(rows.clone()), engine.model_rows_ready(), "the answer is cached");
+        assert_eq!(rows.len(), engine.model_manifest.models.len(), "one row per pinned model");
+        assert!(rows.iter().all(|row| !row.installed), "a fresh library has no models");
+        // A second ask is answered from the cache, and a synchronous read agrees with the worker.
+        assert!(!engine.begin_model_verify());
+        assert_eq!(engine.models_status().expect("status"), rows);
+    }
+    /// The view order, the keyword list, the map's pins and the totals are derived from every photo and
+    /// asked for repeatedly — by every frame, and by six places on one frame of the detail view. They
+    /// are remembered until the catalog changes, and dropped the moment it does.
+    #[test]
+    fn the_remembered_answers_are_reused_and_dropped_when_the_library_changes() {
+        let folder = Temp::new("memos-photos");
+        std::fs::create_dir_all(&folder.0).expect("dir");
+        std::fs::write(folder.0.join("a.jpg"), b"a").expect("write");
+        std::fs::write(folder.0.join("b.jpg"), b"b").expect("write");
+        let (_lib, mut engine) = library("memos");
+        engine.begin_scan(folder.0.to_string_lossy().to_string()).expect("scan");
+        wait_for_scan(&mut engine);
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        engine.rate(&ids[..1], 5).expect("rate");
+
+        // Reading twice answers with the same allocation, so the work happened once.
+        assert!(Arc::ptr_eq(&engine.insights(), &engine.insights()), "the totals are remembered");
+        assert!(
+            Arc::ptr_eq(&engine.tag_vocabulary(), &engine.tag_vocabulary()),
+            "the keyword list is remembered"
+        );
+        assert!(Arc::ptr_eq(&engine.located(), &engine.located()), "the pins are remembered");
+        let today = sortlens_catalog::now_seconds();
+        assert!(
+            Arc::ptr_eq(&engine.memories(Some(today)), &engine.memories(Some(today))),
+            "the memories are remembered"
+        );
+
+        // A change is answered at once, not from the answer that predates it: the order, the totals.
+        let starred = Filter {
+            min_rating: 4,
+            ..Filter::default()
+        };
+        assert_eq!(engine.page(&starred, Sort::Natural, 0, 10).total, 1);
+        let before = engine.insights();
+        engine.rate(&ids[1..], 3).expect("rate");
+        assert_eq!(
+            engine.page(&starred, Sort::Natural, 0, 10).total,
+            1,
+            "a three-star rating is not a four-star one"
+        );
+        engine.rate(&ids[1..], 5).expect("rate");
+        assert_eq!(
+            engine.page(&starred, Sort::Natural, 0, 10).total,
+            2,
+            "a remembered order is dropped when the library changes"
+        );
+        let after = engine.insights();
+        assert!(!Arc::ptr_eq(&before, &after), "a change is not answered from the old totals");
+        assert_eq!(after.rated(), before.rated() + 1);
+    }
     fn library(name: &str) -> (Temp, Engine) {
         let temp = Temp::new(name);
         let engine = Engine::open(&temp.0).expect("open");
@@ -7011,7 +7418,7 @@ mod tests {
             .run("tag.rename", &json!({ "from": "BEACH", "to": "#shore" }))
             .expect("rename");
         assert_eq!(value["changed"], 2, "names are normalised before matching");
-        assert_eq!(engine.tag_vocabulary(), vec![("shore".to_string(), 2)]);
+        assert_eq!(*engine.tag_vocabulary(), vec![("shore".to_string(), 2)]);
         assert!(engine.photo(ids[0]).expect("photo").has_tag("shore"));
 
         // Renaming onto an existing keyword merges the two.
@@ -7042,12 +7449,12 @@ mod tests {
 
         let value = engine.run("tag.delete", &json!({ "tag": "#BEACH" })).expect("delete");
         assert_eq!(value["deleted"], 2, "names are normalised before matching");
-        assert_eq!(engine.tag_vocabulary(), vec![("sand".to_string(), 1)]);
+        assert_eq!(*engine.tag_vocabulary(), vec![("sand".to_string(), 1)]);
         assert!(engine.photo(ids[1]).expect("photo").tags.is_empty());
 
         // One undo restores the keyword on every photo it was on.
         assert!(engine.undo().expect("undo"));
-        assert_eq!(engine.tag_vocabulary(), vec![("beach".to_string(), 2), ("sand".to_string(), 1)]);
+        assert_eq!(*engine.tag_vocabulary(), vec![("beach".to_string(), 2), ("sand".to_string(), 1)]);
 
         assert!(engine.run("tag.delete", &json!({})).is_err(), "a keyword is required");
         assert!(engine.run("tag.delete", &json!({ "tag": "harbour" })).is_err(), "nothing to delete");
@@ -8417,7 +8824,7 @@ mod tests {
         assert_eq!(engine.set_tag(&[id], "  #Beach ", true).expect("tag"), 1);
         assert_eq!(engine.photo(id).expect("photo").tags, vec!["beach".to_string()]);
         assert_eq!(engine.set_tag(&[id], "beach", true).expect("tag"), 0, "already present");
-        assert_eq!(engine.tag_vocabulary(), vec![("beach".to_string(), 1)]);
+        assert_eq!(*engine.tag_vocabulary(), vec![("beach".to_string(), 1)]);
 
         assert_eq!(engine.set_tag(&[id], "beach", false).expect("untag"), 1);
         assert!(engine.photo(id).expect("photo").tags.is_empty());

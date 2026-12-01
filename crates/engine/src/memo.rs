@@ -1,0 +1,97 @@
+//! What the last frame asked for, remembered until the catalog changes.
+//!
+//! Every view asks whole-library questions: the order of the grid, the position under a photograph,
+//! the keyword list, the library's totals, the memories cards, the map's pins. Each of those walks
+//! every photo, and most of them also sort and clone the whole library — once per frame, because a
+//! frame is where a view draws. On a library of a thousand that is a handful of milliseconds a frame
+//! in a release build and ten times that in a development one; on the detail view, whose position and
+//! four lookahead thumbnails all ask for the same order, it was six sorts and six thousand
+//! allocations per frame.
+//!
+//! The answers all follow one number, the catalog's
+//! [`revision`](sortlens_catalog::Catalog::revision), which every applied operation moves — including
+//! an undo, which applies an inverse through the same funnel. One struct remembers them against that
+//! number, and one bump empties it, so a stale answer cannot outlive the change that made it stale.
+//!
+//! Nothing here is unbounded: one order per filter and sort actually asked for (a frame asks for one,
+//! the timeline for two), and one answer each for the totals, the keyword list, the memories cards
+//! and the pins.
+
+use sortlens_catalog::{Filter, Photo, Sort, TagOrder};
+use sortlens_core::PhotoId;
+use sortlens_insights::Insights;
+use sortlens_memories::Memories;
+use std::sync::Arc;
+
+/// How many different view orders to keep.
+///
+/// The detail view asks for one, the grid for one, and the timeline for its first and its last date.
+/// Four is comfortably more than any view needs and small enough that a filter typed one character
+/// at a time cannot grow it.
+const ORDERS: usize = 4;
+
+/// A keyword list: every word in use, with how many photos carry it.
+pub type KeywordList = Arc<Vec<(String, usize)>>;
+
+/// Answers derived from every photo, held until the catalog's revision moves.
+#[derive(Default)]
+pub struct Memos {
+    /// The revision these answers were computed from; zero with no library open.
+    pub revision: u64,
+    /// Filtered, sorted orders, most recently asked for last.
+    pub orders: Vec<(Filter, Sort, Arc<Vec<Photo>>)>,
+    /// The photographs that carry a location, and where they were taken.
+    pub located: Option<Arc<Vec<(PhotoId, sortlens_geo::LatLon)>>>,
+    /// The library's totals and breakdowns.
+    pub insights: Option<Arc<Insights>>,
+    /// The memories cards, with the day of the year they were built for.
+    pub memories: Option<(i64, Arc<Memories>)>,
+    /// The keyword list in each order it has been asked for.
+    pub vocabulary: Vec<(TagOrder, KeywordList)>,
+}
+
+impl Memos {
+    /// Empty every answer that belongs to another revision.
+    ///
+    /// Called with the catalog's revision on every read through [`crate::Engine::memos`], so a write
+    /// needs to remember nothing: the next frame sees the new number and the struct starts over.
+    pub fn adopt(&mut self, revision: u64) {
+        if self.revision != revision {
+            *self = Self {
+                revision,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// The order remembered for this filter and sort, if one is.
+    pub fn order(&self, filter: &Filter, sort: Sort) -> Option<Arc<Vec<Photo>>> {
+        self.orders
+            .iter()
+            .find(|(kept_filter, kept_sort, _)| *kept_sort == sort && kept_filter == filter)
+            .map(|(_, _, order)| Arc::clone(order))
+    }
+
+    /// Remember an order, keeping the list short.
+    pub fn remember_order(&mut self, filter: Filter, sort: Sort, order: Arc<Vec<Photo>>) {
+        self.orders
+            .retain(|(kept_filter, kept_sort, _)| !(*kept_sort == sort && *kept_filter == filter));
+        if self.orders.len() == ORDERS {
+            self.orders.remove(0);
+        }
+        self.orders.push((filter, sort, order));
+    }
+
+    /// The keyword list in this order, if it is remembered.
+    pub fn keyword_list(&self, order: TagOrder) -> Option<KeywordList> {
+        self.vocabulary
+            .iter()
+            .find(|(kept, _)| *kept == order)
+            .map(|(_, list)| Arc::clone(list))
+    }
+
+    /// Remember the keyword list in one order.
+    pub fn remember_keyword_list(&mut self, order: TagOrder, list: KeywordList) {
+        self.vocabulary.push((order, list));
+    }
+}

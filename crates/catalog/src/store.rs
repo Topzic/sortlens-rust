@@ -168,6 +168,8 @@ pub struct Catalog {
     next_collection: u32,
     next_id: u64,
     seq: u64,
+    /// Bumped by every operation applied, so a reader can tell a remembered answer from a stale one.
+    revision: u64,
     undo: Vec<Op>,
     /// Inverses of the undos performed in this session, so `redo` can step forward again. Not
     /// persisted as a stack: after a restart the same steps are reachable by undoing the undo
@@ -284,6 +286,7 @@ impl Catalog {
                 next_collection,
                 next_id,
                 seq,
+                revision: 0,
                 undo: restore_undo.clone(),
                 redo: Vec::new(),
                 log: if writable {
@@ -372,6 +375,7 @@ impl Catalog {
                 next_collection,
                 next_id,
                 seq,
+                revision: 0,
                 undo: restore_undo,
                 redo: Vec::new(),
                 log,
@@ -445,6 +449,7 @@ impl Catalog {
                 next_collection,
                 next_id,
                 seq,
+                revision: 0,
                 undo,
                 redo: Vec::new(),
                 log: None,
@@ -479,6 +484,15 @@ impl Catalog {
     /// Last sequence number written.
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    /// Which edition of the state this is, moved by every operation applied.
+    ///
+    /// Not the same question as [`Self::seq`], which counts the log's records: a reader caches a
+    /// derived answer — a page's order, the keyword list, the library's totals — and needs to know when
+    /// that answer became wrong, which is every change and not only the logged ones.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Number of photos.
@@ -1181,7 +1195,11 @@ impl Catalog {
     }
 
     pub fn apply(&mut self, op: &Op) -> Result<Op> {
+        // Everything derived from every photo — the order of a view, the totals, the keyword list, the
+        // map's pins — is remembered against this number, so it has to move for every change, including
+        // one made by an undo (which applies an inverse through here like any other operation).
         self.stats = None;
+        self.revision += 1;
         match op {
             Op::AddRoot { path } => {
                 if !self.roots.contains(path) {
@@ -2193,6 +2211,28 @@ mod tests {
         assert_eq!(page.total, 3);
         assert_eq!(page.photos.len(), 1);
         assert_eq!(page.photos[0].name, "b.jpg");
+    }
+
+    #[test]
+    fn a_revision_moves_with_every_change_and_never_with_a_read() {
+        let temp = TempCatalog::new("revision");
+        let (mut catalog, _) = temp.open();
+        catalog.sync_root("/photos", vec![seed("a.jpg"), seed("b.jpg")]).expect("sync");
+        let synced = catalog.revision();
+        // Reading is what a frame does; it must not make every cached answer look stale.
+        let _ = catalog.page(&Filter::default(), Sort::Natural, 0, 10);
+        let _ = catalog.stats();
+        let _ = catalog.tag_vocabulary_in(TagOrder::Count);
+        assert_eq!(catalog.revision(), synced, "a read does not move the revision");
+        catalog
+            .commit(Op::Rate {
+                changes: vec![(PhotoId(1), 4)],
+            })
+            .expect("rate");
+        let rated = catalog.revision();
+        assert!(rated > synced, "a rating moves it");
+        catalog.undo().expect("undo");
+        assert!(catalog.revision() > rated, "and so does an undo, which applies an inverse");
     }
 
     #[test]

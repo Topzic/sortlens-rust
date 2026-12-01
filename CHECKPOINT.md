@@ -1,5 +1,69 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-second) — a library-wide answer is computed once per change, not once per frame
+
+- **Why.** The owner asked for more of the bug that froze the photograph view, so the same class was
+  hunted in the rest of the shell: work that costs seconds or walks the whole library, done on the
+  paint path, and answers that outlive the change they describe. Six were found and measured.
+  (1) `models_status()` streamed and SHA-256-ed all 166 MB of installed models on the first frame that
+  painted Settings → AI: **700 ms** of frozen window on this machine. (2) The Detail view's
+  `neighbour` and `position` re-filtered, sorted and cloned all 1042 photographs **six times a frame**,
+  and the timeline's first and last date twice more. (3) `geotagged`, `sharpness_todo`, `located`,
+  `insights`, `memories` and `tag_vocabulary_in` each rebuilt a whole-library answer on every call, so
+  every frame rebuilt several. (4) `insights_ready` never expired: a finished pass kept answering after
+  the library had changed, which is a wrong number as well as a slow one. (5) `begin_batch_suggest`
+  loaded the detector and both embedders (1.6–7 s) on the caller before spawning its worker. (6) The
+  Suggestions tab called `suggestions_for_all` on **every frame** a selection existed — 6.7 s of work
+  per selected photograph, per frame.
+- **What shipped.** `crates/catalog/src/store.rs` gains `Catalog::revision`, a counter that moves in
+  `apply` and nowhere else — undo goes through `apply`, so undoing counts as a change — plus
+  `revision()`; every read leaves it alone, which a test pins. `crates/engine/src/memo.rs` is new:
+  `Memos` holds the engine's remembered answers (up to four filtered-and-sorted orders, the located
+  list, the insights, the memories, one keyword list per `TagOrder`), each an `Arc`, all dropped
+  together the moment the revision moves. `crates/engine/src/lib.rs` keys every one of those on it:
+  `order_of` keeps one page-ordered `Arc<Vec<Photo>>` per filter and sort, `page` slices it and
+  `neighbour`/`position` index it instead of re-sorting; `insights_ready` carries the revision it
+  described; `begin_model_verify`/`poll_model_verify`/`model_rows_ready` move the digest check onto a
+  `sortlens-model-verify` worker with `refresh_model_row(id)` for the single row an install changes;
+  `ask_suggestions_for_all`/`poll_suggestions_for_all`/`suggestions_for_all_ready` do the same for a
+  selection on a `sortlens-suggest-many` worker, one pass at a time; and `begin_batch_suggest` now
+  loads the models inside its own thread instead of on the caller. `crates/ui/src/shell.rs` adds both
+  workers to `a_pass_is_running` (so the 80 ms repaint keeps them painting), paints a spinner and
+  "Checking the models on disk…" until the rows arrive, asks the selection and paints "Looking at the
+  selection…" until its answer lands, and takes the `Arc` at each `tag_vocabulary` site. The two new
+  sentences have a row in each of the six catalogues.
+- **Red first.** `a_revision_moves_with_every_change_and_never_with_a_read` (catalog) reads the page,
+  the stats and the vocabulary and requires the number to stand still, then rates, undoes and requires
+  it to move. `the_remembered_answers_are_reused_and_dropped_when_the_library_changes` (engine) holds
+  each answer by `Arc::ptr_eq` across reads, then rates one photograph and requires the answers to be
+  rebuilt and the filtered total to follow. `verifying_the_models_happens_off_the_frame` requires the
+  first ask to start a worker and return with nothing, the poll to hand back the store's own rows, and
+  `models_status()` to agree. `the_suggestions_tab_accepts_and_dismisses_for_the_whole_selection` now
+  requires a single frame to say the worker is looking, and waits for the answer rather than assuming
+  three frames are enough.
+- **Measured after.** The work was not removed, it was moved, so it was measured where it now lives:
+  `sortlens-cli models` on this library (three models, 166 MB) takes **700 ms**, and one photograph's
+  suggestions (`sortlens-cli suggest 1`) take **6.7 s**. In a release build with a temporary
+  `SORTLENS_FRAME_MS` print (reverted before the build that ships): the grid paints in a median of
+  **3.8 ms**; opening a photograph gives **3.7–4.5 ms** frames (max 12.7 ms) where six whole-library
+  sorts and clones used to ride along; and a fresh process opening Settings → AI painted 78 frames at a
+  median of **3.9 ms** and a **maximum of 19 ms**, where the first of those frames used to carry the
+  700 ms verification.
+- **Gates.** `cargo test --workspace` exits 0 — engine 147 (145 + the two new), ui 374, catalog 108,
+  app 25, thumbs 28 — and the four crates were run again after the last test edit. `cargo clippy` on
+  engine, ui, catalog and cli with `--all-targets -- -D warnings` is clean; `cargo fmt --all --`
+  `--check`, `cargo xtask layers|roots|assets|fonts|docs` all exit 0. `cargo xtask ci` still stops in
+  the *mobile* crate's Windows build (`unused import: open` in `apps/sortlens-mobile/src/secret.rs`):
+  pre-existing and untouched.
+- **Not verified.** A library with keyword packs installed (this one has none, so `Engine::packs()`
+  still parses every pack file on each frame of Settings → Organise, and that cost is unmeasured); a
+  library on a network drive; and the phone build, which shares the shell but was not run.
+- **Files.** `crates/catalog/src/store.rs`, `crates/engine/src/memo.rs` (new),
+  `crates/engine/src/lib.rs`, `crates/ui/src/shell.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`,
+  `apps/sortlens-cli/src/main.rs`, `CHECKPOINT.md`.
+- **Next.** Memoise `packs()` on the revision too, and cluster the Places pins once per zoom rather
+  than on every frame; the `run` verb's synchronous `suggestions_for_all` can then share the worker's
+  queue instead of keeping a second path alive.
 ## 2026-12-01 (two-hundred-and-first) — the photograph view does its work off the frame
 
 - **Why.** The owner's report was that opening a photograph, or zooming one, froze the app. It was

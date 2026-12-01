@@ -1390,7 +1390,7 @@ fn run() -> Result<(), String> {
             if vocabulary.is_empty() {
                 println!("no keywords");
             }
-            for (tag, count) in vocabulary {
+            for (tag, count) in vocabulary.iter() {
                 println!("{count:>6}  {tag}");
             }
             Ok(())
