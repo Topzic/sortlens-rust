@@ -10976,6 +10976,13 @@ Gates every commit: `. scripts/env.sh && cargo xtask ci`, `snapshot`, `deny`, an
 `crates/ui` or phone-facing crates change (`mobile` needs the Android NDK and Xcode, so a machine without them
 says so rather than skipping it silently). The full text is in `docs/ROADMAP.md` "Completion phases".
 
+**This tick (2026-12-01).** Shipped `68d5f58`: a held fingerprint makes the phone's wire TLS-only
+(`Wire` in `crates/remote`, the pin in `sortlens-mobile`'s vault beside the token, `SendQueue::spawn_on`).
+Release run `46588466460` was dispatched for it and is still in flight — read it first with one
+`gh run view 46588466460 --json status,conclusion,jobs`. The next slice is the pairing form's
+fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
+desktop.
+
 **Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed the page's
 import accounting in M3 — a derivative counts only once its JPEG finalised, and a photo the page cannot deliver
 (an iCloud-only stand-in, a cancellation, a failure) resolves its asset instead of leaving the import `Running`
