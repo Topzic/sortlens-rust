@@ -2218,6 +2218,46 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     clean; `cargo xtask mobile android` still cannot run (`ANDROID_NDK_HOME` unset, no `aarch64-linux-android-clang`),
     `cargo xtask deny` still cannot run (`cargo-deny` is not installed), and no screenshot or simulator gesture pass was
     taken — the new test drives the real shell tree, which is interaction evidence, not a screen recording.
+   - **Progress (2026-11-30, M7's style menu and consent-gated tiles): the phone's map has the handoff's
+     style stack, and an online style asks before it fetches a tile.**
+     The audit above (`places.tsx`) puts a style menu over its locate control. The desktop Places view already had the
+     choice — `places_online_style`, `places_online_consent`, `places_online_prompt`, `places::OnlineMap` and
+     `places::OPENFREEMAP_CREDIT` — so this slice is the phone's way in, not a second map.
+     `crates/ui/src/shell.rs` now grows the handoff's top-right stack: a 40-point `Layers` control named `Map style`
+     above the locate control opens `phone_map_style_sheet` under the canvas, listing `OpenFreeMapStyle::ALL` under
+     `OpenFreeMap · online` and `places::MapStyle::ALL` under `Offline map`, through the desktop's own
+     `style_menu_row`. Picking an online style without consent sets `places_online_prompt` and swaps the rows for the
+     desktop dialog's sentences — the style, what goes to tiles.openfreemap.org, that the photographs, their names and
+     locations and this library do not, the offline fallback, and `OPENFREEMAP_CREDIT` — every line announced, with
+     `Not now` and `Use online map`. Consent and the chosen style are the session's answer; `Not now` clears the
+     question and changes nothing. `phone_basemap(consent, style, renderer, failed)` is the one gate: only all four
+     draw OpenFreeMap, and `PhoneBasemap::Land` otherwise, so a frame with no wgpu renderer keeps the credited land
+     instead of claiming a basemap it never fetched. When it is online, `phone_places_map` creates, aims and
+     `set_style`s the `OnlineMap` at its own camera every frame, draws it under the pins, and prints and announces
+     the map's own `attribution()` (falling back to `OPENFREEMAP_CREDIT`); otherwise the Natural Earth credit is what
+     is printed, so the credit always names the frame that was drawn. `apps/sortlens-mobile/src/lib.rs` now hands the
+     host's renderer in the way the desktop app does (`places_render.set(frame.wgpu_render_state())`), which is what
+     lets a phone draw the online map at all; no renderer keeps the offline map rather than panicking. Back closes the
+     style sheet (and an unanswered question) before the cluster sheet, the open place or the page, and closing the
+     page drops the sheet and the live map.
+     Tests: `the_phones_places_map_asks_before_it_fetches_online_tiles` first failed with `Map style is in the tree`
+     against a tree holding only the credit, Locate, the pin and the canvas; it now opens the page on the credited
+     land with no OpenFreeMap credit, reads every online and offline style in the sheet, picks `Dark`, reads the
+     question and `OPENFREEMAP_CREDIT`, declines with `Not now` and finds no consent, no style, no map and the land's
+     credit still printed, then accepts and finds the session answer recorded with no map built (no renderer) and the
+     land's credit still the announced one, and finally picks `Ink` and finds the online choice dropped and the sheet
+     closed. `the_phones_online_basemap_needs_consent_a_style_a_renderer_and_health` pins the gate's four conditions.
+     Gates: all 369 `sortlens-ui` tests, all 75 `sortlens-mobile` tests, `cargo fmt --all -- --check`, `cargo
+     clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo check -p sortlens-mobile` and the full `cargo
+     xtask ci` (workspace tests plus layers, roots, assets, fonts, version, attribution, a11y, docs, templates
+     and workflows) and `cargo xtask mobile ios` are clean; `cargo xtask snapshot`, `cargo xtask mobile
+     android` (still no NDK) and `cargo xtask deny` were not run this tick, and no simulator or device
+     gesture was taken — these tests drive the real shell tree, not a screen recording.
+     Still M7's: the on-device pass over the canvas, the sheet and the online map (the paired iPhone is still
+     `unavailable` and the booted iPhone 17 is a simulator); a drawn online tile has no automated evidence here
+     because the test frames have no wgpu renderer, so the desktop's GPU screenshot scene remains the only pixel
+     proof of OpenFreeMap's map in this tree; and a map that fails to draw falls back to the land with its credit but
+     no sentence saying why — that failure line and Retry are the next polish.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
@@ -2301,10 +2341,13 @@ the shipped land with one pin per place, credited and offline, and a pin opens t
 deeper, and `Show all places` returns to the fitted view. **Its screen-space clustering landed the same
 day** (the clustering progress above): the pins are the handoff's 75-point cells, capped at 80 densest
 first and regrouped as the camera moves, and a pin holding more than one place opens the handoff's
-cluster sheet under the map. Next in dependency order is **M7's remaining slice** — the
-Map/Satellite/Hybrid style menu, which has no imagery to switch to until the consent-gated online tiles
-and their own credit land, so the tiles come first — while M8's transport and credential storage follow
-it. The on-device M4/M6/M7 pass is still owed:
+cluster sheet under the map. **Its style menu and consent-gated online tiles landed 2026-11-30** (the
+style-menu progress above): the top-right stack now has the handoff's style control, an online style asks
+before a tile is fetched, `Not now` leaves the credited offline land untouched, `Use online map` draws
+OpenFreeMap through the host's wgpu renderer and prints and announces the map's own attribution, and the
+credit always names the frame that was drawn. Next in dependency order is **M8's transport and credential
+storage**, which the remote client, login and People screens wait on; still owed inside M7 are the failure
+sentence and Retry for a map that cannot draw, and the on-device pass. That pass is still owed because:
 `xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
 simulator, so this tick could not do it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed

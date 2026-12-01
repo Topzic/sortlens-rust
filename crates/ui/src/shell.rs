@@ -1414,6 +1414,10 @@ pub struct UiState {
     /// How deep the phone's Places map is zoomed, once a person has pinched it. `None` is the zoom
     /// `fit_zoom` chose so every place its rows list fits the canvas.
     pub phone_map_zoom: Option<f64>,
+    /// Whether the phone's Places map has its style sheet open under the canvas: the handoff's
+    /// top-right style control, holding OpenFreeMap's styles and this map's own offline treatments.
+    /// A choice closes it, and so does back, before the page itself closes.
+    pub phone_map_style: bool,
     /// The searches the phone has run, newest first, the way the handoff's recentSearches.ts
     /// keeps them: trimmed, a repeated query moved to the front instead of duplicated, and capped at
     /// RECENT_SEARCHES_MAX. The host loads and saves them through its settings file, so they
@@ -1610,6 +1614,7 @@ impl UiState {
             phone_place: None,
             phone_map_centre: None,
             phone_map_zoom: None,
+            phone_map_style: false,
             recent_searches: Vec::new(),
             palette_anchor: None,
             profiles: Profiles::default(),
@@ -2450,6 +2455,13 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.about_open {
         state.about_open = false;
+        return true;
+    }
+    // The map's style sheet is the topmost surface on the Places page: back closes it — and puts away
+    // a consent nobody answered — before the cluster sheet, the open place or the page itself.
+    if state.phone_places && state.phone_map_style {
+        state.phone_map_style = false;
+        state.places_online_prompt = None;
         return true;
     }
     // The Places page's open place is its own sheet: back leaves the place's photographs before it
@@ -16589,15 +16601,28 @@ struct PhonePlace {
     members: Vec<PhotoId>,
 }
 
+/// What the Places page forgets when it closes.
+///
+/// The camera has its own fields; the page's transient surfaces — the style sheet, a consent question
+/// nobody answered, and the live online map whose texture belongs to this page — do not outlive it.
+/// The consent and the chosen style stay, because those are the person's answer, not the page's frame.
+fn forget_phone_map_surfaces(state: &mut UiState) {
+    state.phone_map_style = false;
+    state.places_online_prompt = None;
+    state.places_online = None;
+}
+
 /// The phone's Places page: the places the desktop map would draw as pins.
 ///
 /// The handoff's places.tsx is a full-screen server map whose clustering groups its images into
 /// 75-point cells, whose pins carry a cover thumbnail and a count (54 points for one photograph, 62
 /// for a cluster, capped at 99+), and whose multi-photo pin opens a sheet of the cluster's
-/// photographs. The phone keeps all three: its own offline canvas (the shipped land, no network
-/// request), the same screen-space grouping over that canvas, and the cluster sheet under it, rather
-/// than the desktop map's footer, style menu and consent dialog against a strip of glass on a
-/// 402-point screen.
+/// photographs. The phone keeps its own canvas (the shipped land, no network request) and the same
+/// screen-space grouping over it, and since M7's style slice it also carries the handoff's style
+/// control and consent question in a sheet under the canvas rather than the desktop map's footer and
+/// floating dialog against a strip of glass on a 402-point screen. Its online styles draw OpenFreeMap
+/// through the host's renderer only after the person says yes, and the credit always names the frame
+/// that was drawn.
 /// A row is a place; a tap opens that place's photographs in three columns; a photograph opens the
 /// viewer. The page is reached through More's Places destination and stands the shell down like
 /// every other phone page.
@@ -16637,7 +16662,7 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         page.selected = None;
     }
     dialog_page(ui, t, tl!("Places"), "phone_places", &mut open, |ui| {
-        places_page_body(ui, t, engine, thumbs, &rows, &mut page);
+        places_page_body(ui, t, state, engine, thumbs, &rows, &mut page);
     });
     state.phone_places = open;
     state.phone_place = if open { page.selected } else { None };
@@ -16648,6 +16673,7 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     } else {
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
+        forget_phone_map_surfaces(state);
     }
     if let Some(id) = page.opened {
         // A photograph is why the page exists: tapping one closes the page and opens the viewer on
@@ -16658,6 +16684,7 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         state.phone_map_cluster = None;
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
+        forget_phone_map_surfaces(state);
         open_detail(state);
     }
 }
@@ -16909,6 +16936,7 @@ struct PhonePlacesPageState {
 fn places_page_body(
     ui: &mut Ui,
     t: &Tokens,
+    state: &mut UiState,
     engine: &Engine,
     thumbs: &mut Thumbnails,
     rows: &[PhonePlace],
@@ -16934,6 +16962,7 @@ fn places_page_body(
     phone_places_map(
         ui,
         t,
+        state,
         engine.geotagged(),
         rows,
         &mut page.selected,
@@ -16941,6 +16970,10 @@ fn places_page_body(
         &mut page.cluster,
     );
     ui.add_space(10.0);
+    if state.phone_map_style {
+        phone_map_style_sheet(ui, t, state);
+        ui.add_space(10.0);
+    }
     // The handoff's `ClusterSheet`, under the map rather than over it: a merged pin's count, the
     // coordinate its places average to, then its photographs in the same three columns a place's
     // row lays out. Tapping the pin again, the sheet's own `Done` row, or back closes it.
@@ -17021,12 +17054,17 @@ fn phone_map_camera(centre: sortlens_geo::LatLon, zoom: f64, delta: Vec2, pinch:
 /// towns become one pin with their photographs added, and pinching back in takes them apart again.
 /// A pin standing for one place opens that place's row; a pin standing for several opens the
 /// handoff's cluster sheet, naming the count and the coordinate its places average to. The canvas
-/// pans under a drag, pinches deeper, and Locate returns the fitted view; the consent-gated online
-/// tiles and the Map/Satellite/Hybrid style menu are M7's later slice, so this canvas requests
-/// nothing.
+/// pans under a drag, pinches deeper, and Locate returns the fitted view.
+///
+/// The handoff's top-right glass stack also has a style control, and this canvas now has it: one tap
+/// opens the sheet under the map, holding OpenFreeMap's styles and this map's own offline treatments.
+/// An online style asks before anything is fetched — only the map area, the style name and the
+/// network address go to tiles.openfreemap.org — and the shipped land stays the default and the
+/// fallback, credited for the frame it actually drew.
 fn phone_places_map(
     ui: &mut Ui,
     t: &Tokens,
+    state: &mut UiState,
     located: usize,
     rows: &[PhonePlace],
     selected: &mut Option<sortlens_geo::LatLon>,
@@ -17064,8 +17102,44 @@ fn phone_places_map(
         camera.centre = Some(centre);
         camera.zoom = Some(zoom_f);
     }
+    // The online map is a second basemap, not a replacement: it is built only after the person has
+    // accepted fetching OpenFreeMap's tiles, only for a chosen online style, only when the host has
+    // handed in a wgpu renderer, and only while it is healthy. Without all four the shipped land is
+    // what is drawn, and its credit is what is printed.
+    let render_state = state.places_render.get();
+    let online_failure = state
+        .places_online
+        .as_ref()
+        .and_then(|map| map.borrow().failure().map(str::to_string));
+    let basemap = phone_basemap(
+        state.places_online_consent,
+        state.places_online_style,
+        render_state.is_some(),
+        online_failure.is_some(),
+    );
+    let mut online_credit = None;
+    if basemap == PhoneBasemap::Online
+        && let Some(style) = state.places_online_style
+    {
+        if state.places_online.is_none() {
+            state.places_online = Some(Rc::new(RefCell::new(places::OnlineMap::new(style, centre, zoom_f))));
+        }
+        if let Some(map) = &state.places_online {
+            let mut map = map.borrow_mut();
+            map.set_style(style);
+            map.sync_camera(centre, zoom_f);
+            if let Some(renderer) = render_state.as_deref() {
+                ui.painter().rect_filled(rect, 0.0, t.thumb_bg);
+                let mut map_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                let _ = map.show(&mut map_ui, renderer);
+            }
+            online_credit = Some(map.attribution().to_owned());
+        }
+    }
     let painter = ui.painter_at(rect);
-    places::paint_geography(&painter, rect, places::MapStyle::Auto, t, centre, zoom_f);
+    if online_credit.is_none() {
+        places::paint_geography(&painter, rect, places::MapStyle::Auto, t, centre, zoom_f);
+    }
     painter.rect_stroke(rect, t.corner(), Stroke::new(1.0, t.border), StrokeKind::Inside);
 
     // The same 256-point world the desktop map draws: one scale factor and the short way round the
@@ -17179,10 +17253,32 @@ fn phone_places_map(
         }
     }
 
-    // The handoff's top-right glass stack has a style control over a locate control; this slice has
-    // the locate half, because a Map/Satellite/Hybrid menu has no imagery to switch to until the
-    // consent-gated tiles land. A fingertip edge: 40 points, clipped inside the canvas.
-    let locate_rect = Rect::from_min_size(pos2(rect.right() - 8.0 - 40.0, rect.top() + 8.0), Vec2::splat(40.0));
+    // The handoff's top-right glass stack: the style control over the locate control. A fingertip
+    // edge: 40 points, clipped inside the canvas.
+    let style_rect = Rect::from_min_size(pos2(rect.right() - 8.0 - 40.0, rect.top() + 8.0), Vec2::splat(40.0));
+    let style = ui
+        .interact(style_rect, ui.scope_id().with("phone_place_style"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    painter.circle_filled(style_rect.center(), 20.0, t.panel);
+    painter.circle_stroke(style_rect.center(), 20.0, Stroke::new(1.0, t.border));
+    painter.circle_stroke(style_rect.center(), 19.0, Stroke::new(1.0, t.panel));
+    crate::icons::paint(
+        ui,
+        crate::icons::Icon::Layers,
+        Rect::from_center_size(style_rect.center(), Vec2::splat(18.0)),
+        t.accent,
+    );
+    a11y::label_widget(ui, &style, egui::Role::Button, tl!("Map style"), state.phone_map_style);
+    if style.clicked() {
+        state.phone_map_style = !state.phone_map_style;
+        // Closing the sheet also puts away a question nobody answered: an unanswered consent is not a
+        // decision to keep asking on another surface.
+        if !state.phone_map_style {
+            state.places_online_prompt = None;
+        }
+    }
+
+    let locate_rect = Rect::from_min_size(pos2(rect.right() - 8.0 - 40.0, rect.top() + 48.0), Vec2::splat(40.0));
     let locate = ui
         .interact(locate_rect, ui.scope_id().with("phone_place_locate"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -17201,10 +17297,116 @@ fn phone_places_map(
         camera.zoom = None;
     }
 
-    // The credit is a condition of drawing the geography and is never behind a menu or a hover.
+    // The credit names what this frame actually drew — the online map's own attribution when it is on
+    // screen, the shipped geography's otherwise — and it is never behind a menu or a hover.
     ui.add_space(2.0);
-    let credit = ui.label(RichText::new(sortlens_geo::land::CREDIT).size(9.5).color(t.text_muted));
-    a11y::announce(ui, &credit, sortlens_geo::land::CREDIT);
+    let credit_text = online_credit.as_deref().unwrap_or(sortlens_geo::land::CREDIT);
+    let credit = ui.label(RichText::new(credit_text).size(9.5).color(t.text_muted));
+    a11y::announce(ui, &credit, credit_text);
+}
+
+/// Which basemap the phone's canvas paints this frame.
+///
+/// The online map is the exception, never the default: it needs the person's consent, an online
+/// style, a renderer the host has handed in and a map that has not failed. Any one missing keeps the
+/// shipped land, which is why a frame with no GPU renderer still paints a credited map rather than an
+/// empty hole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhoneBasemap {
+    /// The Natural Earth land, lakes, borders and coastline the engine ships.
+    Land,
+    /// OpenFreeMap's tiles, drawn through the host's wgpu renderer.
+    Online,
+}
+
+/// The basemap decision above, as one function a test can read without a window.
+fn phone_basemap(consent: bool, style: Option<places::OpenFreeMapStyle>, renderer: bool, failed: bool) -> PhoneBasemap {
+    if consent && style.is_some() && renderer && !failed {
+        PhoneBasemap::Online
+    } else {
+        PhoneBasemap::Land
+    }
+}
+
+/// The handoff's style sheet under the phone's map, with the consent question in place of its rows.
+///
+/// `places.tsx` keeps this menu in its top-right glass stack; a 402-point screen has room for the list
+/// under the canvas instead, where the cluster sheet already opens. The online rows are
+/// OpenFreeMap's styles, because that is the imagery this app can fetch; the rest are the map's own
+/// treatments, which need no network. An online row picked without consent swaps the list for the
+/// question rather than fetching a tile: nothing leaves the computer until `Use online map` is
+/// tapped, and `Not now` leaves the shipped land — and its credit — exactly as it was.
+fn phone_map_style_sheet(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
+    let Some(wanted) = state.places_online_prompt else {
+        ui.label(RichText::new(tl!("OpenFreeMap · online")).size(10.0).color(t.text_faint));
+        ui.add_space(2.0);
+        for option in places::OpenFreeMapStyle::ALL {
+            let selected = state.places_online_consent && state.places_online_style == Some(option);
+            if style_menu_row(ui, t, tl!(option.label()), selected) {
+                if state.places_online_consent {
+                    state.places_online_style = Some(option);
+                    state.phone_map_style = false;
+                } else {
+                    state.places_online_prompt = Some(option);
+                }
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(tl!("Offline map")).size(10.0).color(t.text_faint));
+        ui.add_space(2.0);
+        for option in places::MapStyle::ALL {
+            let selected = state.places_online_style.is_none() && state.places_style == option;
+            if style_menu_row(ui, t, tl!(option.label()), selected) {
+                state.places_online_style = None;
+                state.places_online = None;
+                state.places_online_prompt = None;
+                state.places_style = option;
+                state.phone_map_style = false;
+            }
+        }
+        ui.add_space(4.0);
+        if nav_row(ui, t, crate::icons::Icon::Close, tl!("Done"), "", false).clicked() {
+            state.phone_map_style = false;
+        }
+        return;
+    };
+
+    // The question, in the desktop map's own words: what is fetched, that the photographs are not, and
+    // what stays if the answer is no. Every line is announced because these are paragraphs, not
+    // controls, and a consent nobody can hear is not a consent.
+    let heading = tl!("Use OpenFreeMap's online map?");
+    let line = ui.label(RichText::new(heading).size(13.0).strong());
+    a11y::announce(ui, &line, heading);
+    let described = crate::i18n::fmt(
+        "This draws OpenFreeMap's {style} style, the same MapLibre map as openfreemap.org.",
+        &[("style", tl!(wanted.label()))],
+    );
+    let line = ui.label(RichText::new(&described).size(11.0).color(t.text_muted));
+    a11y::announce(ui, &line, &described);
+    let privacy = tl!(
+        "Only the map area, the style name and your network address go to tiles.openfreemap.org. Your photos, their names and locations, and this library never leave this computer."
+    );
+    let line = ui.label(RichText::new(privacy).size(11.0).color(t.text_muted));
+    a11y::announce(ui, &line, privacy);
+    let offline = tl!("The offline map stays available; switch back in the map style menu at any time.");
+    let line = ui.label(RichText::new(offline).size(11.0).color(t.text_muted));
+    a11y::announce(ui, &line, offline);
+    let attribution = ui.label(RichText::new(places::OPENFREEMAP_CREDIT).size(9.5).color(t.text_muted));
+    a11y::announce(ui, &attribution, places::OPENFREEMAP_CREDIT);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button(tl!("Not now")).clicked() {
+            state.places_online_prompt = None;
+            state.phone_map_style = false;
+        }
+        if ui.button(RichText::new(tl!("Use online map")).strong()).clicked() {
+            state.places_online_consent = true;
+            state.places_online_style = Some(wanted);
+            state.places_online_prompt = None;
+            state.places_online = None;
+            state.phone_map_style = false;
+        }
+    });
 }
 
 /// The mean of the places a merged pin groups: the coordinate its sheet prints.
@@ -21634,6 +21836,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The phone's Places map offers the handoff's style stack, and going online asks first.
+    ///
+    /// `places.tsx` puts a style menu over its locate control. This phone's canvas can draw
+    /// OpenFreeMap only after the person accepts the request to tiles.openfreemap.org, and the
+    /// shipped Natural Earth map stays the default and the fallback. A frame with no GPU renderer —
+    /// every test frame, and the honest state before a host hands one in — must keep the credited
+    /// offline map rather than claim a basemap it never drew.
+    #[test]
+    fn the_phones_places_map_asks_before_it_fetches_online_tiles() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places-style");
+        std::fs::copy(
+            fixture.jpeg_with_location("BRIGHTON_1.jpg", [40, 90, 160], 48, 32, 50.8225, -0.1372),
+            root.join("BRIGHTON_1.jpg"),
+        )
+        .expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+
+        // The page opens on the credited offline map, with no online style chosen and no request made.
+        assert!(
+            says(&page, sortlens_geo::land::CREDIT),
+            "the shipped map is credited: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            !says(&page, places::OPENFREEMAP_CREDIT),
+            "nothing is fetched: {:?}",
+            spoken_labels(&page)
+        );
+
+        // The handoff's stack puts a style control over the locate control.
+        let (sheet, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Map style"));
+        for style in places::OpenFreeMapStyle::ALL {
+            assert!(
+                says(&sheet, tl!(style.label())),
+                "the sheet offers {}: {:?}",
+                style.label(),
+                spoken_labels(&sheet)
+            );
+        }
+        for style in places::MapStyle::ALL {
+            assert!(
+                says(&sheet, tl!(style.label())),
+                "and the offline {}: {:?}",
+                style.label(),
+                spoken_labels(&sheet)
+            );
+        }
+
+        // Choosing an online style without consent asks a question; it does not fetch a tile.
+        let (asked, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&sheet, "Dark"));
+        assert_eq!(state.places_online_prompt, Some(places::OpenFreeMapStyle::Dark));
+        assert!(!state.places_online_consent, "one tap did not consent");
+        assert!(
+            says(&asked, "Use online map"),
+            "the question offers the map: {:?}",
+            spoken_labels(&asked)
+        );
+        assert!(says(&asked, "Not now"), "and a way to stay offline: {:?}", spoken_labels(&asked));
+        assert!(
+            says(&asked, places::OPENFREEMAP_CREDIT),
+            "its attribution is named first: {:?}",
+            spoken_labels(&asked)
+        );
+
+        // Not now leaves the offline map, its credit and no request behind.
+        let (declined, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&asked, "Not now"));
+        assert!(state.places_online_prompt.is_none(), "the question is gone");
+        assert!(!state.places_online_consent, "and still no consent");
+        assert!(state.places_online_style.is_none(), "the online style was not chosen");
+        assert!(state.places_online.is_none(), "so no map was built");
+        assert!(
+            says(&declined, sortlens_geo::land::CREDIT),
+            "the offline map is still credited: {:?}",
+            spoken_labels(&declined)
+        );
+
+        // Accepting records the choice. Without a renderer the credited offline map is what is drawn,
+        // so the credit does not claim a basemap this frame never fetched.
+        let (sheet, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&declined, "Map style"));
+        let (asked, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&sheet, "Dark"));
+        let (accepted, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&asked, "Use online map"));
+        assert!(state.places_online_consent, "the answer is remembered for the session");
+        assert_eq!(state.places_online_style, Some(places::OpenFreeMapStyle::Dark));
+        assert!(state.places_online_prompt.is_none());
+        assert!(state.places_online.is_none(), "no renderer, so no map is built");
+        assert!(
+            says(&accepted, sortlens_geo::land::CREDIT),
+            "the credit names what was drawn: {:?}",
+            spoken_labels(&accepted)
+        );
+
+        // The offline treatments are one tap back, and they drop the online choice with the sheet.
+        let (sheet, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&accepted, "Map style"));
+        let (offline, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&sheet, "Ink"));
+        assert!(state.places_online_style.is_none(), "the offline treatment is chosen");
+        assert!(state.places_online.is_none(), "and the online map is dropped");
+        assert!(says(&offline, sortlens_geo::land::CREDIT), "{:?}", spoken_labels(&offline));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The camera's arithmetic at the world's edges: east wraps to west, north stops at the
     /// Mercator limit, and a pinch cannot leave the zoom range the map can draw.
     #[test]
@@ -21661,6 +21994,42 @@ mod tests {
         assert!(
             (shallow - PHONE_MAP_MIN_ZOOM).abs() < f64::EPSILON,
             "and at the shallowest: {shallow}"
+        );
+    }
+
+    /// The online basemap is the exception, and it needs every condition at once.
+    ///
+    /// This is the gate the phone's Places map reads: no answer, no chosen style, no renderer handed
+    /// in by the host, or a map that has failed each keep the shipped land. Anything less would fetch
+    /// a tile — or credit an image — before the person said yes.
+    #[test]
+    fn the_phones_online_basemap_needs_consent_a_style_a_renderer_and_health() {
+        use places::OpenFreeMapStyle;
+        let dark = Some(OpenFreeMapStyle::Dark);
+        assert_eq!(
+            phone_basemap(false, dark, true, false),
+            PhoneBasemap::Land,
+            "no consent, no request"
+        );
+        assert_eq!(
+            phone_basemap(true, None, true, false),
+            PhoneBasemap::Land,
+            "consent alone chooses no style"
+        );
+        assert_eq!(
+            phone_basemap(true, dark, false, false),
+            PhoneBasemap::Land,
+            "a frame with no renderer keeps the credited land"
+        );
+        assert_eq!(
+            phone_basemap(true, dark, true, true),
+            PhoneBasemap::Land,
+            "a failed map falls back to the land"
+        );
+        assert_eq!(
+            phone_basemap(true, dark, true, false),
+            PhoneBasemap::Online,
+            "and only all four together draw OpenFreeMap"
         );
     }
 

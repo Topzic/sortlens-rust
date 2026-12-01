@@ -775,7 +775,12 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The online Places map draws through egui-wgpu, and the host is the only owner of that
+        // renderer. The shell keeps the handle for the frames that need it; without one — a device
+        // whose GPU could not be asked for wgpu, say — the Places map stays on its credited offline
+        // land, which is why the handle is optional rather than required.
+        self.ui.places_render.set(frame.wgpu_render_state());
         let ctx = ui.ctx().clone();
         // The Photos export and the queued folder scans are the app's own work between frames; the
         // shell only paints and polls the engine's scan result.

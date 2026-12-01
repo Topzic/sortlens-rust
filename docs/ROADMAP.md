@@ -2273,8 +2273,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     tappable pins grouped in the handoff's 75-point screen cells, at most 80 densest first, so a shallow
     camera merges two places into one pin whose count adds them and whose tap opens the handoff's cluster
     sheet — the count, the coordinate they average to, and their photographs in three columns; the canvas
-    pans under a finger, pinches deeper and fits again from its locate control, while the style menu and
-    the consent-gated online tiles remain M7),
+    pans under a finger, pinches deeper and fits again from its locate control, and its top-right stack
+    carries the handoff's style control, whose online styles ask before fetching a tile, draw OpenFreeMap
+    through the host's wgpu renderer with the map's own attribution once accepted, and otherwise keep the
+    credited shipped land),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
     tab's Keywords chips (over the engine's own vocabulary, capped at the handoff's forty, each
     opening the grid scoped to its tag), its Utilities rows (Stats, Swipe, Favorites, Recents,
@@ -2295,9 +2297,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     gap. **The phone's bar now carries the handoff's own destinations (2026-11-30):** Library, For
     You, Albums and Search, with `More` keeping the five views the row leaves out; Albums opens the
     M5 page from the tab instead of a `More` row, Search opens its screen from the tab instead of the
-    top bar's glyph, and the desktop bar and the 600–820-point collapsed menu are unchanged. Its
-    on-device pass is still open. M4's implementation is complete; its on-device pass over the four
-    levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
+    top bar's glyph, and the desktop bar and the 600–820-point collapsed menu are unchanged. Its map's
+    top-right stack now carries the handoff's style control, and an online style asks before a tile is
+    fetched: `Not now` keeps the credited offline land, `Use online map` draws OpenFreeMap through the
+    host's wgpu renderer with the map's own attribution, and the credit always names the frame that was
+    drawn (2026-11-30; `MOBILE_PLAN.md`, M7). Its on-device pass is still open. M4's implementation is
+    complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
