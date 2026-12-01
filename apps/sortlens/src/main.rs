@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+mod crash;
+
 mod settings;
 
 mod sync;
@@ -119,6 +121,17 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    // Before the window: a panic during startup is the case with the fewest other traces, and a
+    // release build opened from Explorer leaves no console for the default hook to print into. The
+    // report also records an ordinary close, so a report with a launch and no exit is itself a clue.
+    let report = crash::directory(&library_dir());
+    crash::install(&report);
+    let _ = crash::record(&report, "launch");
+    // A dev build decodes and paints an order of magnitude slower, which reads as the app hanging.
+    // Saying so on the terminal is the difference between a mystery and a rebuild.
+    if cfg!(debug_assertions) {
+        eprintln!("sortlens: development build; decode and paint are much slower than a release build (cargo build --release -p sortlens)");
+    }
     let decision = decide_for(Prefix::new("SORTLENS"), Backend::from_env(), TitleBarPref::Integrated);
     let inset = title_inset(&decision.frame);
     let title_bar_h = title_bar_height(&decision.frame);
@@ -139,11 +152,17 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let outcome = eframe::run_native(
         "Sortlens",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, inset, captions, title_bar_h)))),
-    )
+    );
+    let closing = match &outcome {
+        Ok(()) => "exit",
+        Err(_) => "exit after an error",
+    };
+    let _ = crash::record(&report, closing);
+    outcome
 }
 
 /// The application: one engine, one shell, one settings store.
