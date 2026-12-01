@@ -2269,7 +2269,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     scope; Share and Delete wait on a host share sheet and the cull receipt path),
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
-    memories, its Places page now reads the map's clusters as rows (the map canvas remains M7),
+    memories, its Places page now opens on the map canvas (the shipped Natural Earth land with one credited,
+    tappable pin per place; panning/zooming, the style menu and the consent-gated online tiles remain M7),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
     tab's Keywords chips (over the engine's own vocabulary, capped at the handoff's forty, each
     opening the grid scoped to its tag), its Utilities rows (Stats, Swipe, Favorites, Recents,
@@ -3249,9 +3250,23 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `3 photos`, `Brighton, 2 photos` and `33.87S 151.21E, 1 photo`, opens Brighton's two frames only,
     collapses on Escape, and opens `BRIGHTON_1.jpg` in `View::Detail`) and
     `a_coordinate_reads_the_same_in_a_notice_and_on_a_page`. Gates: 334 `sortlens-ui` tests, clippy
-    `-D warnings`, fmt and the full `cargo xtask ci`. Open: the map canvas itself (tiles, attribution,
-    consent, style menu, locate — M7), a collection/folder scope for the page, and a real-device
-    VoiceOver pass (M10).
+    `-D warnings`, fmt and the full `cargo xtask ci`. Open: the map canvas's pan/zoom, style menu,
+    locate and consent-gated online tiles (M7's next slice), a collection/folder scope for the page,
+    and a real-device VoiceOver pass (M10).
+  - **Shipped 2026-11-30 (the phone's Places map canvas; M7):** the page now opens on the map the
+    handoff's `places.tsx` draws, in the form this phone can render from its own data: the shipped
+    Natural Earth land, lakes, borders, rivers and coastline (`places::paint_geography`) under one
+    disc per place the page lists, at the centre and zoom `coastline::bounds_centre`/`fit_zoom`
+    choose for them, sized by `places::pin_radius` and printed with the count. Each pin is a
+    44-point `Sense::click` control named `Map pin: {place}, {n} photos`,
+    opens the same `phone_place` its row does, and `sortlens_geo::land::CREDIT` is printed under the
+    canvas. No OpenFreeMap tile is built or requested, so the canvas itself is offline. Tests:
+    `the_phones_places_map_pins_each_place_and_opens_one` (red first: the page's spoken tree had only
+    the rows; now reads the canvas naming 3 photos in 2 pins, the Brighton and Sydney pins, the
+    Natural Earth credit and no OpenFreeMap credit, then taps the Brighton pin's bounds and reads its
+    two thumbnails expanded). Open: panning/zooming, the style menu, the locate control and the
+    consent-gated online tiles (M7's next slice), plus the real-device pass (the paired iPhone 15 is
+    `unavailable`; M10).
   - **Shipped 2026-11-29 (the phone's Stats page; M0 stats screen):** `stats.tsx` is now audited in
     `MOBILE_PLAN.md`: a server dashboard (`GET /api/stats/insights`, `StatsInsightsResponse`) whose
     Overview chips, Highlights, Review Progress, Seasonality, Day of Week and top-10 Cameras/Formats/

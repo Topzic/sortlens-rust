@@ -16517,6 +16517,10 @@ fn albums_heading(ui: &mut Ui, t: &Tokens, title: &str, count: usize) {
 /// place, and it is why a library shot in one city is a few rows rather than one country-sized row.
 const PHONE_PLACES_ZOOM: u8 = 9;
 
+/// The height of the Places page's map: enough to read two continents, little enough that the rows
+/// and an open place still sit under it on a 402-point phone.
+const PHONE_MAP_HEIGHT: f32 = 240.0;
+
 /// One row of the phone's Places page: the photographs that share a cell at PHONE_PLACES_ZOOM.
 struct PhonePlace {
     /// Where the cluster's photographs average out to — the handoff's cluster centre, and the row's
@@ -16836,6 +16840,8 @@ fn places_page_body(
     }
     ui.label(RichText::new(photos_sentence(engine.geotagged())).size(13.0).color(t.text_muted));
     ui.add_space(8.0);
+    phone_places_map(ui, t, engine.geotagged(), rows, selected);
+    ui.add_space(10.0);
     for row in rows {
         let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
         let count = photos_sentence(row.members.len());
@@ -16857,6 +16863,112 @@ fn places_page_body(
         places_grid(ui, t, engine, thumbs, &row.members, opened);
         ui.add_space(10.0);
     }
+}
+
+/// The phone's Places map: the shipped land under one pin per place.
+///
+/// The handoff's `places.tsx` is a screen-space cluster map over network tiles. This page starts
+/// with what the phone's own engine can draw: the Natural Earth land and coastline the desktop's
+/// map falls back to, credited every frame, with one pin per place the page's rows already list, so
+/// a pin and a row cannot disagree about where a photograph was taken. A pin is a 44-point control
+/// named for its place and count, and a tap opens what the row would. The consent-gated online
+/// tiles and the pan/zoom controls are M7's later slice; this canvas requests nothing.
+fn phone_places_map(ui: &mut Ui, t: &Tokens, located: usize, rows: &[PhonePlace], selected: &mut Option<sortlens_geo::LatLon>) {
+    let centres: Vec<sortlens_geo::LatLon> = rows.iter().map(|row| row.centre).collect();
+    let Some(centre) = sortlens_geo::coastline::bounds_centre(&centres) else {
+        return;
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PHONE_MAP_HEIGHT), Sense::hover());
+    if rect.width() < 1.0 {
+        return;
+    }
+    let zoom = sortlens_geo::coastline::fit_zoom(&centres, f64::from(rect.width()), f64::from(rect.height()), places::MAX_ZOOM);
+    let zoom_f = f64::from(zoom);
+    let painter = ui.painter_at(rect);
+    places::paint_geography(&painter, rect, places::MapStyle::Auto, t, centre, zoom_f);
+    painter.rect_stroke(rect, t.corner(), Stroke::new(1.0, t.border), StrokeKind::Inside);
+
+    // The same 256-point world the desktop map draws: one scale factor and the short way round the
+    // antimeridian, so a place just across it is beside the centre rather than off the picture.
+    let Some(centre_world) = sortlens_geo::project(centre, 0) else {
+        return;
+    };
+    let scale = zoom_f.exp2();
+    let to_local = |place: sortlens_geo::LatLon| {
+        let world = sortlens_geo::project(place, 0)?;
+        let mut dx = world.x - centre_world.x;
+        while dx > 128.0 {
+            dx -= 256.0;
+        }
+        while dx < -128.0 {
+            dx += 256.0;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Some((
+            (f64::from(rect.width()) / 2.0 + dx * scale) as f32,
+            (f64::from(rect.height()) / 2.0 + (world.y - centre_world.y) * scale) as f32,
+        ))
+    };
+    let mut dots: Vec<places::Dot> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some((x, y)) = to_local(row.centre) else {
+            continue;
+        };
+        if !(0.0..=rect.width()).contains(&x) || !(0.0..=rect.height()).contains(&y) {
+            continue;
+        }
+        dots.push(places::Dot {
+            cluster: index,
+            at: (x, y),
+            radius: places::pin_radius(row.members.len()),
+        });
+    }
+    a11y::label_widget(
+        ui,
+        &response,
+        egui::Role::Canvas,
+        &format!(
+            "Map of {located} photo(s) with a location, in {} pin(s). Tap a pin to see its photos.",
+            dots.len()
+        ),
+        false,
+    );
+
+    for dot in &dots {
+        let row = &rows[dot.cluster];
+        let at = rect.min + vec2(dot.at.0, dot.at.1);
+        // A fingertip is about 44 points wide: the disc may be smaller than its own control, and the
+        // hit rectangle is not the circle, so a pin at the map's edge is still reachable.
+        let hit = Rect::from_center_size(at, Vec2::splat(44.0));
+        let pin = ui
+            .interact(hit, ui.scope_id().with(("phone_place_pin", dot.cluster)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let count = photos_sentence(row.members.len());
+        let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
+        painter.circle_filled(at, dot.radius.max(12.0), t.accent);
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            format_count(row.members.len() as u64),
+            t.font(11.0),
+            t.accent_fg,
+        );
+        a11y::label_widget(
+            ui,
+            &pin,
+            egui::Role::Button,
+            &format!("Map pin: {title}, {count}"),
+            *selected == Some(row.centre),
+        );
+        if pin.clicked() {
+            *selected = if *selected == Some(row.centre) { None } else { Some(row.centre) };
+        }
+    }
+
+    // The credit is a condition of drawing the geography and is never behind a menu or a hover.
+    ui.add_space(2.0);
+    let credit = ui.label(RichText::new(sortlens_geo::land::CREDIT).size(9.5).color(t.text_muted));
+    a11y::announce(ui, &credit, sortlens_geo::land::CREDIT);
 }
 
 /// One place's photographs: three columns of square thumbnails, as the handoff's cluster sheet lays
@@ -20849,6 +20961,95 @@ mod tests {
         let photo = engine.photo(opened).expect("the photograph");
         assert!(photo.path().ends_with("BRIGHTON_1.jpg"), "the right frame: {}", photo.path());
         assert!(says(&viewer, "BRIGHTON_1.jpg"), "the viewer names it: {:?}", spoken_labels(&viewer));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Places page opens on the map: the shipped land, one pin per place, and a tap on a
+    /// pin opens that place's photographs.
+    ///
+    /// The handoff's `places.tsx` is the reference. It clusters in screen space as its map moves; this
+    /// phone reads the same engine clusters its rows list, so a pin and a row cannot disagree about a
+    /// place. The basemap is the shipped Natural Earth land, so the page makes no network request and
+    /// reads the consent-gated online map only when M7's tiles slice lands.
+    #[test]
+    fn the_phones_places_map_pins_each_place_and_opens_one() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places-map");
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("SYDNEY_1.jpg", -33.8688, 151.2093),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        std::fs::copy(fixture.jpeg("NOWHERE_1.jpg", [10, 20, 30], 48, 32), root.join("NOWHERE_1.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+
+        let canvas = spoken_labels(&page)
+            .into_iter()
+            .find(|line| line.starts_with("Map of 3 photo(s) with a location"))
+            .unwrap_or_else(|| panic!("the page paints the map: {:?}", spoken_labels(&page)));
+        assert!(canvas.contains("in 2 pin(s)"), "one pin per place: {canvas}");
+        assert!(
+            says(&page, "Map pin: Brighton, 2 photos"),
+            "Brighton is a pin: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Map pin: 33.87S 151.21E, 1 photo"),
+            "Sydney is another: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, sortlens_geo::land::CREDIT),
+            "the shipped basemap is credited: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            !says(&page, places::OPENFREEMAP_CREDIT),
+            "no network map is requested on this page: {:?}",
+            spoken_labels(&page)
+        );
+
+        // A pin is the row's control too: tapping it opens the photographs the row would.
+        let pin = middle(&page, "Map pin: Brighton, 2 photos");
+        let (expanded, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, pin);
+        assert!(state.phone_place.is_some(), "the pin opens its place");
+        assert!(
+            says(&expanded, "BRIGHTON_1.jpg"),
+            "its photographs list under the map: {:?}",
+            spoken_labels(&expanded)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2132,6 +2132,30 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     **Next: the on-device M4/M6 pass** over the grid, the four levels, the pinch, the scrubber and
     the review, then M7's map and M8's transport/credential storage.
 - [ ] **M7 — Places.** Map photo clusters and counts, zoom/selection, map style/location controls and a useful offline/denied-location state. Use authorized, attributed map data; network tiles require consent. Never upload GPS data implicitly. Test clustering, selection, zoom and absence of GPS; verify safe areas and map controls on device.
+  - **Progress (2026-11-30, M7's map canvas): the phone's Places page opens on the map, with one pin per place.**
+    The audit above (`places.tsx`, the M0/M5 evidence) says the handoff draws its clusters as pins over
+    `react-native-maps`; this phone had the same clusters as rows and no canvas. `crates/ui/src/shell.rs`
+    now paints `phone_places_map` above those rows: the shipped Natural Earth land, lakes, borders, rivers
+    and coastline through `places::paint_geography`, at the centre and zoom
+    `sortlens_geo::coastline::bounds_centre`/`fit_zoom` choose for the places the page lists, under a hairline
+    frame, with one disc per place at `places::pin_radius` carrying its count — a photograph without GPS gets
+    no pin. Each pin is a 44-point `Sense::click` region named `Map pin: {place}, {n} photos` (the gazetteer's
+    name or the coordinate label the row already gives it), opens or closes the same `phone_place` the row
+    does and so lists the place's three-column thumbnails, and the page prints
+    `sortlens_geo::land::CREDIT` under the canvas every frame. The canvas itself is named
+    `Map of {n} photo(s) with a location, in {m} pin(s)…` for the accessibility tree. It is offline: no
+    consent-gated OpenFreeMap tile is built or requested, so the test can assert the online credit is absent.
+    Tests: `the_phones_places_map_pins_each_place_and_opens_one` first failed because the page's spoken tree
+    held only the two rows, the count and the header; it now finds the canvas naming 3 photos in 2 pins, the
+    Brighton pin (2 photos) and the Sydney coordinate pin (1 photo), the Natural Earth credit and no
+    OpenFreeMap credit, then taps the Brighton pin through `middle` and reads its two thumbnails expanded. Gates: all 361
+    `sortlens-ui` tests pass, `cargo fmt --all` is clean, and
+    `cargo clippy -p sortlens-ui --all-targets -- -D warnings` is clean; the full `cargo xtask ci` was not
+    run this tick.
+    Still M7's: panning/zooming the canvas, the style menu and locate control, the consent-gated online tiles
+    with their own credit, and the screen-space clustering the handoff runs as its camera moves. A real-device
+    pass still needs the paired iPhone, which `xcrun devicectl list devices` reports `unavailable`; the booted
+    iPhone 17 simulator is the only run available this tick.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
@@ -2209,8 +2233,12 @@ People screens follow M8's transport and credential storage, not before it.
 **The bar's destinations are the handoff's row (2026-11-30, M2):** Library, For You, Albums and
 Search now share the thumb row, and `More` keeps the five views the row leaves out. Albums and Search are
 screens that stand the bar down, not the reference's persistent tab strip, and both read the local
-catalog. Next in dependency order is the on-device M4/M6 pass over this row; M7's map and M8's
-transport/credential storage follow.
+catalog. **M7's map canvas landed 2026-11-30** (the M7 progress above): the Places page now opens on
+the shipped land with one pin per place, credited and offline, and a pin opens that place's photographs.
+Next in dependency order is **M7's second slice** — panning and zooming that canvas, the style menu and
+the locate control, then the consent-gated online tiles — while M8's transport and credential storage
+follow it. The on-device M4/M6 pass is still owed: `xcrun devicectl list devices` reports the paired
+iPhone 15 `unavailable` and the booted iPhone 17 is a simulator, so this tick could not do it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
