@@ -18,6 +18,9 @@ sortlens-thumbs = { workspace = true }
 craft-image-codecs = { workspace = true }
 # Upload verification reuses the suite's own SHA-256 (already linked through the engine).
 sortlens-ai = { workspace = true }
+# The server mints its own identity on first start: one ECDSA P-256 key and a self-signed
+# certificate, signed by ring — the same provider rustls verifies with on the device.
+rcgen = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

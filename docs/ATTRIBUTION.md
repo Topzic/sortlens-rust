@@ -67,6 +67,8 @@ These are the crates a manifest actually asks for and the build links.
 | `flate2` | MIT OR Apache-2.0 | Decompressing the shipped CLIP BPE vocabulary in `crates/ai/src/tokenize.rs`; desktop only, offline |
 | `prost` | MIT OR Apache-2.0 | ONNX protobuf assembly for the synthetic models the inference tests run; `sortlens-testkit` and test code only |
 | `rusqlite` | MIT | Read-only access to an optional MBTiles basemap (`bundled` SQLite, so no system library is assumed); `sortlens-geo` only, never written to |
+| `rustls` | MIT OR Apache-2.0 | TLS 1.3 for the remote wire (M8): the device accepts only the server certificate whose SHA-256 it pinned; ring is the provider, the same one `ureq` already links |
+| `rcgen` | MIT OR Apache-2.0 | Minting the server's self-signed identity on first start (M8): one P-256 key and certificate beside the library, never a committed key; `sortlens-server` only |
 
 `craft-tiff`, `craft-jpeg`, `craft-image-codecs` and `craft-raw` sit below the UI layer on purpose: they
 decode pixels and know nothing about a window, so the CLI and the phone app can use them too.

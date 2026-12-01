@@ -17,6 +17,16 @@ pub enum ClientError {
     Server { status: u16, message: String },
     /// The transport could not reach the server at all.
     Connection(String),
+    /// The server presented a certificate this device did not pin (M8), so the connection was
+    /// ended before any request carried the bearer token. The digests say who answered.
+    Identity {
+        /// The digest the device kept, as `sha256:<hex>`.
+        pinned: String,
+        /// The digest the server presented, as `sha256:<hex>`.
+        seen: String,
+        /// rustls's own account of the ended handshake.
+        reason: String,
+    },
 }
 
 impl fmt::Display for ClientError {
@@ -24,6 +34,10 @@ impl fmt::Display for ClientError {
         match self {
             Self::Server { status, message } => write!(f, "the server answered {status}: {message}"),
             Self::Connection(reason) => write!(f, "could not reach the server: {reason}"),
+            Self::Identity { pinned, seen, reason } => write!(
+                f,
+                "the server's identity is not the pinned one: pinned {pinned}, saw {seen} ({reason})"
+            ),
         }
     }
 }
@@ -212,27 +226,36 @@ impl TcpTransport {
 
 impl Transport for TcpTransport {
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
-        use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(&self.addr).map_err(|error| ClientError::Connection(error.to_string()))?;
         stream
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
-        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
-        for (name, value) in headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        head.push_str("\r\n");
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|_| stream.write_all(body))
-            .and_then(|_| stream.flush())
-            .map_err(|error| ClientError::Connection(error.to_string()))?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|error| ClientError::Connection(error.to_string()))?;
-        split_response(&raw).ok_or_else(|| ClientError::Connection("the answer had no header terminator".into()))
+        exchange(&mut stream, method, path, headers, body)
     }
+}
+
+/// Send one fully built request and read one answer over any stream — the plain socket above,
+/// or the authenticated TLS stream `tls` hands it. One implementation, so the two cannot drift.
+pub(crate) fn exchange<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Response, ClientError> {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(body))
+        .and_then(|()| stream.flush())
+        .map_err(|error| ClientError::Connection(error.to_string()))?;
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(stream, &mut raw).map_err(|error| ClientError::Connection(error.to_string()))?;
+    split_response(&raw).ok_or_else(|| ClientError::Connection("the answer had no header terminator".into()))
 }
 
 /// Split a raw response into status and body, on the header terminator.

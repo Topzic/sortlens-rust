@@ -17,6 +17,7 @@ pub mod client;
 pub mod pairing;
 pub mod send;
 pub mod supervise;
+pub mod tls;
 pub mod tokens;
 
 /// Crate version, from `Cargo.toml`.

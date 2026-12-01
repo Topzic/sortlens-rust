@@ -7,7 +7,6 @@
 //! the state a resumable upload needs lives on disk, not in the socket.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
 
 /// How big a request head may be. Headers only; the body is bounded separately.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -55,7 +54,7 @@ pub enum ReadError {
 }
 
 /// Read one request. The body limit is the caller's (`--max-upload-mb` feeds it).
-pub fn read_request(stream: &mut TcpStream, max_body: u64) -> Result<Request, ReadError> {
+pub fn read_request(stream: &mut impl Read, max_body: u64) -> Result<Request, ReadError> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -159,7 +158,7 @@ impl Response {
     }
 
     /// Write status line, headers, body — and close.
-    pub fn write_to(&self, stream: &mut TcpStream) -> std::io::Result<()> {
+    pub fn write_to(&self, stream: &mut impl Write) -> std::io::Result<()> {
         let reason = match self.status {
             200 => "OK",
             400 => "Bad Request",

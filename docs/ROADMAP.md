@@ -2261,7 +2261,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     (`stats.tsx`), the People screen (`people.tsx`) and login (`login.tsx`). The People list is
     server face groups and the engine has no faces, and login is a username/password gate over the
     handoff's plaintext server, so neither the albums page's People row nor that login screen ships
-    before M8's transport and credential storage; the server client remains too. The phone's viewer
+    before M8's phone-side pin storage and credential storage; the server client remains too. The phone's viewer
     now names the date or place on its top strip, names the weekday in the two-to-six-day window, and
     opens the Info sheet from that line, its grid now paints a selection range from a held drag,
     keeps scrolling while the finger rests at the grid's edge, walks the handoff's 6/5/4/3/2 column
@@ -2312,13 +2312,17 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `config.toml` is moved there and cleared on open (2026-12-01; `MOBILE_PLAN.md`, M8); Android's Keystore
     bridge is still owed. The server's pairing code and each device bearer token now draw 32 bytes from
     the operating system's CSPRNG, a failing source refuses to pair, and a wrong code is compared
-    without an early exit (2026-12-01; `MOBILE_PLAN.md`, M8); the wire is still plaintext, so transport
-    encryption and a pinned server identity remain the next M8 slice. Its on-device pass is still open. M4's implementation is
+    without an early exit (2026-12-01; `MOBILE_PLAN.md`, M8). The server can now serve TLS 1.3 with
+    `--tls`, minting one P-256 identity beside the library and printing its SHA-256; the shared client
+    transport pins that digest and refuses any other certificate before a request is written
+    (2026-12-01; `MOBILE_PLAN.md`, M8). The phone does not yet store or use a pin — its `DesktopLink`
+    still speaks plaintext HTTP — so remote use stays loopback-only and the phone's half of M8 is the
+    next slice. Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
-    Current remote transport is plaintext and must not be exposed to the Internet.
+    Remote transport is plaintext unless the server is started with `--tls`, and neither mode is safe to expose to the Internet while the phone has no stored pin.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.

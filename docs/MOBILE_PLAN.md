@@ -2352,6 +2352,37 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     cross-check did not pass. No simulator or device run was taken. **Next is M8's transport and server
     identity** — authenticated encryption and a pinned server certificate; this slice makes the
     pairing material unpredictable but does not encrypt the wire.
+  - **Progress (2026-12-01, M8): the server can serve TLS 1.3 with an identity it mints once, and a client trusts only the certificate whose SHA-256 it pinned.**
+    Until this slice the wire was plain HTTP: a host on the same network could read the pairing code,
+    the bearer token and every photograph. `crates/remote/src/tls.rs` adds `Pin` — the SHA-256 of the
+    server certificate's DER, printed `sha256:<hex>` and parsed from either form — `Identity`, the
+    server's certificate and PKCS#8 key behind rustls's ring provider with TLS 1.3 as the only
+    version, and `TlsTransport`, a `Transport` whose custom `ServerCertVerifier` compares the leaf
+    against the pin and refuses a different one before a request byte is written; the refusal is
+    `ClientError::Identity { pinned, seen, reason }`, so the message names both digests. `client.rs`
+    moves the request framing into one `exchange` over `Read + Write`, shared by `TcpTransport` and
+    `TlsTransport`, so the plaintext and encrypted paths cannot drift. `apps/sortlens-server/src/identity.rs`
+    mints an ECDSA P-256 self-signed certificate on the first `--tls` start, stores
+    `server-identity/{cert.der,key.der}` beside the catalogue, writes the key 0600 (and repairs a
+    widened mode), and refuses a half identity instead of silently reminting one a phone may already
+    pin; `main.rs` prints `listening https://…`, `tls fingerprint sha256:…` and the identity's
+    directory, completes the handshake before the HTTP parser sees a byte, and sends `close_notify`
+    so the shared read reaches a clean end. `http.rs` now reads and writes any `Read`/`Write`. Plain
+    HTTP stays the default, so the desktop supervisor, the loopback tests and the phone's existing
+    link are unchanged. Tests: `apps/sortlens-server/tests/tls.rs` was red first (the module did not
+    exist) and now drives the real binary over TLS — health, pair and the snapshot behind the
+    handshake (`a_pinned_client_pairs_and_holds_the_library_over_tls`); two servers minting different
+    pins with the impostor refused and both digests named (`a_different_server_identity_is_refused`);
+    the same fingerprint and a 0600 key across a restart (`the_server_identity_survives_a_restart`);
+    a plaintext client getting no HTTP answer (`a_plaintext_client_gets_no_http_answer_from_a_tls_server`);
+    and the identity's own directory holding exactly the certificate and key
+    (`the_identity_is_its_own_directory`). Unit tests cover the published SHA-256 of the empty input,
+    the printed form's round trip and malformed pins, an unusable identity failing at load,
+    mint-once/private mode, and the half identity's error naming the way out. Gates: `cargo test -p sortlens-remote -p sortlens-server` (40 remote and 21 server tests, the red-first TLS suite included), `cargo fmt --all -- --check`, `cargo clippy -p sortlens-remote -p sortlens-server --all-targets -- -D warnings`, the full `cargo xtask ci`, `cargo xtask deny` (advisories, bans, licenses and sources), `cargo xtask snapshot` (five unchanged goldens), `cargo xtask mobile ios` (the `aarch64-apple-ios` static library and host with rustls/ring) and `cargo xtask mobile android` (with `ANDROID_NDK_HOME` naming the installed NDK 26.3, so the xtask hands `cc` its `aarch64-linux-android26-clang`) all exit 0. No simulator or device gesture was taken: the paired iPhone 15 is reported `available (paired)`, but this build has no phone-side pin, so an on-device pass would not exercise this slice.
+    **Next is the phone's half of M8** — carry the printed fingerprint into pairing, keep it in the
+    Keychain vault beside the token, and make `DesktopLink` use `TlsTransport`, then take the
+    on-device pass. Until that lands, TLS is a server and shared-client capability, not a phone
+    connection, and the login and People screens still wait.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2443,13 +2474,19 @@ credit always names the frame that was drawn. **M7's failed-map sentence and Ret
 it, and offers a 44-point Retry that rebuilds the map at its last camera. **M8's credential storage landed 2026-12-01** (the M8 progress
 above): the phone's paired bearer token lives in the iOS Keychain, with a 0600 fallback file on a host
 whose bridge has not landed, and a token an older build wrote into `config.toml` is moved there and
-cleared. **M8's pairing material landed 2026-12-01** (the newest M8 progress above): the code and token
+cleared. **M8's pairing material landed 2026-12-01** (an M8 progress above): the code and token
 now draw from the operating system's CSPRNG, a failing source refuses to pair, and the code compare no
-longer stops at the first wrong digit. Next in dependency order is **M8's transport and server identity**,
-which the remote client, login and People screens wait on;
-still owed inside M7 is the on-device pass. That pass is still owed because:
-`xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
-simulator, so this tick could not do it.
+longer stops at the first wrong digit. **M8's transport and server identity landed 2026-12-01** (the
+newest M8 progress above): a `--tls` server mints one P-256 identity beside the library, prints its
+SHA-256, and serves TLS 1.3, and the shared client refuses any certificate but the pinned one before a
+request is written; plain HTTP remains the default. Next in dependency order is **the phone's half of
+M8** — the pairing flow takes the printed fingerprint, the Keychain vault stores it, and
+`DesktopLink` moves to `TlsTransport` — which the remote client, login and People screens wait on.
+Still owed inside M4/M6/M7 is the on-device pass. The paired iPhone 15 is now reported
+`available (paired)` by `xcrun devicectl`, so the earlier blocker is gone; the pass still needs a
+person at the phone, and no tick has taken it. `cargo xtask mobile android` also passed once
+`ANDROID_NDK_HOME` named the installed NDK 26.3, so M7's "unversioned clang" gap was a missing
+environment variable, not a missing toolchain.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer
