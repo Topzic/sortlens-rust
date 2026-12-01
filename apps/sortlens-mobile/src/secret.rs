@@ -263,7 +263,7 @@ mod bridge {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileVault, PIN_KEY, TOKEN_KEY, Vault, adopt, adopt_pin, open, pin, remember, remember_pin};
+    use super::{FileVault, PIN_KEY, TOKEN_KEY, Vault, adopt, adopt_pin, pin, remember, remember_pin};
     use crate::prefs::{self, DesktopPrefs};
     use sortlens_testkit::Fixture;
 
@@ -365,6 +365,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_fallback_file_is_private() {
+        use super::open;
         use std::os::unix::fs::PermissionsExt;
         let fixture = Fixture::new("phone-secret-mode");
         let vault = open(fixture.root());
