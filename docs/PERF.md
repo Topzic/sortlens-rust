@@ -76,6 +76,32 @@ and `single_edits_still_snapshot_every_256_commits`.
 After the fix, ten thousand photos index in 11.2 s at 1.1 ms per photo — the same per-photo cost as two
 thousand, so the curve is linear. That is a 7× improvement on the same machine, same fixtures, same command.
 
+## Four thousand photos: the questions a frame asks
+
+The shell asks the library a handful of whole-library questions while it paints — the count beside each
+root in the sidebar, the subfolders of the folder being browsed, the map's dots, the keyword packs on
+disk, and the change log behind the Recent changes window. Each is answered from a memo keyed on the
+catalog's revision (and, for packs, on the folder's own stamp), so the first ask does the work and every
+frame after it is an `Arc` clone:
+
+| question | first ask | every frame after |
+|---|---:|---:|
+| roots and their counts | 539 µs | 0.1 µs |
+| subfolders of the root | 413 µs | 0.1 µs |
+| map dots at zoom 6 | 78 µs | 0.0 µs |
+| keyword packs on disk | 47 µs | 19.4 µs |
+| change log, 60 entries | 5.6 ms | 0.1 µs |
+
+The packs row is the one warm number that is not zero: a pack is a file, not an operation, so it is keyed
+on the folder's contents (count, total bytes, newest mtime) and costs one `read_dir` per frame to be sure
+it has not changed. The change log's first ask was **29.1 ms** before it read the log backwards: the newest
+record is the last line, so it now stops once the window is full instead of decoding every record in the
+file — of which the ones that touch the whole library carry every id they touched.
+
+What this does not measure: a library with a basemap installed. `Engine::tileset()` is still asked on
+every frame of the Places view, and with a `tiles.mbtiles` archive beside the catalog that is a SQLite
+open per frame. Nothing on this machine has one.
+
 ## What these numbers are not
 
 | budget that matters | why it is not here |

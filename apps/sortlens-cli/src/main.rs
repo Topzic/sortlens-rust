@@ -376,7 +376,7 @@ fn packs(engine: &mut Engine, command: &str, rest: &[String]) -> Result<(), Stri
         if found.is_empty() {
             println!("no packs installed");
         }
-        for pack in found {
+        for pack in found.iter() {
             let state = if pack.enabled { "on " } else { "off" };
             println!("{state}  {}", pack.line());
         }
@@ -1271,7 +1271,7 @@ fn run() -> Result<(), String> {
             if counts.is_empty() {
                 println!("no roots");
             }
-            for (root, count) in counts {
+            for (root, count) in counts.iter() {
                 println!("{count:>6}  {root}");
             }
             Ok(())
@@ -1403,7 +1403,7 @@ fn run() -> Result<(), String> {
             if folders.is_empty() {
                 println!("{root}/{prefix} has no subfolders");
             }
-            for (name, count) in folders {
+            for (name, count) in folders.iter() {
                 println!("{count:>6}  {prefix}{name}/");
             }
             Ok(())
@@ -1491,7 +1491,7 @@ fn run() -> Result<(), String> {
             if entries.is_empty() {
                 println!("no changes since the last snapshot");
             }
-            for entry in entries {
+            for entry in entries.iter() {
                 println!("#{:<6} {:<16} {}", entry.seq, entry.kind, entry.summary);
             }
             Ok(())

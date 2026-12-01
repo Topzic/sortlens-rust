@@ -4648,10 +4648,10 @@ fn left_panel(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine,
                                 state.sections.subfolders = !state.sections.subfolders;
                             }
                             if state.sections.subfolders {
-                                for (name, count) in folders {
+                                for (name, count) in folders.iter() {
                                     let prefix = format!("{}{name}/", state.folder);
                                     let selected = state.folder == prefix;
-                                    if nav_row(ui, t, crate::icons::Icon::Folder, &name, &format_count(count as u64), selected).clicked() {
+                                    if nav_row(ui, t, crate::icons::Icon::Folder, name, &format_count(*count as u64), selected).clicked() {
                                         state.folder = if selected { parent_prefix(&state.folder) } else { prefix };
                                     }
                                 }
@@ -12529,7 +12529,7 @@ fn paint_places_pins(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, 
 
 /// The online map's clusters and dots, projected from the same camera the map drew.
 struct OnlineLayout {
-    clusters: Vec<sortlens_geo::Cluster>,
+    clusters: std::sync::Arc<Vec<sortlens_geo::Cluster>>,
     dots: Vec<places::Dot>,
 }
 
@@ -15081,10 +15081,10 @@ fn health_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine
     ui.add_space(8.0);
     // A whole volume that was renamed or moved: every relative path still holds, so the
     // root can be repointed instead of relocating photos one by one.
-    let roots: Vec<(String, usize)> = engine.counts_by_root();
-    for (root, count) in roots {
+    let roots = engine.counts_by_root();
+    for (root, count) in roots.iter() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(folder_name(&root)).size(11.5).color(t.text));
+            ui.label(RichText::new(folder_name(root)).size(11.5).color(t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button(RichText::new(tl!("Point at…")).size(11.0))
@@ -15095,7 +15095,7 @@ fn health_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine
                 }
             });
         });
-        ui.label(RichText::new(health_root_line(count, &root)).size(10.0).color(t.text_faint));
+        ui.label(RichText::new(health_root_line(*count, root)).size(10.0).color(t.text_faint));
     }
     ui.label(
         RichText::new(tl!("Repointing checks a sample of photos in the new folder first."))
@@ -15325,7 +15325,7 @@ fn history_body(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut Vec<
         return;
     }
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-        for entry in &entries {
+        for entry in entries.iter() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("#{}", entry.seq)).size(10.0).color(t.text_faint));
                 ui.label(RichText::new(history_line(&entry.description)).size(12.0).color(t.text));
@@ -16682,13 +16682,13 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     let names = state.places_names.for_file(engine.places_file().as_deref());
     let rows: Vec<PhonePlace> = engine
         .places(PHONE_PLACES_ZOOM)
-        .into_iter()
+        .iter()
         .map(|cluster| PhonePlace {
             centre: cluster.centre,
             name: names
                 .and_then(|names| places::place_label(names, cluster.centre))
                 .map(|place| place.name.clone()),
-            members: cluster.members,
+            members: cluster.members.clone(),
         })
         .collect();
     // A library that changed under the page can leave the open centre gone: the page then lists
@@ -18254,7 +18254,7 @@ fn keyword_packs(ui: &mut Ui, t: &Tokens, engine: &Engine, actions: &mut Vec<Act
         );
         return;
     }
-    for pack in packs {
+    for pack in packs.iter() {
         match &pack.problem {
             Some(problem) => {
                 ui.label(RichText::new(pack_problem_line(&pack.file, problem)).size(10.5).color(t.reject));

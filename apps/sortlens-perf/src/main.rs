@@ -227,7 +227,43 @@ fn main() -> Result<(), String> {
     println!("{:<34} {:>12}", "  proposals offered", proposals);
     println!();
 
-    // 6. Headless frames: the real shell, one frame per measurement, no GPU, no texture uploads.
+    // 6. The whole-library questions a frame asks, cold and warm. The second call is the one every
+    // frame after the first makes: it is answered from the memo, and a frame that paid the cold number
+    // again is what made the sidebar, the map and the change window feel heavy on a large library.
+    let started = Instant::now();
+    let counts = engine.counts_by_root();
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.counts_by_root();
+    pair("roots and their counts", cold, started.elapsed());
+    let top_root = counts.first().map(|(root, _)| root.clone()).unwrap_or_default();
+    let started = Instant::now();
+    let _ = engine.subfolders(&top_root, "");
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.subfolders(&top_root, "");
+    pair("subfolders of the root", cold, started.elapsed());
+    let started = Instant::now();
+    let _ = engine.places(6);
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.places(6);
+    pair("map dots at zoom 6", cold, started.elapsed());
+    let started = Instant::now();
+    let _ = engine.packs();
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.packs();
+    pair("keyword packs on disk", cold, started.elapsed());
+    let started = Instant::now();
+    let _ = engine.history(60);
+    let cold = started.elapsed();
+    let started = Instant::now();
+    let _ = engine.history(60);
+    pair("change log, 60 entries", cold, started.elapsed());
+    println!();
+
+    // 7. Headless frames: the real shell, one frame per measurement, no GPU, no texture uploads.
     let ctx = egui::Context::default();
     let mut state = sortlens_ui::UiState::new(sortlens_ui::ThemeKind::Midnight, 0.0);
     let mut thumbs = sortlens_ui::Thumbnails::new(root.join("ui-thumbs"));
@@ -275,6 +311,17 @@ fn main() -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// Print the two halves of one remembered question: what the first ask cost, and what every frame
+/// after it costs.
+fn pair(label: &str, cold: Duration, warm: Duration) {
+    println!(
+        "{:<34} {:>12} {:>14}",
+        label,
+        format!("{:.1} µs", cold.as_secs_f64() * 1_000_000.0),
+        format!("warm {:.1} µs", warm.as_secs_f64() * 1_000_000.0)
+    );
 }
 
 /// Print one measured row: total time, time per item and items per second, all from the same run.

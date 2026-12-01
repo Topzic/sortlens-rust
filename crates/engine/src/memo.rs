@@ -14,9 +14,11 @@
 //! number, and one bump empties it, so a stale answer cannot outlive the change that made it stale.
 //!
 //! Nothing here is unbounded: one order per filter and sort actually asked for (a frame asks for one,
-//! the timeline for two), and one answer each for the totals, the keyword list, the memories cards
-//! and the pins.
+//! the timeline for two), one answer each for the totals, the keyword list, the memories cards and the
+//! pins, the folder being browsed and the folder it sits in, one set of map dots per zoom actually
+//! zoomed to, the packs as the folder last looked, and the change log as deep as one window shows it.
 
+use crate::{HistoryEntry, PackSummary};
 use sortlens_catalog::{Filter, Photo, Sort, TagOrder};
 use sortlens_core::PhotoId;
 use sortlens_insights::Insights;
@@ -30,8 +32,25 @@ use std::sync::Arc;
 /// at a time cannot grow it.
 const ORDERS: usize = 4;
 
+/// How many folder scopes to keep: the subfolders of the folder being browsed, and of the one before.
+const SCOPES: usize = 4;
+
+/// How many zoom levels' worth of map dots to keep, for a wheel that is scrolled back and forth.
+const ZOOMS: usize = 8;
+
 /// A keyword list: every word in use, with how many photos carry it.
 pub type KeywordList = Arc<Vec<(String, usize)>>;
+
+/// The subfolders of one scope: the root and the relative prefix asked about, and what was under it.
+pub type FolderScope = (String, String, Arc<Vec<(String, usize)>>);
+
+/// What the packs folder looked like when it was read: how many pack files there are, their total
+/// size, and the newest modification.
+///
+/// A pack is a file a person drops into the library, so a list remembered against the catalog's
+/// revision alone would not notice one arriving — no operation was applied. The stamp is what can
+/// change without the revision moving, and it costs one directory read and one stat per pack.
+pub type PackStamp = (usize, u64, Option<std::time::SystemTime>);
 
 /// Answers derived from every photo, held until the catalog's revision moves.
 #[derive(Default)]
@@ -48,6 +67,16 @@ pub struct Memos {
     pub memories: Option<(i64, Arc<Memories>)>,
     /// The keyword list in each order it has been asked for.
     pub vocabulary: Vec<(TagOrder, KeywordList)>,
+    /// Photo counts per root, as the sidebar asks for them on every frame.
+    pub roots: Option<Arc<Vec<(String, usize)>>>,
+    /// The immediate subfolders of each scope that has been browsed.
+    pub folders: Vec<FolderScope>,
+    /// The map's dots at each zoom that has been drawn.
+    pub places: Vec<(u8, Arc<Vec<sortlens_geo::Cluster>>)>,
+    /// The packs folder as it looked, and the packs that were in it.
+    pub packs: Option<(PackStamp, Arc<Vec<PackSummary>>)>,
+    /// The change log, read as deep as the one window that shows it.
+    pub history: Option<(usize, Arc<Vec<HistoryEntry>>)>,
 }
 
 impl Memos {
@@ -93,5 +122,40 @@ impl Memos {
     /// Remember the keyword list in one order.
     pub fn remember_keyword_list(&mut self, order: TagOrder, list: KeywordList) {
         self.vocabulary.push((order, list));
+    }
+
+    /// The subfolders remembered for this scope, if they are.
+    pub fn folders_of(&self, root: &str, prefix: &str) -> Option<Arc<Vec<(String, usize)>>> {
+        self.folders
+            .iter()
+            .find(|(kept_root, kept_prefix, _)| kept_root == root && kept_prefix == prefix)
+            .map(|(_, _, folders)| Arc::clone(folders))
+    }
+
+    /// Remember the subfolders of one scope, keeping the list short.
+    pub fn remember_folders(&mut self, root: &str, prefix: &str, folders: Arc<Vec<(String, usize)>>) {
+        self.folders
+            .retain(|(kept_root, kept_prefix, _)| !(kept_root == root && kept_prefix == prefix));
+        if self.folders.len() == SCOPES {
+            self.folders.remove(0);
+        }
+        self.folders.push((root.to_string(), prefix.to_string(), folders));
+    }
+
+    /// The map's dots at this zoom, if that zoom has been clustered.
+    pub fn places_at(&self, zoom: u8) -> Option<Arc<Vec<sortlens_geo::Cluster>>> {
+        self.places
+            .iter()
+            .find(|(kept, _)| *kept == zoom)
+            .map(|(_, clusters)| Arc::clone(clusters))
+    }
+
+    /// Remember the dots at one zoom, keeping the list short.
+    pub fn remember_places(&mut self, zoom: u8, clusters: Arc<Vec<sortlens_geo::Cluster>>) {
+        self.places.retain(|(kept, _)| *kept != zoom);
+        if self.places.len() == ZOOMS {
+            self.places.remove(0);
+        }
+        self.places.push((zoom, clusters));
     }
 }

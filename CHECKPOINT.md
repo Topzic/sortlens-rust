@@ -1,5 +1,59 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-third) — the frame asks cheap questions, and the log is read from the end
+
+- **Why.** The owner asked for more of the same class, so the audit continued past the six defects of the
+  last slice. Five more whole-library answers were being recomputed on the paint path: the count beside
+  every root in the sidebar and the subfolders of the folder being browsed (`counts_by_root`,
+  `subfolders`, both walks over every photograph, both called every frame); the map's dots, re-clustered
+  from every located photograph on every frame at the same zoom; the packs folder, re-listed and
+  re-parsed per frame; and the change log, flushed and decoded per frame behind the Recent changes
+  window. The log read was also doing bounded work the wrong way round: it decoded **every** record in
+  the file — a record that touches the whole library carries every id it touched — and then kept the
+  newest sixty.
+- **What shipped.** `crates/engine/src/memo.rs` grows a remembered answer for each: `roots`, one
+  `folders` entry per (root, prefix) scope, `places` per zoom, `packs` against the folder's own stamp,
+  `history` per limit — all `Arc`, all dropped together when the catalog's revision moves, all exposed
+  as `Arc` so a caller can hold one across a frame. Packs are a file rather than an operation, so they
+  are keyed twice: `pack_stamp(dir)` is one `read_dir` plus a stat per `.json` (count, total bytes,
+  newest mtime), which notices a pack being dropped in without the catalog changing. Every call site
+  followed the new return type (`engine`, `shell`, `diagnostics`, `sortlens-cli`), and
+  `catalog/src/history.rs::recent` now walks the log's lines **backwards** and stops once the window is
+  full, so the newest change is the first line decoded and the oldest are never parsed at all.
+- **Red first, honestly.** The three new engine tests were written after the memo code in this slice, so
+  the red proof was made by disabling the memo lookup in `counts_by_root` and rerunning: the sidebar test
+  failed with "the counts are walked once" and then passed with the lookup restored. The three tests pin
+  reuse by `Arc::ptr_eq`, a different scope or zoom or depth being a different answer, and every one of
+  them being rebuilt when the library changes; the existing Places test now also requires the same
+  allocation twice, which is what keeps dots from being re-clustered each frame. The backwards log walk
+  is behaviour-preserving, so its guard is the catalog's 108 tests plus a new one:
+  `a_damaged_line_at_the_end_of_the_log_does_not_hide_the_changes_before_it` writes a torn line and a
+  bad-checksum line after real changes and requires them still to be reported, newest first.
+- **Measured after.** `sortlens-perf --photos 4000` now prints each question cold and warm. First ask →
+  every frame after: roots **539 µs → 0.1 µs**; subfolders **413 µs → 0.1 µs**; map dots at zoom 6
+  **78 µs → 0.0 µs**; packs **47 µs → 19.4 µs** (one `read_dir` to notice a new file); change log
+  **5.6 ms → 0.1 µs**, where the same read cost **29.1 ms** before it walked backwards — a 5× cut even for
+  the one frame that has to do it. Grid frames were unchanged within run-to-run noise (12.25 ms median
+  Square, p95 12.69; 11.69 ms Justified), which is the point: what was removed was never the grid, it was
+  the sidebar, the map and the two settings windows.
+- **Gates.** `cargo test --workspace` exits 0 — engine 150 (147 + 3), ui 374, catalog 109 (108 + 1),
+  app 25, thumbs 28. `cargo clippy` on engine, ui, catalog and cli with `--all-targets -- -D warnings`
+  is clean (it caught a complex `Vec` type, now `memo::FolderScope`, and a `&` that a `.iter()` loop
+  had made redundant); `cargo fmt --all -- --check` is clean. `cargo xtask layers|roots|assets|fonts|docs`
+  all exit 0. `cargo xtask ci` still stops in the *mobile* crate's Windows build (`unused import: open`
+  in `apps/sortlens-mobile/src/secret.rs`): pre-existing and untouched.
+- **Not verified.** A library with a basemap, packs or located photographs in the real window — this one
+  has none of the three, so those paths are covered by tests and by the harness, not by a frame timer.
+  `Engine::tileset()` was found doing the same wrong thing (it opens the tiles folder or the MBTiles
+  archive on every frame of the Places view) and is **not fixed here**: the value it returns is threaded
+  through the map view by reference, and the right shape (an `Arc` keyed on the archive's size and mtime)
+  wants its own slice.
+- **Files.** `crates/engine/src/{memo,lib}.rs`, `crates/catalog/src/history.rs`, `crates/ui/src/shell.rs`,
+  `crates/engine/src/diagnostics.rs`, `apps/sortlens-cli/src/main.rs`, `apps/sortlens-perf/src/main.rs`,
+  `docs/PERF.md`, `CHECKPOINT.md`.
+- **Next.** Memoise `tileset()` on the archive's stamp and pass it to the map view as an `Arc`; then the
+  `run` verb's synchronous `suggestions_for_all`, which still does a whole selection's worth of work on
+  the caller while the worker queue exists one field away.
 ## 2026-12-01 (two-hundred-and-second) — a library-wide answer is computed once per change, not once per frame
 
 - **Why.** The owner asked for more of the bug that froze the photograph view, so the same class was

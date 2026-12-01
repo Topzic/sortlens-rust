@@ -114,7 +114,7 @@ impl Engine {
         if packs.is_empty() {
             text.push_str("none installed\n");
         }
-        for pack in &packs {
+        for pack in packs.iter() {
             let state = if pack.enabled { "on" } else { "off" };
             match &pack.problem {
                 Some(problem) => text.push_str(&format!("{state} {} — {problem}\n", pack.file)),
@@ -130,7 +130,7 @@ impl Engine {
         if history.is_empty() {
             text.push_str("none\n");
         }
-        for entry in &history {
+        for entry in history.iter() {
             text.push_str(&format!("{} {} · {}\n", entry.seq, entry.kind, entry.summary));
         }
         text.push('\n');

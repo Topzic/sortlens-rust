@@ -552,11 +552,16 @@ impl Engine {
     }
 
     /// Immediate subfolders of a scope, with recursive photo counts.
-    pub fn subfolders(&self, root: &str, prefix: &str) -> Vec<(String, usize)> {
-        self.catalog
-            .as_ref()
-            .map(|catalog| catalog.folders(root, prefix))
-            .unwrap_or_default()
+    ///
+    /// Remembered against the catalog's revision: the sidebar asks for the folder it is browsing on
+    /// every frame, and the answer is a walk over every photo in the library.
+    pub fn subfolders(&self, root: &str, prefix: &str) -> Arc<Vec<(String, usize)>> {
+        if let Some(folders) = self.memos().folders_of(root, prefix) {
+            return folders;
+        }
+        let folders = Arc::new(self.catalog.as_ref().map_or_else(Vec::new, |catalog| catalog.folders(root, prefix)));
+        self.memos().remember_folders(root, prefix, Arc::clone(&folders));
+        folders
     }
 
     /// Every collection, by name.
@@ -1062,12 +1067,23 @@ impl Engine {
     }
 
     /// Recent changes, newest first, read from the log.
-    pub fn history(&mut self, limit: usize) -> Result<Vec<HistoryEntry>> {
+    ///
+    /// Remembered against the catalog's revision: the window that shows it paints every frame, and
+    /// every one of those frames used to flush the log and parse every record in it — to show sixty
+    /// rows. A change moves the revision, so what the window shows is still what just happened.
+    pub fn history(&mut self, limit: usize) -> Result<Arc<Vec<HistoryEntry>>> {
+        if let Some((kept, entries)) = self.memos().history.as_ref()
+            && *kept == limit
+        {
+            return Ok(Arc::clone(entries));
+        }
         let dir = self.dir.clone().ok_or_else(|| Error::Invalid("no library is open".into()))?;
         if let Some(catalog) = self.catalog.as_mut() {
             catalog.flush()?;
         }
-        sortlens_catalog::history::recent(&dir, limit)
+        let entries = Arc::new(sortlens_catalog::history::recent(&dir, limit)?);
+        self.memos().history = Some((limit, Arc::clone(&entries)));
+        Ok(entries)
     }
 
     /// Write the change report — the log as plain text — for a support request.
@@ -1485,8 +1501,16 @@ impl Engine {
     }
 
     /// Photo counts per root, for the sidebar.
-    pub fn counts_by_root(&self) -> Vec<(String, usize)> {
-        self.catalog.as_ref().map(|catalog| catalog.counts_by_root()).unwrap_or_default()
+    ///
+    /// Remembered against the catalog's revision: the sidebar draws a root and its count every frame,
+    /// and counting them means walking every photo in the library.
+    pub fn counts_by_root(&self) -> Arc<Vec<(String, usize)>> {
+        if let Some(roots) = self.memos().roots.clone() {
+            return roots;
+        }
+        let roots = Arc::new(self.catalog.as_ref().map_or_else(Vec::new, |catalog| catalog.counts_by_root()));
+        self.memos().roots = Some(Arc::clone(&roots));
+        roots
     }
 
     /// Where each root lives, and whether that volume is still there.
@@ -1496,8 +1520,10 @@ impl Engine {
     /// looking broken and the app knowing what happened. `mounted` is `None` when the platform cannot answer
     /// (see [`sortlens_core::volume::probe`]) — an unknown answer must never be shown as an absent drive.
     pub fn root_volumes(&self) -> Vec<RootVolume> {
-        self.counts_by_root()
-            .into_iter()
+        let counts = self.counts_by_root();
+        counts
+            .iter()
+            .cloned()
             .map(|(root, photos)| {
                 let volume = sortlens_core::volume::probe(Path::new(&root));
                 let mounted = volume.as_ref().map(sortlens_core::volume::mounted);
@@ -2386,9 +2412,9 @@ impl Engine {
     /// [`Engine::packs`] is where their problem is reported.
     fn enabled_pack_rules(&self) -> Vec<sortlens_ai::Pack> {
         self.packs()
-            .into_iter()
+            .iter()
             .filter(|summary| summary.enabled)
-            .filter_map(|summary| summary.pack)
+            .filter_map(|summary| summary.pack.clone())
             .collect()
     }
 
@@ -2396,13 +2422,25 @@ impl Engine {
     ///
     /// A pack whose file could not be read is reported with its problem rather than being dropped —
     /// someone who copied a pack with a typo needs to be told which file and what is wrong.
-    pub fn packs(&self) -> Vec<PackSummary> {
+    /// Remembered against the catalog's revision *and* the folder's own stamp: a list remembered
+    /// against the revision alone would not notice a pack file dropped into the library, because
+    /// nothing was applied, and re-reading and parsing every pack on every frame of a settings page
+    /// is the other half of the same mistake.
+    pub fn packs(&self) -> Arc<Vec<PackSummary>> {
+        let stamp = pack_stamp(self.dir.as_deref());
+        if let Some((kept, packs)) = self.memos().packs.as_ref()
+            && *kept == stamp
+        {
+            return Arc::clone(packs);
+        }
         let enabled = self
             .catalog
             .as_ref()
             .map(|catalog| catalog.enabled_packs().clone())
             .unwrap_or_default();
-        load_packs(self.dir.as_deref(), &enabled)
+        let packs = Arc::new(load_packs(self.dir.as_deref(), &enabled));
+        self.memos().packs = Some((stamp, Arc::clone(&packs)));
+        packs
     }
 
     /// Switch a keyword pack on or off, through the op log so it persists and undoes.
@@ -2900,10 +2938,16 @@ impl Engine {
 
     /// The photos grouped into map dots at a zoom level.
     ///
-    /// Deterministic by construction (`sortlens_geo::cluster` sorts its cells), so a view can call this every frame
-    /// and get the same dots.
-    pub fn places(&self, zoom: u8) -> Vec<sortlens_geo::Cluster> {
-        sortlens_geo::cluster(&self.located(), zoom)
+    /// Deterministic by construction (`sortlens_geo::cluster` sorts its cells), so a view can call this
+    /// every frame and get the same dots — and remembered per zoom against the catalog's revision, so
+    /// a wheel scrolled over the map is not a re-cluster of every located photograph each frame.
+    pub fn places(&self, zoom: u8) -> Arc<Vec<sortlens_geo::Cluster>> {
+        if let Some(clusters) = self.memos().places_at(zoom) {
+            return clusters;
+        }
+        let clusters = Arc::new(sortlens_geo::cluster(&self.located(), zoom));
+        self.memos().remember_places(zoom, Arc::clone(&clusters));
+        clusters
     }
 
     /// How many photos have no usable sharpness score yet.
@@ -3939,7 +3983,7 @@ impl Engine {
                 let prefix = args.get("prefix").and_then(Value::as_str).unwrap_or("");
                 let folders: Vec<Value> = self
                     .subfolders(root, prefix)
-                    .into_iter()
+                    .iter()
                     .map(|(name, count)| json!({ "name": name, "count": count }))
                     .collect();
                 Ok(json!({ "folders": folders }))
@@ -3958,7 +4002,7 @@ impl Engine {
             "library.roots" => {
                 let roots: Vec<Value> = self
                     .counts_by_root()
-                    .into_iter()
+                    .iter()
                     .map(|(root, photos)| json!({ "root": root, "photos": photos }))
                     .collect();
                 Ok(json!({ "roots": roots }))
@@ -4218,7 +4262,7 @@ impl Engine {
                 let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(HISTORY_LIMIT as u64) as usize;
                 let entries: Vec<Value> = self
                     .history(limit)?
-                    .into_iter()
+                    .iter()
                     .map(|entry| {
                         json!({
                             "seq": entry.seq,
@@ -4651,7 +4695,7 @@ impl Engine {
     /// from the cache — the pack side does not change while the model is away — and a pack that
     /// was never embedded has nothing to say.
     fn pack_keyword_embeddings(&mut self) -> std::collections::BTreeMap<String, Vec<f32>> {
-        let packs: Vec<PackSummary> = self.packs().into_iter().filter(|summary| summary.enabled).collect();
+        let packs: Vec<PackSummary> = self.packs().iter().filter(|summary| summary.enabled).cloned().collect();
         if packs.is_empty() {
             return std::collections::BTreeMap::new();
         }
@@ -5254,6 +5298,39 @@ pub const PREVIEW_EDGE: u32 = 384;
 /// What the suggestion paths share as a loaded detector.
 type SessionDetector = std::sync::Arc<sortlens_ai::Detector>;
 
+/// What the packs folder holds now: how many pack files, their total size, and the newest
+/// modification.
+///
+/// Cheap enough for a frame — one directory read and one stat per pack — and it notices a pack
+/// dropped in, removed or edited, none of which moves the catalog's revision.
+fn pack_stamp(dir: Option<&Path>) -> crate::memo::PackStamp {
+    let Some(dir) = dir else {
+        return (0, 0, None);
+    };
+    let Ok(entries) = std::fs::read_dir(dir.join(PACKS_DIR)) else {
+        return (0, 0, None);
+    };
+    let mut count = 0;
+    let mut bytes = 0;
+    let mut newest = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        count += 1;
+        bytes += metadata.len();
+        let modified = metadata.modified().ok();
+        if modified > newest {
+            newest = modified;
+        }
+    }
+    (count, bytes, newest)
+}
+
 /// Every pack file in a library, read or refused.
 ///
 /// Never fails: a folder with no packs and a folder with a broken file are both answers, and the broken
@@ -5719,6 +5796,97 @@ mod tests {
         assert!(!Arc::ptr_eq(&before, &after), "a change is not answered from the old totals");
         assert_eq!(after.rated(), before.rated() + 1);
     }
+    /// The sidebar walks every photo for the count beside each root and for the subfolders of the
+    /// folder being browsed — on every frame. Both answers are remembered until the library changes.
+    #[test]
+    fn the_sidebar_s_counts_and_folders_are_walked_once_per_change() {
+        let photos = Temp::new("memos-sidebar-photos");
+        std::fs::create_dir_all(photos.0.join("shoot-a")).expect("dir");
+        std::fs::create_dir_all(photos.0.join("shoot-b")).expect("dir");
+        std::fs::write(photos.0.join("shoot-a").join("a.jpg"), b"a").expect("write");
+        std::fs::write(photos.0.join("shoot-b").join("b.jpg"), b"b").expect("write");
+        std::fs::write(photos.0.join("shoot-b").join("c.jpg"), b"c").expect("write");
+        let (_lib, mut engine) = library("memos-sidebar");
+        engine.begin_scan(photos.0.to_string_lossy().to_string()).expect("scan");
+        wait_for_scan(&mut engine);
+
+        let counts = engine.counts_by_root();
+        assert_eq!(counts.len(), 1, "one root");
+        assert_eq!(counts[0].1, 3, "three photos under it");
+        assert!(Arc::ptr_eq(&counts, &engine.counts_by_root()), "the counts are walked once");
+
+        let root = counts[0].0.clone();
+        let folders = engine.subfolders(&root, "");
+        assert_eq!(folders.len(), 2, "two folders under the root");
+        assert!(Arc::ptr_eq(&folders, &engine.subfolders(&root, "")), "the folders are walked once");
+        assert!(
+            engine.subfolders(&root, "shoot-a/").is_empty(),
+            "the scope is part of the question, so it is part of the answer"
+        );
+
+        // A change re-walks both, so nothing stale is drawn: a rating moves the revision even though
+        // it moves no count.
+        let ids: Vec<PhotoId> = engine.all_photos().iter().map(|photo| photo.id).collect();
+        engine.rate(&ids, 4).expect("rate");
+        assert!(!Arc::ptr_eq(&counts, &engine.counts_by_root()), "a change re-walks the counts");
+        assert!(!Arc::ptr_eq(&folders, &engine.subfolders(&root, "")));
+    }
+
+    /// A pack is a file a person drops into the library: nothing is applied, so the revision does not
+    /// move, and a list remembered against the revision alone would never show it. The folder's own
+    /// stamp is the second key.
+    #[test]
+    fn the_packs_folder_is_read_again_when_it_changes() {
+        let (lib, engine) = library("memos-packs");
+        let packs = lib.0.join(PACKS_DIR);
+        std::fs::create_dir_all(&packs).expect("packs dir");
+        assert!(engine.packs().is_empty(), "no packs to begin with");
+
+        std::fs::write(
+            packs.join("travel.json"),
+            r#"{"name":"Travel","licence":"CC0-1.0","keywords":[{"keyword":"japan","when":{"folder_contains":"Japan"}}]}"#,
+        )
+        .expect("write pack");
+        let listed = engine.packs();
+        assert_eq!(listed.len(), 1, "the pack that arrived is listed");
+        assert!(Arc::ptr_eq(&listed, &engine.packs()), "and the folder is not read again");
+
+        std::fs::write(
+            packs.join("food.json"),
+            r#"{"name":"Food","licence":"CC0-1.0","keywords":[{"keyword":"bread","when":{"folder_contains":"Bakery"}}]}"#,
+        )
+        .expect("write second pack");
+        let listed = engine.packs();
+        assert_eq!(listed.len(), 2, "a second pack is noticed without a change to the library");
+        assert!(Arc::ptr_eq(&listed, &engine.packs()), "and then the folder is stable again");
+    }
+
+    /// The window that shows the change log paints every frame, and reading the log flushes it and
+    /// parses every record in it to show sixty rows. It is remembered until an operation moves the
+    /// revision.
+    #[test]
+    fn the_change_log_is_read_once_while_nothing_changes() {
+        let (_lib, mut engine) = library("memos-history");
+        assert!(engine.history(10).expect("history").is_empty(), "a new library has no changes");
+
+        engine.create_collection("Harbour").expect("collection");
+        let entries = engine.history(10).expect("history");
+        assert_eq!(entries.len(), 1, "the collection is a change");
+        assert!(
+            Arc::ptr_eq(&entries, &engine.history(10).expect("history")),
+            "a second frame does not read the log again"
+        );
+        assert!(
+            !Arc::ptr_eq(&entries, &engine.history(5).expect("history")),
+            "another depth is another question"
+        );
+
+        engine.create_collection("Quay").expect("collection");
+        let after = engine.history(10).expect("history");
+        assert_eq!(after.len(), 2, "a change is in the answer, not behind it");
+        assert!(!Arc::ptr_eq(&entries, &after), "and it is not the answer from before it");
+    }
+
     fn library(name: &str) -> (Temp, Engine) {
         let temp = Temp::new(name);
         let engine = Engine::open(&temp.0).expect("open");
@@ -5898,11 +6066,18 @@ mod tests {
         assert_eq!(brighton.len(), 2);
         // Zoomed right out the two hemisphere photos are still separate dots, but the count is stable.
         assert_eq!(engine.places(0).iter().map(sortlens_geo::Cluster::len).sum::<usize>(), 3);
-        // The same call twice is the same answer, which is what keeps dots from jumping between frames.
+        // The same call twice is the same answer, which is what keeps dots from jumping between frames —
+        // and the same allocation, so clustering happened once: the map asks on every frame.
+        let city = engine.places(6);
         assert_eq!(
-            engine.places(6).iter().map(|c| (c.cell, c.len())).collect::<Vec<_>>(),
+            city.iter().map(|c| (c.cell, c.len())).collect::<Vec<_>>(),
             engine.places(6).iter().map(|c| (c.cell, c.len())).collect::<Vec<_>>()
         );
+        assert!(Arc::ptr_eq(&city, &engine.places(6)), "the dots are clustered once per zoom");
+        assert!(!Arc::ptr_eq(&city, &engine.places(7)), "another zoom is another cluster");
+        let ids: Vec<PhotoId> = engine.all_photos().iter().map(|photo| photo.id).collect();
+        engine.rate(&ids[..1], 5).expect("rate");
+        assert!(!Arc::ptr_eq(&city, &engine.places(6)), "a change clusters again");
     }
 
     /// Measuring the library stores one score per photo, as a single undoable change.
