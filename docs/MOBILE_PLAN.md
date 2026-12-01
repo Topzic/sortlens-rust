@@ -2181,8 +2181,43 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     run (`ANDROID_NDK_HOME` unset, no `aarch64-linux-android-clang`), `cargo xtask deny` reports `cargo-deny`
     not installed, and no screenshot/simulator gesture pass was taken. Still M7's: the Map/Satellite/Hybrid
     style menu — it needs imagery to switch to, so it lands with the consent-gated online tiles and their own
-    credit — and the handoff's screen-space clustering (75-point cells over the visible region, debounced as
-    the camera moves), then the real-device pass.
+    credit — and the handoff's screen-space clustering, which the next entry lands, then the real-device
+    pass.
+  - **Progress (2026-11-30, M7's screen-space clustering): the map's pins group into the handoff's
+    75-point cells, and a merged pin opens its cluster sheet.**
+    The audit above is the reference: `ios-app/src/utils/mapClustering.ts` buckets markers into 75-point cells
+    of the visible canvas (`CLUSTER_PX`), drops points more than two cells outside it, averages each cell into
+    its pin, sorts densest first and keeps `MAX_MARKERS` (80), clamping the cell to sixteen points; `places.tsx`
+    opens the viewer straight from a one-image marker and its `ClusterSheet` — the count over the coordinate the
+    cluster's images average to, then those images in three columns — from any other, and debounces the regroup
+    by 180 ms after `onRegionChangeComplete`. `crates/ui/src/places.rs` now holds the arithmetic: `CLUSTER_PX`,
+    `MAX_MARKERS`, `ScreenCluster` and `screen_clusters(points, size, cell, most)`, the handoff's bucket sort
+    over canvas pixels with its sixteen-point cell floor, its two-cell off-canvas guard and its densest-first
+    cap, tie-broken by the earliest member so the same points always give the same pins in the same order.
+    `phone_places_map` projects the page's rows through the camera it already has and clusters them every
+    frame — which is what makes the grouping follow a pinch or a drag — paints the summed count on a pin sized
+    by `places::pin_radius`, and names it `Map pin: {title}, {count}` for one place or
+    `Map pin: {photos} in {places} places` for several. A one-place pin still opens that place's row; a merged
+    pin sets the new `UiState::phone_map_cluster` (`PhoneMapCluster { centre, photos }`), and the page paints
+    the handoff's sheet under the map: the count, `places::coordinate_label` of the mean coordinate, the
+    photographs in the same three-column grid, and a `Done` row. Back closes the sheet before the place and
+    before the page, a one-place pin or a row tap clears it, and every place the page already forgot its camera
+    (opening, closing, growing past the phone, a photograph opening the viewer) now forgets the sheet too. The
+    merged pin's photograph list is kept rather than re-derived: the grouping follows the camera, and a sheet
+    that changed under a pan would not be the sheet the person opened.
+    Tests: `pins_in_one_screen_cell_are_one_pin_at_their_average`, `a_frame_draws_the_densest_eighty_pins_and_no_more`
+    (cap, densest first, stable order) and `a_point_far_outside_the_canvas_makes_no_pin` (the off-canvas guard and
+    the sixteen-point floor) pin the arithmetic. `the_phones_places_map_groups_pins_as_its_camera_moves` first
+    failed on the page's single pin per place: it now opens the page on a fitted view of two towns and reads
+    `in 2 pin(s)`, sets the camera to zoom 6 and reads `in 1 pin(s)` with `Map pin: 3 photos in 2 places`, taps
+    that pin and reads the sheet's `3 photos`, all three file names and the `50.82N 0.31E` average, closes it
+    with back, then taps `Show all places` and reads the two pins again.
+    Gates: all 367 `sortlens-ui` tests, `cargo fmt --all -- --check`, workspace `cargo clippy --workspace --all-targets
+    -- -D warnings`, the full `cargo xtask ci` (workspace tests plus layers, roots, assets, version, attribution, a11y,
+    docs, templates and workflows), `cargo xtask snapshot` (five CLI golden outputs) and `cargo xtask mobile ios` are
+    clean; `cargo xtask mobile android` still cannot run (`ANDROID_NDK_HOME` unset, no `aarch64-linux-android-clang`),
+    `cargo xtask deny` still cannot run (`cargo-deny` is not installed), and no screenshot or simulator gesture pass was
+    taken — the new test drives the real shell tree, which is interaction evidence, not a screen recording.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
@@ -2263,10 +2298,13 @@ screens that stand the bar down, not the reference's persistent tab strip, and b
 catalog. **M7's map canvas landed 2026-11-30** (the M7 progress above): the Places page now opens on
 the shipped land with one pin per place, credited and offline, and a pin opens that place's photographs.
 **Its camera landed the same day** (the camera progress above): the canvas pans with the finger, pinches
-deeper, and `Show all places` returns to the fitted view. Next in dependency order is **M7's third
-slice** — the Map/Satellite/Hybrid style menu, which needs the consent-gated online tiles to have a
-style to switch to, and the handoff's screen-space reclustering as the camera moves — while M8's
-transport and credential storage follow it. The on-device M4/M6/M7 pass is still owed:
+deeper, and `Show all places` returns to the fitted view. **Its screen-space clustering landed the same
+day** (the clustering progress above): the pins are the handoff's 75-point cells, capped at 80 densest
+first and regrouped as the camera moves, and a pin holding more than one place opens the handoff's
+cluster sheet under the map. Next in dependency order is **M7's remaining slice** — the
+Map/Satellite/Hybrid style menu, which has no imagery to switch to until the consent-gated online tiles
+and their own credit land, so the tiles come first — while M8's transport and credential storage follow
+it. The on-device M4/M6/M7 pass is still owed:
 `xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
 simulator, so this tick could not do it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed

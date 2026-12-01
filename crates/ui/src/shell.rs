@@ -1399,6 +1399,14 @@ pub struct UiState {
     /// stable across frames while a cluster's members are re-derived every frame; `None` is the
     /// closed list with every row showing only its count.
     pub phone_place: Option<sortlens_geo::LatLon>,
+    /// The pin the Places map has open when that pin stands for more than one place, holding the
+    /// photographs behind it and the coordinate the sheet names them from.
+    ///
+    /// A single-place pin opens its row instead ([`Self::phone_place`]), the way the handoff opens the
+    /// viewer straight from a one-photo marker; only a merged pin has a sheet of its own. The list is
+    /// kept rather than re-derived because the map's grouping follows the camera, and a sheet that
+    /// changed its photographs under a pan would not be the sheet the person opened.
+    pub phone_map_cluster: Option<PhoneMapCluster>,
     /// Where the phone's Places map is looking, once a finger has moved it away from the fitted view.
     /// `None` is the page's own fitted centre over the places it lists, which is where Locate and a
     /// fresh page put it.
@@ -1597,6 +1605,7 @@ impl UiState {
             phone_search: false,
             phone_albums: false,
             phone_places: false,
+            phone_map_cluster: None,
             phone_stats: false,
             phone_place: None,
             phone_map_centre: None,
@@ -1960,6 +1969,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.view = View::Library;
         state.phone_places = true;
         state.phone_place = None;
+        state.phone_map_cluster = None;
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
     }
@@ -1979,6 +1989,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_stats = false;
         state.phone_selection_page = None;
         state.phone_place = None;
+        state.phone_map_cluster = None;
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
     }
@@ -2442,7 +2453,11 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
         return true;
     }
     // The Places page's open place is its own sheet: back leaves the place's photographs before it
-    // leaves the page, the way the handoff's cluster sheet closes over its map.
+    // leaves the page, the way the handoff's cluster sheet closes over its map. A merged pin's sheet
+    // is the same kind of surface, so it closes first.
+    if state.phone_places && state.phone_map_cluster.take().is_some() {
+        return true;
+    }
     if state.phone_places && state.phone_place.take().is_some() {
         return true;
     }
@@ -9381,6 +9396,7 @@ fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
     if view == View::Places && state.narrow {
         state.phone_places = true;
         state.phone_place = None;
+        state.phone_map_cluster = None;
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
         return true;
@@ -16548,6 +16564,20 @@ struct PhoneMapCamera {
     zoom: Option<f64>,
 }
 
+/// A pin on the phone's map that stands for more than one place.
+///
+/// `places.tsx` makes the same distinction: a marker holding one image opens the viewer on it, and a
+/// marker holding several opens its `ClusterSheet` — the cluster's count over the coordinate its
+/// images average to, and then those images. This is that sheet's content, held where the page can
+/// paint it under the map.
+#[derive(Debug, Clone)]
+pub struct PhoneMapCluster {
+    /// Where the sheet says the photographs were taken: the mean of the places the pin groups.
+    pub centre: sortlens_geo::LatLon,
+    /// The photographs behind the pin, in the page's own order.
+    pub photos: Vec<PhotoId>,
+}
+
 /// One row of the phone's Places page: the photographs that share a cell at PHONE_PLACES_ZOOM.
 struct PhonePlace {
     /// Where the cluster's photographs average out to — the handoff's cluster centre, and the row's
@@ -16564,8 +16594,10 @@ struct PhonePlace {
 /// The handoff's places.tsx is a full-screen server map whose clustering groups its images into
 /// 75-point cells, whose pins carry a cover thumbnail and a count (54 points for one photograph, 62
 /// for a cluster, capped at 99+), and whose multi-photo pin opens a sheet of the cluster's
-/// photographs. The phone keeps the grouping and the sheet and drops the map canvas: the desktop map
-/// on a 402-point screen is its own footer, style menu and consent dialog against a strip of glass.
+/// photographs. The phone keeps all three: its own offline canvas (the shipped land, no network
+/// request), the same screen-space grouping over that canvas, and the cluster sheet under it, rather
+/// than the desktop map's footer, style menu and consent dialog against a strip of glass on a
+/// 402-point screen.
 /// A row is a place; a tap opens that place's photographs in three columns; a photograph opens the
 /// viewer. The page is reached through More's Places destination and stands the shell down like
 /// every other phone page.
@@ -16574,13 +16606,16 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         return;
     }
     let mut open = state.phone_places;
-    let mut selected = state.phone_place;
-    let mut opened = None;
     // The camera is the page's to keep while it is up and the page's to forget when it closes, so a
     // reopened Places starts on the fitted view again.
-    let mut camera = PhoneMapCamera {
-        centre: state.phone_map_centre,
-        zoom: state.phone_map_zoom,
+    let mut page = PhonePlacesPageState {
+        selected: state.phone_place,
+        opened: None,
+        camera: PhoneMapCamera {
+            centre: state.phone_map_centre,
+            zoom: state.phone_map_zoom,
+        },
+        cluster: state.phone_map_cluster.take(),
     };
     // The names are read before the page paints: the body closes over the rows, and a gazetteer read
     // inside it would borrow the state that dialog_page already holds.
@@ -16598,27 +16633,29 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         .collect();
     // A library that changed under the page can leave the open centre gone: the page then lists
     // every place closed rather than claiming an open one with no row to close.
-    if selected.is_some_and(|centre| !rows.iter().any(|row| row.centre == centre)) {
-        selected = None;
+    if page.selected.is_some_and(|centre| !rows.iter().any(|row| row.centre == centre)) {
+        page.selected = None;
     }
     dialog_page(ui, t, tl!("Places"), "phone_places", &mut open, |ui| {
-        places_page_body(ui, t, engine, thumbs, &rows, &mut selected, &mut opened, &mut camera);
+        places_page_body(ui, t, engine, thumbs, &rows, &mut page);
     });
     state.phone_places = open;
-    state.phone_place = if open { selected } else { None };
+    state.phone_place = if open { page.selected } else { None };
+    state.phone_map_cluster = if open { page.cluster } else { None };
     if open {
-        state.phone_map_centre = camera.centre;
-        state.phone_map_zoom = camera.zoom;
+        state.phone_map_centre = page.camera.centre;
+        state.phone_map_zoom = page.camera.zoom;
     } else {
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
     }
-    if let Some(id) = opened {
+    if let Some(id) = page.opened {
         // A photograph is why the page exists: tapping one closes the page and opens the viewer on
         // it, the way the handoff's cluster sheet pushes the viewer over the map.
         state.selection.replace(id);
         state.phone_places = false;
         state.phone_place = None;
+        state.phone_map_cluster = None;
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
         open_detail(state);
@@ -16855,16 +16892,27 @@ fn phone_stats_rank(ui: &mut Ui, t: &Tokens, rows: &[sortlens_engine::InsightRow
     }
 }
 
-/// The Places page's body: one row per place, and the open place's photographs under it.
+/// The Places page's live state while a frame paints it.
+///
+/// Four answers the page keeps between frames: the place a row or a single-place pin opened, the
+/// photograph a thumbnail opened (which hands the page over to the viewer), the camera the gestures
+/// left, and the cluster sheet a merged pin opened.
+struct PhonePlacesPageState {
+    selected: Option<sortlens_geo::LatLon>,
+    opened: Option<PhotoId>,
+    camera: PhoneMapCamera,
+    cluster: Option<PhoneMapCluster>,
+}
+
+/// The Places page's body: the map, the cluster sheet, one row per place, and the open place's
+/// photographs under it.
 fn places_page_body(
     ui: &mut Ui,
     t: &Tokens,
     engine: &Engine,
     thumbs: &mut Thumbnails,
     rows: &[PhonePlace],
-    selected: &mut Option<sortlens_geo::LatLon>,
-    opened: &mut Option<PhotoId>,
-    camera: &mut PhoneMapCamera,
+    page: &mut PhonePlacesPageState,
 ) {
     if rows.is_empty() {
         ui.add_space(36.0);
@@ -16883,14 +16931,38 @@ fn places_page_body(
     }
     ui.label(RichText::new(photos_sentence(engine.geotagged())).size(13.0).color(t.text_muted));
     ui.add_space(8.0);
-    phone_places_map(ui, t, engine.geotagged(), rows, selected, camera);
+    phone_places_map(
+        ui,
+        t,
+        engine.geotagged(),
+        rows,
+        &mut page.selected,
+        &mut page.camera,
+        &mut page.cluster,
+    );
     ui.add_space(10.0);
+    // The handoff's `ClusterSheet`, under the map rather than over it: a merged pin's count, the
+    // coordinate its places average to, then its photographs in the same three columns a place's
+    // row lays out. Tapping the pin again, the sheet's own `Done` row, or back closes it.
+    if let Some(open) = page.cluster.as_ref() {
+        let coordinates = places::coordinate_label(open.centre);
+        ui.label(RichText::new(photos_sentence(open.photos.len())).size(13.0).strong().color(t.text));
+        let line = ui.label(RichText::new(&coordinates).size(10.5).color(t.text_faint));
+        a11y::announce(ui, &line, &coordinates);
+        ui.add_space(6.0);
+        places_grid(ui, t, engine, thumbs, &open.photos, &mut page.opened);
+        ui.add_space(4.0);
+        if nav_row(ui, t, crate::icons::Icon::Close, tl!("Done"), "", false).clicked() {
+            page.cluster = None;
+        }
+        ui.add_space(6.0);
+    }
     for row in rows {
         let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
         let count = photos_sentence(row.members.len());
-        let expanded = *selected == Some(row.centre);
+        let expanded = page.selected == Some(row.centre);
         if nav_row(ui, t, crate::icons::Icon::Pin, &title, &count, expanded).clicked() {
-            *selected = if expanded { None } else { Some(row.centre) };
+            page.selected = if expanded { None } else { Some(row.centre) };
         }
         if !expanded {
             continue;
@@ -16903,7 +16975,7 @@ fn places_page_body(
             let line = ui.label(RichText::new(&coordinates).size(10.5).color(t.text_faint));
             a11y::announce(ui, &line, &coordinates);
         }
-        places_grid(ui, t, engine, thumbs, &row.members, opened);
+        places_grid(ui, t, engine, thumbs, &row.members, &mut page.opened);
         ui.add_space(10.0);
     }
 }
@@ -16938,15 +17010,20 @@ fn phone_map_camera(centre: sortlens_geo::LatLon, zoom: f64, delta: Vec2, pinch:
     }
 }
 
-/// The phone's Places map: the shipped land under one pin per place.
+/// The phone's Places map: the shipped land under the handoff's screen-space cluster pins.
 ///
-/// The handoff's `places.tsx` is a screen-space cluster map over network tiles. This page starts
-/// with what the phone's own engine can draw: the Natural Earth land and coastline the desktop's
-/// map falls back to, credited every frame, with one pin per place the page's rows already list, so
-/// a pin and a row cannot disagree about where a photograph was taken. A pin is a 44-point control
-/// named for its place and count, and a tap opens what the row would. The canvas pans under a drag,
-/// pinches deeper, and Locate returns the fitted view; the consent-gated online tiles and the
-/// Map/Satellite/Hybrid style menu are M7's later slice, so this canvas requests nothing.
+/// The handoff's `places.tsx` is a screen-space cluster map over network tiles: `mapClustering.ts`
+/// groups its markers into 75-point cells of the visible canvas, keeps at most 80 of them densest
+/// first, and gives each marker a count badge over a cover, opening the cluster's sheet when the
+/// marker holds more than one image. This page starts with what the phone's own engine can draw —
+/// the Natural Earth land and coastline the desktop's map falls back to, credited every frame — and
+/// puts the page's own places through the same clustering, so a person who pinches out sees two
+/// towns become one pin with their photographs added, and pinching back in takes them apart again.
+/// A pin standing for one place opens that place's row; a pin standing for several opens the
+/// handoff's cluster sheet, naming the count and the coordinate its places average to. The canvas
+/// pans under a drag, pinches deeper, and Locate returns the fitted view; the consent-gated online
+/// tiles and the Map/Satellite/Hybrid style menu are M7's later slice, so this canvas requests
+/// nothing.
 fn phone_places_map(
     ui: &mut Ui,
     t: &Tokens,
@@ -16954,6 +17031,7 @@ fn phone_places_map(
     rows: &[PhonePlace],
     selected: &mut Option<sortlens_geo::LatLon>,
     camera: &mut PhoneMapCamera,
+    cluster: &mut Option<PhoneMapCluster>,
 ) {
     let centres: Vec<sortlens_geo::LatLon> = rows.iter().map(|row| row.centre).collect();
     let Some(fitted_centre) = sortlens_geo::coastline::bounds_centre(&centres) else {
@@ -17011,19 +17089,29 @@ fn phone_places_map(
             (f64::from(rect.height()) / 2.0 + (world.y - centre_world.y) * scale) as f32,
         ))
     };
-    let mut dots: Vec<places::Dot> = Vec::new();
+    // The page's places in canvas pixels, remembered by row so a pin knows which places it groups.
+    let mut points: Vec<(f32, f32)> = Vec::new();
+    let mut point_rows: Vec<usize> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        let Some((x, y)) = to_local(row.centre) else {
+        let Some(at) = to_local(row.centre) else {
             continue;
         };
-        if !(0.0..=rect.width()).contains(&x) || !(0.0..=rect.height()).contains(&y) {
+        points.push(at);
+        point_rows.push(index);
+    }
+    // `mapClustering.ts`: 75-point cells over the canvas, densest first, at most 80 pins. The
+    // grouping is recomputed from the camera every frame, which is what makes it follow a pinch.
+    let groups = places::screen_clusters(&points, (rect.width(), rect.height()), places::CLUSTER_PX, places::MAX_MARKERS);
+    let mut pinned: Vec<(egui::Pos2, Vec<usize>)> = Vec::new();
+    for group in &groups {
+        let at = rect.min + vec2(group.at.0, group.at.1);
+        // A cell whose average falls off the canvas is a pin nobody could reach; the handoff's map
+        // clips those away too.
+        if !rect.contains(at) {
             continue;
         }
-        dots.push(places::Dot {
-            cluster: index,
-            at: (x, y),
-            radius: places::pin_radius(row.members.len()),
-        });
+        let members: Vec<usize> = group.members.iter().map(|&point| point_rows[point]).collect();
+        pinned.push((at, members));
     }
     a11y::label_widget(
         ui,
@@ -17032,39 +17120,62 @@ fn phone_places_map(
         &format!(
             "Map of {located} photo(s) with a location, in {} pin(s) at zoom {zoom_f:.1}; \
              drag to pan, pinch to zoom, and tap a pin to see its photos.",
-            dots.len()
+            pinned.len()
         ),
         false,
     );
 
-    for dot in &dots {
-        let row = &rows[dot.cluster];
-        let at = rect.min + vec2(dot.at.0, dot.at.1);
+    for (at, members) in &pinned {
+        let photos: usize = members.iter().map(|&row| rows[row].members.len()).sum();
         // A fingertip is about 44 points wide: the disc may be smaller than its own control, and the
         // hit rectangle is not the circle, so a pin at the map's edge is still reachable.
-        let hit = Rect::from_center_size(at, Vec2::splat(44.0));
+        let hit = Rect::from_center_size(*at, Vec2::splat(44.0));
+        // The pin is named by its first place, not by its order in the frame, so a camera move that
+        // changes which pin is densest does not hand a hover to a different pin.
         let pin = ui
-            .interact(hit, ui.scope_id().with(("phone_place_pin", dot.cluster)), Sense::click())
+            .interact(hit, ui.scope_id().with(("phone_place_pin", members[0])), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let count = photos_sentence(row.members.len());
-        let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
-        painter.circle_filled(at, dot.radius.max(12.0), t.accent);
-        painter.text(
-            at,
-            Align2::CENTER_CENTER,
-            format_count(row.members.len() as u64),
-            t.font(11.0),
-            t.accent_fg,
-        );
+        painter.circle_filled(*at, places::pin_radius(photos).max(12.0), t.accent);
+        painter.text(*at, Align2::CENTER_CENTER, format_count(photos as u64), t.font(11.0), t.accent_fg);
+        if let [row] = members.as_slice() {
+            // One place in the cell: the pin is that row's control, named for the place and count.
+            let row = &rows[*row];
+            let count = photos_sentence(row.members.len());
+            let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
+            a11y::label_widget(
+                ui,
+                &pin,
+                egui::Role::Button,
+                &format!("Map pin: {title}, {count}"),
+                *selected == Some(row.centre),
+            );
+            if pin.clicked() {
+                *selected = if *selected == Some(row.centre) { None } else { Some(row.centre) };
+                *cluster = None;
+            }
+            continue;
+        }
+        // Several places in one cell: the pin names what it holds, and a tap opens the sheet of the
+        // photographs behind it — the handoff's multi-image marker over its `ClusterSheet`.
+        let photos_behind: Vec<PhotoId> = members.iter().flat_map(|&row| rows[row].members.iter().copied()).collect();
+        let open = cluster.as_ref().is_some_and(|open| open.photos == photos_behind);
         a11y::label_widget(
             ui,
             &pin,
             egui::Role::Button,
-            &format!("Map pin: {title}, {count}"),
-            *selected == Some(row.centre),
+            &format!("Map pin: {} in {} places", photos_sentence(photos_behind.len()), members.len()),
+            open,
         );
         if pin.clicked() {
-            *selected = if *selected == Some(row.centre) { None } else { Some(row.centre) };
+            *cluster = if open {
+                None
+            } else {
+                Some(PhoneMapCluster {
+                    centre: phone_merged_pin_centre(rows, members),
+                    photos: photos_behind,
+                })
+            };
+            *selected = None;
         }
     }
 
@@ -17094,6 +17205,22 @@ fn phone_places_map(
     ui.add_space(2.0);
     let credit = ui.label(RichText::new(sortlens_geo::land::CREDIT).size(9.5).color(t.text_muted));
     a11y::announce(ui, &credit, sortlens_geo::land::CREDIT);
+}
+
+/// The mean of the places a merged pin groups: the coordinate its sheet prints.
+///
+/// The handoff averages its cluster the same way — latitude and longitude separately over its images
+/// — so a pin over two towns says where between them its photographs were taken rather than
+/// borrowing one town's name for the other's pictures.
+fn phone_merged_pin_centre(rows: &[PhonePlace], members: &[usize]) -> sortlens_geo::LatLon {
+    let (mut lat, mut lon) = (0.0, 0.0);
+    for &index in members {
+        lat += rows[index].centre.lat;
+        lon += rows[index].centre.lon;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let count = members.len().max(1) as f64;
+    sortlens_geo::LatLon::new(lat / count, lon / count).unwrap_or(rows[members[0]].centre)
 }
 
 /// One place's photographs: three columns of square thumbnails, as the handoff's cluster sheet lays
@@ -21003,9 +21130,9 @@ mod tests {
     /// The phone's Places page lists the places the desktop map would cluster, opens one place's
     /// photographs, and opens a photograph in the viewer.
     ///
-    /// The handoff's places.tsx is the reference: its clustering groups the map's pins into
-    /// screen-space cells, and a cluster's sheet lists the photographs that share one. A phone here
-    /// has no map viewport to cluster against, so the page groups at one town-scale zoom; what a
+    /// The handoff's places.tsx is the reference: a marker opens its place's photographs, and a
+    /// photograph opens the viewer. The page's rows still group at one town-scale zoom, and the
+    /// canvas groups those rows again in screen space (the clustering test beside this one); what a
     /// person reads — and what this test reads — is the same either way: a place by name or
     /// coordinate, with how many photographs it holds.
     #[test]
@@ -21218,6 +21345,139 @@ mod tests {
             "its photographs list under the map: {:?}",
             spoken_labels(&expanded)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Places map groups its pins in screen space, the way the handoff's clustering does.
+    ///
+    /// `mapClustering.ts` buckets markers into 75-point cells of the visible canvas, caps a frame at
+    /// 80 markers densest first, and gives a marker of several images the `ClusterSheet` rather than
+    /// the viewer. This test reads that behaviour from the canvas: two towns are two pins on the
+    /// fitted view, one pin once the camera is shallow enough for one cell, and that pin opens a sheet
+    /// listing both places' photographs under the coordinate they average to. Back closes the sheet
+    /// before the page, and Locate puts the fitted view — and the two pins — back.
+    #[test]
+    fn the_phones_places_map_groups_pins_as_its_camera_moves() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-clusters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places-clusters");
+        // Brighton and a town 0.9 degrees east: two cells at the page's own town-scale zoom (9), so
+        // two rows and two places, and close enough that a shallow camera puts them in one pin cell.
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("EAST_1.jpg", 50.8200, 0.7628),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.places(PHONE_PLACES_ZOOM).len(), 2, "the two towns are two places");
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+
+        /// The canvas's spoken label, which names how many pins the frame drew.
+        fn canvas(output: &egui::FullOutput) -> String {
+            spoken_labels(output)
+                .into_iter()
+                .find(|line| line.starts_with("Map of 3 photo(s) with a location"))
+                .unwrap_or_else(|| panic!("the page paints the map: {:?}", spoken_labels(output)))
+        }
+
+        // The fitted view holds both towns apart: two rows, two pins.
+        let fitted = canvas(&page);
+        assert!(fitted.contains("in 2 pin(s)"), "one pin per place: {fitted}");
+        assert!(says(&page, "Map pin: Brighton, 2 photos"), "{:?}", spoken_labels(&page));
+        assert!(says(&page, "Map pin: 50.82N 0.76E, 1 photo"), "{:?}", spoken_labels(&page));
+
+        // Two zoom levels shallower, the towns fall in one 75-point cell: one pin for both.
+        state.phone_map_zoom = Some(6.0);
+        let (merged, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let grouped = canvas(&merged);
+        assert!(grouped.contains("in 1 pin(s)"), "the two towns share a cell: {grouped}");
+        assert!(
+            says(&merged, "Map pin: 3 photos in 2 places"),
+            "the merged pin speaks for both places: {:?}",
+            spoken_labels(&merged)
+        );
+        assert!(
+            !says(&merged, "Map pin: Brighton, 2 photos"),
+            "and it is not one place's pin: {:?}",
+            spoken_labels(&merged)
+        );
+
+        // The merged pin opens the handoff's cluster sheet: both places' photographs, one count.
+        let pin = middle(&merged, "Map pin: 3 photos in 2 places");
+        let (sheet, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, pin);
+        assert!(state.phone_map_cluster.is_some(), "the pin opens the cluster's sheet");
+        assert!(state.phone_place.is_none(), "and not one place's row");
+        assert!(
+            says(&sheet, "3 photos"),
+            "the sheet counts the cluster: {:?}",
+            spoken_labels(&sheet)
+        );
+        for name in ["BRIGHTON_1.jpg", "BRIGHTON_2.jpg", "EAST_1.jpg"] {
+            assert!(says(&sheet, name), "{name} is in the sheet: {:?}", spoken_labels(&sheet));
+        }
+        assert!(
+            says(&sheet, "50.82N 0.31E"),
+            "the sheet names the coordinate its places average to: {:?}",
+            spoken_labels(&sheet)
+        );
+
+        // Back closes the sheet before the page, the way the handoff's sheet closes over its map.
+        let escape = vec![
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let (closed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape);
+        assert!(state.phone_places, "the page is still up");
+        assert!(state.phone_map_cluster.is_none(), "the sheet closed");
+        assert!(!says(&closed, "EAST_1.jpg"), "its photographs went with it");
+
+        // Locate fits the library's places again: the camera is the page's, and so is the grouping.
+        let (home, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&closed, "Show all places"));
+        let fitted = canvas(&home);
+        assert!(fitted.contains("in 2 pin(s)"), "the pins come apart again: {fitted}");
+        assert!(says(&home, "Map pin: Brighton, 2 photos"), "{:?}", spoken_labels(&home));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

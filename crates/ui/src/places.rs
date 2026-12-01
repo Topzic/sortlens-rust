@@ -596,6 +596,76 @@ pub fn dots(clusters: &[sortlens_geo::Cluster], project: impl Fn(LatLon) -> Opti
     dots
 }
 
+/// The handoff's `CLUSTER_PX`: pins whose projections fall in the same 75-point cell are one pin.
+///
+/// `mapClustering.ts` groups its markers in *screen* space rather than by any zoom level, so the
+/// grouping follows the camera: the same two towns are two pins in the fitted view and one pin once a
+/// person pinches out. That is the behaviour this page borrows.
+pub const CLUSTER_PX: f32 = 75.0;
+
+/// The handoff's `MAX_MARKERS`: one frame draws at most this many pins, the densest first.
+pub const MAX_MARKERS: usize = 80;
+
+/// One screen-space cell of the phone map's pins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenCluster {
+    /// Where the cell's points average out to, in canvas pixels: the handoff's cluster centre.
+    pub at: (f32, f32),
+    /// The indices of the input points this cell holds, in their original order.
+    pub members: Vec<usize>,
+}
+
+/// Group canvas points into the handoff's screen-space cells.
+///
+/// `clusterMapImages` is an O(n) bucket sort, not a pairwise scan: each point is projected to canvas
+/// pixels, points more than two cells outside the canvas are dropped, and the rest are filed under
+/// `floor(x / cell), floor(y / cell)`. A cell's members average into its pin's position; the pins are
+/// sorted densest first and trimmed to `most`, so a library with hundreds of pins draws the ones that
+/// stand for the most photographs. The sort breaks ties by the earliest member, so the same points
+/// always produce the same pins in the same order.
+///
+/// A `cell` narrower than sixteen points is widened to sixteen: the handoff clamps it, because a
+/// smaller cell would put one photograph per pin and never group anything.
+pub fn screen_clusters(points: &[(f32, f32)], size: (f32, f32), cell: f32, most: usize) -> Vec<ScreenCluster> {
+    let cell = cell.max(16.0);
+    if points.is_empty() || size.0 <= 0.0 || size.1 <= 0.0 || most == 0 {
+        return Vec::new();
+    }
+    // A `BTreeMap` rather than the handoff's insertion-ordered `Map`: the output is sorted below
+    // anyway, and ordering the buckets here makes that sort's tie-break the only thing that decides.
+    let mut buckets: std::collections::BTreeMap<(i32, i32), Vec<usize>> = std::collections::BTreeMap::new();
+    for (index, &(x, y)) in points.iter().enumerate() {
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        if x < -cell * 2.0 || y < -cell * 2.0 || x > size.0 + cell * 2.0 || y > size.1 + cell * 2.0 {
+            continue;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let key = ((x / cell).floor() as i32, (y / cell).floor() as i32);
+        buckets.entry(key).or_default().push(index);
+    }
+    let mut clusters: Vec<ScreenCluster> = buckets
+        .into_values()
+        .map(|members| {
+            let mut sum = (0.0_f32, 0.0_f32);
+            for &index in &members {
+                sum.0 += points[index].0;
+                sum.1 += points[index].1;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let n = members.len() as f32;
+            ScreenCluster {
+                at: (sum.0 / n, sum.1 / n),
+                members,
+            }
+        })
+        .collect();
+    clusters.sort_by(|a, b| b.members.len().cmp(&a.members.len()).then(a.members[0].cmp(&b.members[0])));
+    clusters.truncate(most);
+    clusters
+}
+
 /// Which dot a point landed on, if any.
 ///
 /// Every dot within reach is a candidate and the **largest** wins, not the nearest: where a big dot overhangs a small
@@ -1314,6 +1384,55 @@ mod tests {
         assert_eq!(clusters[dots[0].cluster].members.len(), 2);
         let hit = dot_at(&dots, dots[0].at).expect("its own centre");
         assert_eq!(clusters[dots[hit].cluster].members, vec![PhotoId(2), PhotoId(3)]);
+    }
+
+    /// Two pins inside one 75-point cell are one pin at their average, and a third cell away is another.
+    ///
+    /// This is the handoff's `clusterMapImages`: a bucket sort over canvas pixels, not a merge by zoom.
+    #[test]
+    fn pins_in_one_screen_cell_are_one_pin_at_their_average() {
+        let points = [(10.0, 10.0), (60.0, 50.0), (200.0, 10.0)];
+        let clusters = screen_clusters(&points, (400.0, 300.0), CLUSTER_PX, MAX_MARKERS);
+        assert_eq!(clusters.len(), 2, "the first two share a cell, the third does not");
+        assert_eq!(clusters[0].members, vec![0, 1], "the cell holds both, in input order");
+        assert_eq!(clusters[0].at, (35.0, 30.0), "the pin sits at their average");
+        assert_eq!(clusters[1].members, vec![2]);
+    }
+
+    /// A library with more pins than the handoff draws keeps the densest, and the order is stable.
+    #[test]
+    fn a_frame_draws_the_densest_eighty_pins_and_no_more() {
+        // One hundred cells far apart, plus two extra points sharing the first point's cell.
+        let mut points = Vec::new();
+        for step in 0..100_u16 {
+            points.push((f32::from(step) * CLUSTER_PX, 0.0));
+        }
+        points.push((4.0, 4.0));
+        points.push((8.0, 8.0));
+        let clusters = screen_clusters(&points, (8_000.0, 8_000.0), CLUSTER_PX, MAX_MARKERS);
+        assert_eq!(clusters.len(), MAX_MARKERS, "the cap holds");
+        assert_eq!(clusters[0].members.len(), 3, "the densest cell comes first");
+        assert!(clusters[0].members.contains(&0), "and it is the one the two extra points joined");
+        assert_eq!(
+            screen_clusters(&points, (8_000.0, 8_000.0), CLUSTER_PX, MAX_MARKERS),
+            clusters,
+            "the same points give the same pins in the same order"
+        );
+    }
+
+    /// A point far outside the canvas makes no pin; one just past the edge still joins its neighbour.
+    #[test]
+    fn a_point_far_outside_the_canvas_makes_no_pin() {
+        // `-400` is more than two 75-point cells left of a 400-point canvas, so the handoff's guard
+        // drops it; `405` overhangs the right edge by five points and still joins the cell at `390`.
+        let points = [(-400.0, 10.0), (10.0, 10.0), (390.0, 10.0), (405.0, 12.0)];
+        let clusters = screen_clusters(&points, (400.0, 300.0), CLUSTER_PX, MAX_MARKERS);
+        assert_eq!(clusters.len(), 2, "the far-left point makes no pin");
+        assert_eq!(clusters[0].members, vec![2, 3], "the overhang joins its neighbour, densest first");
+        assert_eq!(clusters[1].members, vec![1]);
+        // A cell narrower than sixteen points is widened to sixteen, as the handoff clamps it.
+        let widened = screen_clusters(&[(0.0, 0.0), (20.0, 0.0)], (400.0, 300.0), 4.0, MAX_MARKERS);
+        assert_eq!(widened.len(), 2, "twenty points apart is more than a sixteen-point cell");
     }
 
     #[test]

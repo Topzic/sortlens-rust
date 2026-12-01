@@ -2269,9 +2269,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     scope; Share and Delete wait on a host share sheet and the cull receipt path),
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
-    memories, its Places page now opens on the map canvas (the shipped Natural Earth land with one credited,
-    tappable pin per place; the canvas pans under a finger, pinches deeper and fits again from its locate
-    control, while the style menu and the consent-gated online tiles remain M7),
+    memories, its Places page now opens on the map canvas (the shipped Natural Earth land with credited,
+    tappable pins grouped in the handoff's 75-point screen cells, at most 80 densest first, so a shallow
+    camera merges two places into one pin whose count adds them and whose tap opens the handoff's cluster
+    sheet — the count, the coordinate they average to, and their photographs in three columns; the canvas
+    pans under a finger, pinches deeper and fits again from its locate control, while the style menu and
+    the consent-gated online tiles remain M7),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
     tab's Keywords chips (over the engine's own vocabulary, capped at the handoff's forty, each
     opening the grid scoped to its tag), its Utilities rows (Stats, Swipe, Favorites, Recents,
