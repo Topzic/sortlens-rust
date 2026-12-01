@@ -1,5 +1,59 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundred-and-first) — the photograph view does its work off the frame
+
+- **Why.** The owner's report was that opening a photograph, or zooming one, froze the app. It was
+  measured rather than guessed: a release build of the detail view took **6.9 s** for its first frame,
+  and 6.0 s of that was `Engine::suggestions` — a 384 px decode, the detector, a second decode, the
+  image embedder and their inference — all run from the paint path, every frame. Three more costs sat
+  under it: the histogram was measured on the UI thread (215 ms release, ~2 s in a dev build) at the
+  moment the footer first painted; the fitted view and the zoomed view asked for different tiers
+  (1600 and 2000), so every zoom was a fresh full decode of a 12 MP file; and the window paints on
+  demand, so a decode that landed after the frame went to sleep was never painted at all — the
+  photograph appeared only when the mouse moved, which is what "it freezes" looked like.
+- **What shipped.** `crates/thumbs/src/lib.rs`: `Urgency::Focused` (above screen-visible, below nothing
+  else), `Queue::promote(key, size, urgency)` so an urgent ask raises a request already queued instead
+  of being refused as a duplicate, `Service::outstanding()`, and `Loaded::histogram` — the decode
+  worker now measures the histogram of the copy it has already decoded, so the measuring is paid once,
+  by the thread that was making the pixels. `crates/ui/src/thumbs.rs`: one `PREVIEW_SIZE = 512`
+  threshold for "this is a preview, ask urgently", `Thumbnails::histogram` is async (cached, else
+  asked for at `GRID_SIZE` as `Focused`, with `histogram_pending` for the frame in between), every
+  accepted request calls `ctx.request_repaint()`, `poll` asks for another frame while a decode is
+  outstanding, and the texture cache is bounded by **bytes** (192 MiB) rather than a count of entries.
+  `crates/ui/src/shell.rs`: one `PREVIEW_TIER = 2000` for every one-photograph paint, fit and zoom
+  alike — painting a larger tier down into a fitted rectangle is free, decoding it a second time is
+  not — and the histogram comes from the worker. `crates/engine/src/lib.rs`: the detail view's
+  suggestions are now asked for, not computed: `ask_suggestions(id)` starts one named worker at a
+  time (the photograph the person has moved on to is queued behind the running one rather than a
+  thread per arrow key), the worker loads the models and the pack vocabulary into
+  `SuggestionInputs` and hands them back, and `poll_suggestions()` keeps the answer in a 64-entry
+  cache. `suggestions_cached` compares the photograph's keywords with the ones the answer was
+  computed against, so accepting a proposal makes the entry stale without every writer of a keyword
+  having to remember to invalidate it.
+- **Red first.** `a_photograph_s_suggestions_are_asked_for_on_the_frame_and_computed_by_a_worker`
+  requires the ask to return with nothing cached and the poll to hand back what the synchronous call
+  produces; `a_keyword_added_makes_a_cached_suggestion_stale` accepts the proposal and requires the
+  cache to stop offering it; `an_urgent_ask_promotes_a_request_that_is_already_queued`,
+  `a_decode_carries_its_histogram`, `the_histogram_is_measured_by_a_worker_and_not_by_the_frame` and
+  `a_frame_asks_to_be_painted_again_while_a_decode_is_outstanding` pin the other three.
+- **Measured after.** The same release build, same photograph: the first detail frame is **6 ms**
+  (`show=` in the frame trace), the sharp 2000 px preview is painted within 0.4 s of the click, zoom
+  to 1:1 paints from the tier already resident, and the footer's `Suggested` row appears when the
+  worker answers (7 s on this machine, while the view stays live).
+- **Gates.** `cargo test -p sortlens-engine` 145 passed, `-p sortlens-ui --lib` 374,
+  `-p sortlens-thumbs` 28, `-p sortlens` 25; `cargo clippy` on the four crates with `--all-targets`
+  clean; `cargo fmt --all -- --check`, `cargo xtask layers|roots|assets|fonts|docs` all exit 0.
+  `cargo xtask ci` stops in the *mobile* crate's Windows build (`unused import: open` in
+  `apps/sortlens-mobile/src/secret.rs`, whose user sits under a non-Windows cfg): pre-existing and
+  untouched by this slice.
+- **Not verified.** The suggestion row's arrival time on a machine without the models installed (it
+  is simply absent, as before); a library on a slow or network drive; and the phone build, which
+  shares the shell but was not run this turn.
+- **Files.** `crates/thumbs/src/lib.rs`, `crates/ui/src/thumbs.rs`, `crates/ui/src/shell.rs`,
+  `crates/engine/src/lib.rs`, `apps/sortlens/src/main.rs`, `CHECKPOINT.md`.
+- **Next.** Give the batch pass (`suggestions_for_all`, still synchronous) the same treatment, or make
+  the single-photo worker's queue explicit so a long walk through a library cannot pile up asks.
+
 ## 2026-12-01 (two-hundredth) — a held fingerprint makes the phone's wire TLS-only
 
 - **Why.** The last M8 entry made the pair and the client able to speak TLS 1.3 to a server whose

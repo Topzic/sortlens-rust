@@ -2040,6 +2040,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     {
         state.notice(similar_groups_notice(engine.similar_groups().len()));
     }
+    if engine.poll_suggestions().is_some() {
+        ui.ctx().request_repaint();
+    }
     thumbs.poll(ui.ctx());
     if a_pass_is_running(engine) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
@@ -5709,7 +5712,7 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     let fitted = fit_rect(area, aspect_of(&photo));
     let swipe = phone_zoom_gesture(ui, &preview, area, fitted, state);
     let shown = phone_zoom_rect(area, fitted, state.photo_zoom, state.photo_pan);
-    match thumbs.sharp_or_blur(ui.ctx(), &photo, 2000) {
+    match thumbs.sharp_or_blur(ui.ctx(), &photo, PREVIEW_TIER) {
         Some((texture, _tier)) => {
             let uv = cover_uv(texture.size_vec2(), fitted.size());
             ui.painter()
@@ -5809,7 +5812,7 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         && let Some(next) = engine.photo(next)
         && next.key != photo.key
     {
-        thumbs.prefetch(next, 1600);
+        thumbs.prefetch(next, PREVIEW_TIER);
     }
 }
 
@@ -8811,6 +8814,14 @@ const COMPACT_DETAIL_HEIGHT: f32 = 700.0;
 /// The smallest the photograph is allowed to get before the footer gives way instead.
 const PREVIEW_FLOOR: f32 = 96.0;
 
+/// The tier the one-photograph views paint, at every magnification.
+///
+/// One number rather than "1600 fitted, 2000 zoomed". Two tiers per photograph meant the first zoom,
+/// and every prefetch of the next frame, decoded a different size of the same file: a stall in the
+/// middle of a gesture, and a prefetch that never helped the picture it was made for. Painting the
+/// larger tier down into a fitted rectangle is free; decoding it a second time is not.
+const PREVIEW_TIER: u32 = 2000;
+
 fn chip(ui: &mut Ui, t: &Tokens, icon: Option<crate::icons::Icon>, label: &str, active: bool) -> egui::Response {
     let colour = if active { t.text } else { t.text_muted };
     let text = RichText::new(label).size(11.0).color(colour);
@@ -9878,7 +9889,7 @@ fn detail_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine
                 }
                 // A soft pile-up of the small tier beats "Loading preview…": the blur is that photo, only
                 // coarse, and it sharpens in place when the full decode lands.
-                match thumbs.sharp_or_blur(ui.ctx(), item, 2000) {
+                match thumbs.sharp_or_blur(ui.ctx(), item, PREVIEW_TIER) {
                     // The tier is not used for painting: a blur is painted exactly like the sharp one, only
                     // visibly softer, which is the whole point. A photo whose file has gone is painted faded
                     // here too — a cached full-size preview of a missing file is still a cached preview.
@@ -9900,7 +9911,7 @@ fn detail_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine
                 }
             }
         }
-        None => match thumbs.sharp_or_blur(ui.ctx(), &photo, 2000) {
+        None => match thumbs.sharp_or_blur(ui.ctx(), &photo, PREVIEW_TIER) {
             Some((texture, _tier)) => {
                 // 1:1 shows the image at its pixel size, cropped by the available area.
                 let target = if state.detail_zoom {
@@ -9932,7 +9943,7 @@ fn detail_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine
         && let Some(next) = engine.photo(next)
         && next.key != photo.key
     {
-        thumbs.prefetch(next, 1600);
+        thumbs.prefetch(next, PREVIEW_TIER);
     }
 
     let footer_start = ui.cursor().top();
@@ -9983,17 +9994,29 @@ fn detail_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine
     // What the file's own metadata suggests. Offers only — the keyword is written when one is
     // accepted, which is the same op as typing it by hand, so undo and the log behave the same.
     if !compact {
-        suggestions_row(ui, t, id, &engine.suggestions(id), actions);
+        // Asked for, never computed here: a suggestion runs a detector and an embedder over the
+        // file's own preview, which is seconds of work on the frame that opens a photograph.
+        // The worker answers when it can, and the row appears then.
+        engine.ask_suggestions(id);
+        if let Some(suggestions) = engine.suggestions_cached(id) {
+            suggestions_row(ui, t, id, suggestions, actions);
+        }
     }
 
     ui.horizontal(|ui| {
         if compact {
             return;
         }
-        if let Some(histogram) = thumbs.histogram(&photo) {
-            histogram_widget(ui, t, histogram);
-        } else {
-            ui.label(RichText::new(tl!("No preview to measure")).size(10.0).color(t.text_faint));
+        // Cloned because the pending check needs the cache back: 64 bins is 256 bytes, and the
+        // alternative is asking twice.
+        match thumbs.histogram(ui.ctx(), &photo).cloned() {
+            Some(histogram) => histogram_widget(ui, t, &histogram),
+            // Nothing at all while the worker measures it: the photograph does have a preview, and
+            // saying otherwise for the two frames the decode takes is a sentence that is simply wrong.
+            None if thumbs.histogram_pending(&photo) => {}
+            None => {
+                ui.label(RichText::new(tl!("No preview to measure")).size(10.0).color(t.text_faint));
+            }
         }
         ui.add_space(10.0);
         let mut jump = None;
@@ -10194,7 +10217,7 @@ fn paint_overlay(ui: &mut Ui, t: &Tokens, thumbs: &mut Thumbnails, engine: &Engi
     let alpha = ((1.0 - phase.slide) * 255.0) as u8;
     let offset = vec2(-area.width() * phase.slide, 0.0);
     let moved = fitted.translate(offset);
-    match thumbs.sharp_or_blur(ui.ctx(), &photo, 1600) {
+    match thumbs.sharp_or_blur(ui.ctx(), &photo, PREVIEW_TIER) {
         Some((texture, _tier)) => {
             let uv = cover_uv(texture.size_vec2(), moved.size());
             let tint = Color32::from_white_alpha(alpha.min(cached_tint(&photo).a()));
@@ -10730,8 +10753,7 @@ fn cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
                 fitted
             };
             let painter = painter.with_clip_rect(if zoomed { area } else { painter.clip_rect() });
-            let wanted = if zoomed { 2000 } else { 1600 };
-            match thumbs.sharp_or_blur(ui.ctx(), &photo, wanted) {
+            match thumbs.sharp_or_blur(ui.ctx(), &photo, PREVIEW_TIER) {
                 Some((texture, _tier)) => {
                     let uv = cover_uv(texture.size_vec2(), shown.size());
                     painter.image(texture.id(), shown, uv, cached_tint(&photo));
@@ -10899,7 +10921,9 @@ fn phone_cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
             } else {
                 fitted
             };
-            match thumbs.sharp_or_blur(ui.ctx(), photo, if zoomed { 2000 } else { 1600 }) {
+            // The same single tier as the canvas above, for the same reason: zooming in must not be the
+            // moment a new decode is asked for.
+            match thumbs.sharp_or_blur(ui.ctx(), photo, PREVIEW_TIER) {
                 Some((texture, _tier)) => {
                     let uv = cover_uv(texture.size_vec2(), shown.size());
                     painter.image(texture.id(), shown, uv, cached_tint(photo));
@@ -11013,7 +11037,7 @@ fn phone_cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
         session.queue().get(cursor + 1).copied()
     }) && let Some(next) = engine.photo(next)
     {
-        thumbs.prefetch(next, 1600);
+        thumbs.prefetch(next, PREVIEW_TIER);
     }
 }
 
@@ -17570,17 +17594,21 @@ fn photo_info_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
     let targets = if selected.is_empty() { vec![photo.id] } else { selected };
     keywords_editor(ui, t, state, engine, &photo, &targets);
 
-    let suggestions = engine.suggestions(id);
-    if !suggestions.is_empty() {
-        ui.add_space(10.0);
-        info_heading(ui, t, tl!("Suggested"));
-        suggestions_buttons(ui, id, &suggestions, actions);
+    engine.ask_suggestions(id);
+    if let Some(suggestions) = engine.suggestions_cached(id) {
+        let suggestions = suggestions.to_vec();
+        if !suggestions.is_empty() {
+            ui.add_space(10.0);
+            info_heading(ui, t, tl!("Suggested"));
+            suggestions_buttons(ui, id, &suggestions, actions);
+        }
     }
 
     ui.add_space(10.0);
     info_heading(ui, t, tl!("Histogram"));
-    match thumbs.histogram(&photo) {
-        Some(histogram) => histogram_widget(ui, t, histogram),
+    match thumbs.histogram(ui.ctx(), &photo).cloned() {
+        Some(histogram) => histogram_widget(ui, t, &histogram),
+        None if thumbs.histogram_pending(&photo) => {}
         None => info_note(ui, t, tl!("No preview to measure")),
     }
 }

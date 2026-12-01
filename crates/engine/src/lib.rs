@@ -107,6 +107,26 @@ struct PendingBatch {
     cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// One photo's suggestions being computed off the frame.
+struct PendingSuggest {
+    id: PhotoId,
+    rx: Receiver<(Arc<SuggestionInputs>, Vec<Suggestion>)>,
+}
+
+/// Everything one photo's suggestion pass needs, loaded once and shared with the worker.
+///
+/// A detector or an embedder is hundreds of megabytes, and the pack vocabulary is a map of
+/// 512-float vectors: a pass that reloaded them per photograph would spend the session in the
+/// loader — and loading them on the frame is exactly the freeze this exists to prevent. The worker
+/// loads them the first time it runs and hands them back, so every later ask shares what the first
+/// one paid for.
+struct SuggestionInputs {
+    packs: Vec<sortlens_ai::Pack>,
+    detector: Option<SessionDetector>,
+    image_embedder: Option<SessionImage>,
+    keyword_embeddings: std::collections::BTreeMap<String, Vec<f32>>,
+}
+
 /// A sharpness pass in flight.
 ///
 /// A score is a self-contained statement about one photograph, so a cancelled pass still commits what it measured —
@@ -240,6 +260,15 @@ pub struct Engine {
     pending_insights: Option<PendingInsights>,
     pending_batch: Option<PendingBatch>,
     batch: Vec<(PhotoId, Vec<Suggestion>)>,
+    /// The models and packs a photo's suggestion pass shares, once a worker has loaded them.
+    suggestion_inputs: Option<Arc<SuggestionInputs>>,
+    /// Answers already computed, with the keywords the photo had when they were: adding or removing
+    /// a keyword makes the entry stale, and the next frame asks again rather than offering a word
+    /// that is already on the photograph.
+    suggestion_cache: Vec<(PhotoId, Vec<String>, Vec<Suggestion>)>,
+    /// The per-photo pass in flight, and the photograph asked for while it was running.
+    pending_suggest: Option<PendingSuggest>,
+    wanted_suggest: Option<PhotoId>,
     insights_ready: Option<Insights>,
     similar_members: Vec<SimilarMember>,
     similar: Vec<SimilarGroup>,
@@ -336,6 +365,10 @@ impl Engine {
             pending_insights: None,
             pending_batch: None,
             batch: Vec::new(),
+            suggestion_inputs: None,
+            suggestion_cache: Vec::new(),
+            pending_suggest: None,
+            wanted_suggest: None,
             insights_ready: None,
             similar_members: Vec::new(),
             similar: Vec::new(),
@@ -2118,6 +2151,111 @@ impl Engine {
             ),
             None => Vec::new(),
         }
+    }
+
+    /// A photo's suggestions, when a worker has already answered for it.
+    ///
+    /// The answer is only good while the photograph's keywords are what they were: accepting a
+    /// suggestion adds one, and a cached list that still offered it would be an offer already taken.
+    /// Comparing the keywords is cheaper than invalidating from every place that can write one, and
+    /// it cannot be forgotten.
+    pub fn suggestions_cached(&self, id: PhotoId) -> Option<&[Suggestion]> {
+        let photo = self.photo(id)?;
+        self.suggestion_cache
+            .iter()
+            .find(|(photo_id, tags, _)| {
+                *photo_id == id && tags.len() == photo.tags.len() && tags.iter().all(|tag| photo.tags.contains(tag))
+            })
+            .map(|(_, _, found)| found.as_slice())
+    }
+
+    /// Ask a worker for one photo's suggestions, so that no frame decodes a file and runs a model.
+    ///
+    /// This is what the detail view calls instead of [`Engine::suggestions`]: the detector decodes a
+    /// 384 px preview and runs inference, and the image embedder runs another — seconds of work on
+    /// this machine, which on the frame that opens a photograph is a freeze of exactly that long.
+    ///
+    /// One pass at a time: the photograph the person has moved on to is asked for when the running
+    /// one finishes, rather than a thread per arrow key. Asking twice for the same photograph, or
+    /// for one already answered, does nothing.
+    pub fn ask_suggestions(&mut self, id: PhotoId) {
+        if self.suggestions_cached(id).is_some() {
+            return;
+        }
+        if self.pending_suggest.as_ref().is_some_and(|pending| pending.id == id) {
+            return;
+        }
+        if self.pending_suggest.is_some() {
+            self.wanted_suggest = Some(id);
+            return;
+        }
+        self.start_suggest_worker(id);
+    }
+
+    /// Start the worker for one photograph. The models are loaded inside it, never here.
+    fn start_suggest_worker(&mut self, id: PhotoId) {
+        let Some(photo) = self.photo(id).cloned() else {
+            return;
+        };
+        let inputs = self.suggestion_inputs.clone();
+        let dir = self.dir.clone();
+        let models_dir = self.models_dir();
+        let manifest = self.model_manifest.clone();
+        let enabled = self
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.enabled_packs().clone())
+            .unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("sortlens-suggest-one".into()).spawn(move || {
+            let inputs = inputs.unwrap_or_else(|| Arc::new(load_suggestion_inputs(dir, models_dir, manifest, enabled)));
+            let suggestions = suggestions_for(
+                &photo,
+                &inputs.packs,
+                &sortlens_ai::Caps::default(),
+                inputs.detector.as_ref(),
+                inputs.image_embedder.as_ref(),
+                &inputs.keyword_embeddings,
+            );
+            let _ = tx.send((inputs, suggestions));
+        });
+        if spawned.is_ok() {
+            self.pending_suggest = Some(PendingSuggest { id, rx });
+        }
+    }
+
+    /// Collect a finished per-photo pass: which photograph is answered, ready to paint.
+    pub fn poll_suggestions(&mut self) -> Option<PhotoId> {
+        let pending = self.pending_suggest.take()?;
+        match pending.rx.try_recv() {
+            Ok((inputs, suggestions)) => {
+                self.suggestion_inputs = Some(inputs);
+                self.remember_suggestions(pending.id, suggestions);
+                if let Some(next) = self.wanted_suggest.take()
+                    && self.suggestions_cached(next).is_none()
+                {
+                    self.start_suggest_worker(next);
+                }
+                Some(pending.id)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_suggest = Some(pending);
+                None
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        }
+    }
+
+    /// Keep an answer, and forget the oldest past a bound: this is a cache for walking a library,
+    /// not a second copy of what every photograph suggests.
+    fn remember_suggestions(&mut self, id: PhotoId, suggestions: Vec<Suggestion>) {
+        const KEEP: usize = 64;
+        let tags = self.photo(id).map(|photo| photo.tags.clone()).unwrap_or_default();
+        self.suggestion_cache.retain(|(photo_id, _, _)| *photo_id != id);
+        if self.suggestion_cache.len() >= KEEP {
+            self.suggestion_cache.remove(0);
+        }
+        self.suggestion_cache.push((id, tags, suggestions));
     }
 
     /// The rules of every switched-on pack, parsed and ready. Unreadable packs are simply absent here:
@@ -4270,65 +4408,14 @@ impl Engine {
     /// from the cache — the pack side does not change while the model is away — and a pack that
     /// was never embedded has nothing to say.
     fn pack_keyword_embeddings(&mut self) -> std::collections::BTreeMap<String, Vec<f32>> {
-        let packs = self.packs().into_iter().filter(|summary| summary.enabled).collect::<Vec<_>>();
+        let packs: Vec<PackSummary> = self.packs().into_iter().filter(|summary| summary.enabled).collect();
         if packs.is_empty() {
             return std::collections::BTreeMap::new();
         }
-        let cache_root = self.model_store().ok().map(|store| store.root().join("text-cache"));
-        let Some(cache_root) = cache_root else {
-            return std::collections::BTreeMap::new();
-        };
-        let digest = self.model_manifest.get(TEXT_EMBEDDER_MODEL_ID).map(|model| model.sha256.clone());
-        let Some(digest) = digest else {
-            return std::collections::BTreeMap::new();
-        };
+        let pair = self.embedder_session();
         let dir = self.dir.clone();
-        let mut embeddings = std::collections::BTreeMap::new();
-        for summary in packs {
-            let Some(pack) = summary.pack else { continue };
-            let Some(dir) = &dir else { continue };
-            let Ok(bytes) = std::fs::read(dir.join(PACKS_DIR).join(&summary.file)) else {
-                continue;
-            };
-            // The cache is keyed by the keyword as the pack spells it; the suggestion map is keyed
-            // by the normalised tag the merge compares, lowercased like every other candidate.
-            // Tokenisation is case-insensitive, so both spellings embed identically.
-            let entries: Vec<(String, String)> = pack
-                .keywords
-                .iter()
-                .map(|rule| {
-                    let keyword = rule.keyword.trim();
-                    (keyword.to_string(), keyword.to_lowercase())
-                })
-                .filter(|(keyword, _)| !keyword.is_empty())
-                .collect();
-            if entries.is_empty() {
-                continue;
-            }
-            let cache_keys: Vec<String> = entries.iter().map(|(keyword, _)| keyword.clone()).collect();
-            let pair = self.embedder_session();
-            let embedded = if pair.is_some() {
-                sortlens_ai::text_cache::load_or_build(&cache_root, &digest, &bytes, &cache_keys, |keyword| {
-                    let Some(pair) = pair.as_ref() else {
-                        return Err("the embedder pair is gone".into());
-                    };
-                    let ids = pair
-                        .tokenizer
-                        .padded_to(&sortlens_ai::pack_prompt(keyword), pair.text.token_count());
-                    pair.text.run(&ids).map(|embedding| embedding.values)
-                })
-            } else {
-                sortlens_ai::text_cache::load_only(&cache_root, &digest, &bytes, &cache_keys)
-            };
-            if let Ok(embedded) = embedded
-                && embedded.len() == entries.len()
-            {
-                for ((_, tag), entry) in entries.iter().zip(embedded) {
-                    embeddings.insert(tag.clone(), entry.values);
-                }
-            }
-        }
-        embeddings
+        let models_dir = self.models_dir();
+        pack_keyword_embeddings_from(dir.as_deref(), models_dir.as_deref(), &self.model_manifest, &packs, pair.as_ref())
     }
 
     /// Drop the session caches for every model: what install, removal and the test manifest swap
@@ -4949,6 +5036,154 @@ impl PackSummary {
             None => format!("{} · {} keyword(s) · {}", self.name, self.keywords, self.licence),
         }
     }
+}
+
+/// The models a suggestion pass may run, loaded from the store the manifest names.
+struct ModelSessions {
+    detector: Option<SessionDetector>,
+    embedders: Option<SessionEmbedders>,
+    image: Option<SessionImage>,
+}
+
+/// Load the three models a suggestion pass may use, in one place for the engine and its worker.
+///
+/// A model that is not installed, not verified, or not a file its loader accepts is simply absent:
+/// the pass answers from the metadata and the packs it has, and Settings → AI is where the store
+/// says what is wrong with what is there.
+fn load_model_sessions(manifest: &sortlens_ai::Manifest, models_dir: Option<&Path>) -> ModelSessions {
+    let missing = ModelSessions {
+        detector: None,
+        embedders: None,
+        image: None,
+    };
+    let Some(models_dir) = models_dir else {
+        return missing;
+    };
+    let Ok(store) = sortlens_ai::Store::open(models_dir) else {
+        return missing;
+    };
+    let detector = manifest.get(DETECTOR_MODEL_ID).and_then(|model| match store.status(model) {
+        sortlens_ai::Status::Installed { path } => sortlens_ai::Detector::load(&path).ok().map(Arc::new),
+        _ => None,
+    });
+    let embedders = manifest.get(TEXT_EMBEDDER_MODEL_ID).and_then(|model| match store.status(model) {
+        sortlens_ai::Status::Installed { path } => {
+            let text = sortlens_ai::TextEmbedder::load(&path).ok()?;
+            let tokenizer = sortlens_ai::Tokenizer::load().ok()?;
+            Some(Arc::new(EmbedderPair { text, tokenizer }))
+        }
+        _ => None,
+    });
+    let image = manifest.get(VISION_EMBEDDER_MODEL_ID).and_then(|model| match store.status(model) {
+        sortlens_ai::Status::Installed { path } => sortlens_ai::ImageEmbedder::load(&path, model.input_edge).ok().map(Arc::new),
+        _ => None,
+    });
+    ModelSessions {
+        detector,
+        embedders,
+        image,
+    }
+}
+
+/// Everything one photo's suggestion pass needs, loaded where it is cheap: off the frame.
+///
+/// This is the whole cost of a suggestion — the models, the enabled packs, and the pack vocabulary's
+/// text embeddings — so that the worker pays it once and the engine keeps the result for every later
+/// photograph of the session.
+fn load_suggestion_inputs(
+    dir: Option<PathBuf>,
+    models_dir: Option<PathBuf>,
+    manifest: sortlens_ai::Manifest,
+    enabled: std::collections::BTreeSet<String>,
+) -> SuggestionInputs {
+    let sessions = load_model_sessions(&manifest, models_dir.as_deref());
+    let summaries: Vec<PackSummary> = load_packs(dir.as_deref(), &enabled)
+        .into_iter()
+        .filter(|summary| summary.enabled)
+        .collect();
+    let keyword_embeddings = pack_keyword_embeddings_from(
+        dir.as_deref(),
+        models_dir.as_deref(),
+        &manifest,
+        &summaries,
+        sessions.embedders.as_ref(),
+    );
+    let packs: Vec<sortlens_ai::Pack> = summaries.into_iter().filter_map(|summary| summary.pack).collect();
+    SuggestionInputs {
+        packs,
+        detector: sessions.detector,
+        image_embedder: sessions.image,
+        keyword_embeddings,
+    }
+}
+
+/// The pack keywords' text embeddings, from the cache or freshly embedded, keyed by the normalised
+/// keyword the suggestion merge compares. Free-standing so the engine's own pass and the worker's
+/// first load build them the same way.
+fn pack_keyword_embeddings_from(
+    dir: Option<&Path>,
+    models_dir: Option<&Path>,
+    manifest: &sortlens_ai::Manifest,
+    packs: &[PackSummary],
+    pair: Option<&SessionEmbedders>,
+) -> std::collections::BTreeMap<String, Vec<f32>> {
+    let mut embeddings = std::collections::BTreeMap::new();
+    let (Some(dir), Some(models_dir)) = (dir, models_dir) else {
+        return embeddings;
+    };
+    if packs.is_empty() {
+        return embeddings;
+    }
+    let Ok(store) = sortlens_ai::Store::open(models_dir) else {
+        return embeddings;
+    };
+    let cache_root = store.root().join("text-cache");
+    let Some(digest) = manifest.get(TEXT_EMBEDDER_MODEL_ID).map(|model| model.sha256.clone()) else {
+        return embeddings;
+    };
+    for summary in packs {
+        let Some(pack) = &summary.pack else { continue };
+        let Ok(bytes) = std::fs::read(dir.join(PACKS_DIR).join(&summary.file)) else {
+            continue;
+        };
+        // The cache is keyed by the keyword as the pack spells it; the suggestion map is keyed by the
+        // normalised tag the merge compares, lowercased like every other candidate. Tokenisation is
+        // case-insensitive, so both spellings embed identically.
+        let entries: Vec<(String, String)> = pack
+            .keywords
+            .iter()
+            .map(|rule| {
+                let keyword = rule.keyword.trim();
+                (keyword.to_string(), keyword.to_lowercase())
+            })
+            .filter(|(keyword, _)| !keyword.is_empty())
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let cache_keys: Vec<String> = entries.iter().map(|(keyword, _)| keyword.clone()).collect();
+        let embedded = if pair.is_some() {
+            sortlens_ai::text_cache::load_or_build(&cache_root, &digest, &bytes, &cache_keys, |keyword| {
+                let Some(pair) = pair else {
+                    return Err("the embedder pair is gone".into());
+                };
+                let ids = pair
+                    .tokenizer
+                    .padded_to(&sortlens_ai::pack_prompt(keyword), pair.text.token_count());
+                pair.text.run(&ids).map(|embedding| embedding.values)
+            })
+        } else {
+            sortlens_ai::text_cache::load_only(&cache_root, &digest, &bytes, &cache_keys)
+        };
+        if let Ok(embedded) = embedded
+            && embedded.len() == entries.len()
+        {
+            for ((_, tag), entry) in entries.iter().zip(embedded) {
+                embeddings.insert(tag.clone(), entry.values);
+            }
+        }
+    }
+    embeddings
 }
 
 /// The delete mode a verb asked for, shared by `photo.delete` and `cull.apply` so the two cannot drift.
@@ -5921,6 +6156,76 @@ mod tests {
         for photo in engine.all_photos() {
             assert!(photo.tags.is_empty(), "a proposal is not a tag");
         }
+    }
+
+    /// The detail view asks for suggestions; it never computes them.
+    ///
+    /// A pass decodes the photograph's preview, runs the detector over it, decodes again for the
+    /// image embedder and runs that too — seconds of work, and on the frame that opens a
+    /// photograph it is a freeze of exactly that long. So the ask has to return with nothing
+    /// cached, a worker has to answer, and the poll has to hand back what the synchronous call
+    /// would have produced.
+    #[test]
+    fn a_photograph_s_suggestions_are_asked_for_on_the_frame_and_computed_by_a_worker() {
+        let (_library_dir, _photos, mut engine, _text_digest) = embedded_pack_library("asksuggest");
+        let id = engine.all_photos()[0].id;
+        assert!(engine.suggestions_cached(id).is_none(), "nothing has asked yet");
+
+        engine.ask_suggestions(id);
+        assert!(
+            engine.suggestions_cached(id).is_none(),
+            "the ask must not run the pass on the caller's thread"
+        );
+
+        let mut answered = None;
+        for _ in 0..400 {
+            if let Some(answered_id) = engine.poll_suggestions() {
+                answered = Some(answered_id);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(answered, Some(id), "the worker answers for the photograph it was asked about");
+        let cached: Vec<String> = engine
+            .suggestions_cached(id)
+            .expect("the worker's answer is kept")
+            .iter()
+            .map(|suggestion| suggestion.tag.clone())
+            .collect();
+        assert_eq!(cached, vec!["dog".to_string()], "the same proposal the synchronous call makes");
+
+        // Answered is answered: asking again starts nothing and keeps the answer.
+        engine.ask_suggestions(id);
+        assert!(engine.poll_suggestions().is_none(), "nothing was started");
+        assert_eq!(engine.suggestions_cached(id).expect("still cached").len(), 1);
+    }
+
+    /// A cached answer is only offered while the photograph's keywords are what they were.
+    ///
+    /// Accepting a proposal adds its keyword; a cache that kept offering it would be an offer
+    /// already taken, and unlike invalidating from every place that writes a keyword, comparing
+    /// the keywords cannot be forgotten.
+    #[test]
+    fn a_keyword_added_makes_a_cached_suggestion_stale() {
+        let (_library_dir, _photos, mut engine, _text_digest) = embedded_pack_library("stalesuggest");
+        let id = engine.all_photos()[0].id;
+        engine.ask_suggestions(id);
+        let mut answered = None;
+        for _ in 0..400 {
+            if let Some(answered_id) = engine.poll_suggestions() {
+                answered = Some(answered_id);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(answered, Some(id));
+        assert_eq!(engine.suggestions_cached(id).expect("cached").len(), 1);
+
+        assert!(engine.accept_suggestion(id, "dog").expect("accept"), "the keyword is written");
+        assert!(
+            engine.suggestions_cached(id).is_none(),
+            "the offered word is now on the photograph, so the answer is stale"
+        );
     }
 
     /// A pack whose embeddings are fully cached keeps matching while its text model is away; a

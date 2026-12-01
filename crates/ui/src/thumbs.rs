@@ -15,9 +15,34 @@ pub const GRID_SIZE: u32 = sortlens_thumbs::GRID;
 /// Size the detail view will ask for.
 pub const DETAIL_SIZE: u32 = sortlens_thumbs::DETAIL;
 
-/// How many textures stay resident. A 128 px RGBA thumbnail is 64 KiB, so 900 of them is about
-/// 56 MiB of GPU memory: enough for several screens of scrolling, small enough to be polite.
+/// The smallest request that is a preview of the whole photograph rather than a grid cell.
+///
+/// It decides whether a request goes to the front of the queue: a 1600 or 2000 px decode is one
+/// somebody is waiting to see, a 128 px cell is one that is already on screen.
+const PREVIEW_SIZE: u32 = 512;
+
+/// How many textures stay resident at most.
+///
+/// A count alone cannot police this cache: the grid's 128 px tier is 64 KiB, and the detail view's
+/// 2000 px preview is 12 MiB, so 900 of the former is 56 MiB while 900 of the latter is 10.7 GiB.
+/// Culling a library asks for the 2000 px tier once per photo and prefetches the next at 1600 px, so
+/// the count bound alone let a long session grow without bound. [`MAX_TEXTURE_BYTES`] is the real
+/// bound; this one still applies to a screen of tiny tiers, which is the case it was written for.
 const MAX_TEXTURES: usize = 900;
+
+/// How many bytes of decoded texture stay resident.
+///
+/// Sixteen previews at the detail view's 2000 px tier, or several screens of grid tiers: enough to hold
+/// the page the user is on and the neighbours a prefetch has already decoded, without holding the whole
+/// session. The newest texture is never evicted, even when it alone is over budget, because the frame
+/// that asked for it is about to paint it.
+const MAX_TEXTURE_BYTES: usize = 192 * 1024 * 1024;
+
+/// The bytes a resident texture costs, RGBA8 at four bytes a pixel.
+fn texture_bytes(texture: &TextureHandle) -> usize {
+    let [width, height] = texture.size();
+    width.saturating_mul(height).saturating_mul(4)
+}
 
 /// Which resident tier to paint while the wanted one is still decoding.
 ///
@@ -49,7 +74,12 @@ pub fn blur_tier(resident: &[(u64, u32)], key: u64, wanted: u32) -> Option<u32> 
 pub struct Thumbnails {
     service: Service,
     textures: HashMap<(u64, u32), TextureHandle>,
+    /// Oldest first, so the front is the texture to drop when the cache is full.
     order: VecDeque<(u64, u32)>,
+    /// What the resident textures cost, kept as they come and go rather than summed every frame.
+    bytes: usize,
+    /// The byte bound, a field so a test can set a budget small enough to bite inside a few inserts.
+    budget: usize,
     failed: HashMap<u64, String>,
     histograms: HashMap<u64, sortlens_thumbs::Histogram>,
 }
@@ -61,6 +91,8 @@ impl Thumbnails {
             service: Service::new(Cache::new(cache_dir), 2),
             textures: HashMap::new(),
             order: VecDeque::new(),
+            bytes: 0,
+            budget: MAX_TEXTURE_BYTES,
             failed: HashMap::new(),
             histograms: HashMap::new(),
         }
@@ -75,6 +107,8 @@ impl Thumbnails {
             service: Service::with_capacity(Cache::new(cache_dir), workers, capacity),
             textures: HashMap::new(),
             order: VecDeque::new(),
+            bytes: 0,
+            budget: MAX_TEXTURE_BYTES,
             failed: HashMap::new(),
             histograms: HashMap::new(),
         }
@@ -102,9 +136,20 @@ impl Thumbnails {
             return self.textures.get(&key);
         }
         if !self.failed.contains_key(&photo.key) {
-            self.service.request(photo.key, PathBuf::from(photo.path()), size);
+            // A preview is the one decode somebody is waiting for: it goes to the front of the queue,
+            // ahead of the grid cells that are already painted at 128 px.
+            let urgency = if size >= PREVIEW_SIZE {
+                Urgency::Focused
+            } else {
+                Urgency::OnScreen
+            };
+            let _ = self.service.request_with(photo.key, PathBuf::from(photo.path()), size, urgency);
+            // The window paints on demand, and this request was made *after* this frame's `poll`:
+            // without a repaint asked for here, the frame ends, the window sleeps, and the decode
+            // lands in a window that never paints it. That was the freeze — a photograph that only
+            // appeared once the mouse moved.
+            ctx.request_repaint();
         }
-        let _ = ctx;
         None
     }
 
@@ -145,16 +190,36 @@ impl Thumbnails {
         (self.service.queued(), self.service.dropped())
     }
 
-    /// Luminance histogram for a photo, computed once and cached by content key.
+    /// Luminance histogram for a photo, or `None` while the decode that measures it is still running.
     ///
-    /// This decodes a small copy on the calling thread, so it is only asked for by the detail view
-    /// (one photo, once), never by the grid.
-    pub fn histogram(&mut self, photo: &Photo) -> Option<&sortlens_thumbs::Histogram> {
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.histograms.entry(photo.key) {
-            let path = PathBuf::from(photo.path());
-            entry.insert(sortlens_thumbs::histogram_file(&path, 256).ok()?);
+    /// Measuring needs pixels, and pixels have to be decoded: doing that here put a full file decode
+    /// on the thread that paints, on the first frame of every photograph the detail view opened — 200 ms
+    /// of frozen frame in a release build and seconds in a development one, which is what "opening an
+    /// image freezes" was. Instead the ask goes to a worker as the smallest tier, where a cached 128 px
+    /// copy is a file read and the histogram comes back with it on the next poll.
+    pub fn histogram(&mut self, ctx: &egui::Context, photo: &Photo) -> Option<&sortlens_thumbs::Histogram> {
+        if let Some(histogram) = self.histograms.get(&photo.key) {
+            return Some(histogram);
         }
-        self.histograms.get(&photo.key)
+        if !self.failed.contains_key(&photo.key) {
+            // The smallest tier is enough: 64 bins over a 128 px copy are the same bars as over the
+            // file itself, and the copy is usually already in the disk cache because the grid made it.
+            let _ = self
+                .service
+                .request_with(photo.key, PathBuf::from(photo.path()), GRID_SIZE, Urgency::Focused);
+            // As in `get`: the ask was made while painting, so this frame has to be followed by one
+            // that can paint the answer.
+            ctx.request_repaint();
+        }
+        None
+    }
+
+    /// Whether a histogram this photo needs has been asked for and not yet arrived.
+    ///
+    /// A view uses it to say nothing rather than "No preview to measure" during the frame or two between
+    /// the ask and the answer: the photo does have a preview, it is simply still being measured.
+    pub fn histogram_pending(&self, photo: &Photo) -> bool {
+        !self.histograms.contains_key(&photo.key) && self.service.is_pending(photo.key, GRID_SIZE)
     }
 
     /// Upload everything that finished decoding.
@@ -168,20 +233,51 @@ impl Thumbnails {
                 }
                 continue;
             };
+            if let Some(histogram) = item.histogram {
+                self.histograms.insert(item.key, histogram);
+            }
+            if self.textures.contains_key(&(item.key, item.size)) {
+                // A tier already resident: it was asked for its histogram, not to be painted again.
+                continue;
+            }
             let image = ColorImage::from_rgba_unmultiplied([thumbnail.width as usize, thumbnail.height as usize], &thumbnail.rgba);
             let handle = ctx.load_texture(format!("thumb-{}-{}", item.key, item.size), image, TextureOptions::LINEAR);
-            self.textures.insert((item.key, item.size), handle);
-            self.order.push_back((item.key, item.size));
+            self.keep((item.key, item.size), handle);
         }
-        while self.order.len() > MAX_TEXTURES {
-            if let Some(key) = self.order.pop_front() {
-                self.textures.remove(&key);
-            }
-        }
-        if count > 0 {
+        // Ask for another frame whenever a decode is still out there, not only when one arrived.
+        // The window paints on demand: a frame that ends with work outstanding and no repaint
+        // requested goes to sleep, and the preview it was waiting for lands in a window nobody
+        // paints — the detail view then shows a blur until the next mouse move. Frames are cheap
+        // (1-3 ms here); a preview that appears on its own is the whole point of decoding off the
+        // frame's thread.
+        if count > 0 || self.service.outstanding() > 0 || self.service.queued() > 0 {
             ctx.request_repaint();
         }
         count
+    }
+
+    /// Make a decoded texture resident, dropping the oldest until the cache fits both bounds.
+    ///
+    /// The newest entry is always kept, even when it alone is over the byte budget: the frame that asked
+    /// for it is about to paint it, and evicting it on arrival would decode it again the next frame.
+    fn keep(&mut self, key: (u64, u32), texture: TextureHandle) {
+        let added = texture_bytes(&texture);
+        if let Some(previous) = self.textures.insert(key, texture) {
+            // A re-decode of a tier already resident: its old cost and old place both have to go, or the
+            // stale place would later evict the entry that replaced it.
+            self.bytes = self.bytes.saturating_sub(texture_bytes(&previous));
+            self.order.retain(|resident| *resident != key);
+        }
+        self.bytes += added;
+        self.order.push_back(key);
+        while self.order.len() > MAX_TEXTURES || (self.bytes > self.budget && self.order.len() > 1) {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(dropped) = self.textures.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(texture_bytes(&dropped));
+            }
+        }
     }
 
     /// Why a photo has no thumbnail, if it failed.
@@ -246,6 +342,102 @@ mod tests {
         assert_eq!(tier, 128, "a 128 tier was painted where 1600 was asked for");
         assert!(texture.size()[0] <= 128, "and it is genuinely the small one");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opening a photograph must not decode the file on the frame's thread.
+    ///
+    /// The detail view's histogram was measured by decoding the file a second time, on the thread that
+    /// paints: 200 ms of frozen frame per photograph opened in a release build, and seconds in a
+    /// development one. That is the freeze this test pins down — the first ask returns nothing and puts
+    /// the work on a worker, and the measurement arrives with the decode.
+    #[test]
+    fn the_histogram_is_measured_by_a_worker_and_not_by_the_frame() {
+        let dir = std::env::temp_dir().join(format!("sortlens-histogram-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let fixture = sortlens_testkit::Fixture::new("histogram");
+        let path = fixture.jpeg("IMG_0002.jpg", [10, 200, 90], 320, 240);
+        let photo = photo_for(&path);
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+
+        assert!(
+            thumbs.histogram(&ctx, &photo).is_none(),
+            "nothing is measured on the frame that asks"
+        );
+        assert!(thumbs.histogram_pending(&photo), "the ask is in the queue instead");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut histogram = thumbs.histogram(&ctx, &photo).cloned();
+        while histogram.is_none() && std::time::Instant::now() < deadline {
+            thumbs.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            histogram = thumbs.histogram(&ctx, &photo).cloned();
+        }
+        let histogram = histogram.expect("the worker measured it and it came back");
+        assert!(histogram.total() > 0, "the bars are counts of real pixels");
+        assert!(!thumbs.histogram_pending(&photo), "and the ask is no longer pending");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame that ends with a decode outstanding must ask to be painted again.
+    ///
+    /// The window is painted on demand, so a frame that asks for nothing is the last one until the
+    /// next input: a preview decoded after it lands in a window that never repaints, and the detail
+    /// view shows a blur until somebody moves the mouse. That is the freeze this pins down.
+    #[test]
+    fn a_frame_asks_to_be_painted_again_while_a_decode_is_outstanding() {
+        let dir = std::env::temp_dir().join(format!("sortlens-repaint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let fixture = sortlens_testkit::Fixture::new("repaint");
+        let path = fixture.jpeg("IMG_0003.jpg", [240, 30, 60], 256, 192);
+        let photo = photo_for(&path);
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let ctx = egui::Context::default();
+        thumbs.get(&ctx, &photo, 128);
+        thumbs.poll(&ctx);
+        assert!(
+            ctx.has_requested_repaint(),
+            "the decode it is waiting for needs a frame to arrive in"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The byte budget, not the count, is what bounds a cache holding preview tiers.
+    ///
+    /// Six grid tiers at 64 KiB against a 192 KiB budget: the three oldest go, the three newest stay.
+    /// The count bound (900) would have kept all six, and a cull session's 12 MiB previews are where
+    /// that adds up.
+    #[test]
+    fn the_texture_budget_drops_the_oldest_rather_than_holding_the_session() {
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::new(std::env::temp_dir().join("sortlens-budget"));
+        thumbs.budget = 3 * 64 * 1024;
+        for key in 0..6_u64 {
+            let texture = ctx.load_texture(
+                format!("budget-{key}"),
+                ColorImage::filled([128, 128], egui::Color32::BLACK),
+                TextureOptions::LINEAR,
+            );
+            thumbs.keep((key, 128), texture);
+        }
+        assert_eq!(thumbs.resident(), 3, "the budget decided, not the 900-texture count");
+        assert_eq!(thumbs.bytes, 3 * 64 * 1024, "and the byte count is what the budget is measured in");
+        assert!(thumbs.textures.contains_key(&(5, 128)), "the newest is the one a frame is painting");
+        assert!(!thumbs.textures.contains_key(&(0, 128)), "the oldest went first");
+    }
+
+    /// One texture over the whole budget is still kept: evicting it on arrival would decode it again
+    /// next frame, which is a loop, not a cache.
+    #[test]
+    fn a_texture_bigger_than_the_whole_budget_is_still_kept() {
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::new(std::env::temp_dir().join("sortlens-budget-one"));
+        thumbs.budget = 16 * 1024;
+        let big = ctx.load_texture("big", ColorImage::filled([256, 256], egui::Color32::BLACK), TextureOptions::LINEAR);
+        thumbs.keep((1, 2000), big);
+        assert_eq!(thumbs.resident(), 1, "the frame that asked for it is about to paint it");
     }
 
     /// A photo pointing at a real file, since the cache is keyed by content and the decoder by path.

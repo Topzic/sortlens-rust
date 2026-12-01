@@ -355,6 +355,13 @@ pub struct Loaded {
     pub size: u32,
     /// The image, when decoding succeeded.
     pub thumbnail: Option<Thumbnail>,
+    /// Luminance histogram of that image, measured by the worker that decoded it.
+    ///
+    /// It rides along because measuring it needs the pixels, and the pixels are here: asking the
+    /// frame for it later meant decoding the file a second time on the thread that also has to
+    /// paint, which cost the detail view a 200 ms stall (seconds in a development build) on the
+    /// first frame of every photograph.
+    pub histogram: Option<Histogram>,
     /// The failure, when it did not.
     pub error: Option<String>,
 }
@@ -366,12 +373,20 @@ pub struct Loaded {
 /// watching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Urgency {
+    /// The preview of the photograph the person is looking at right now, at the size the view paints it.
+    ///
+    /// Above everything else, because it is the only request somebody is waiting for. A frame that has
+    /// asked for a 2000 px preview paints an empty rectangle until it lands, while the grid cells queued
+    /// behind it are already on screen — at 128 px, soft but present — and can wait a second without
+    /// anyone noticing. Sharing one rank between the two made opening a photograph wait behind several
+    /// screens of thumbnails, which is the freeze this rank exists to remove.
+    Focused = 0,
     /// A cell the user can see right now.
-    OnScreen = 0,
+    OnScreen = 1,
     /// A cell just off the edge of the viewport, or the next photo in the detail view.
-    Nearby = 1,
+    Nearby = 2,
     /// Library-wide work: memories, suggestions, a warm-up pass.
-    Background = 2,
+    Background = 3,
 }
 
 impl Urgency {
@@ -450,6 +465,25 @@ impl Queue {
     /// Whether this key and size is already waiting.
     pub fn contains(&self, key: u64, size: u32) -> bool {
         self.entries.iter().any(|entry| entry.key == key && entry.size == size)
+    }
+
+    /// Raise a waiting request's urgency, and say whether it was there to raise.
+    ///
+    /// The detail view prefetches the next photograph at "nearly visible" urgency, so a long scroll
+    /// does not spend its workers on photographs nobody is looking at. Arrowing onto that photograph
+    /// makes the same request at "focused" urgency, and it has to *become* focused work rather than
+    /// stay queued behind a screen of grid cells: a duplicate ask must not be answered in the slower
+    /// order it was first wanted in. A request already taken by a worker is not in the queue, so this
+    /// returns false for it and the decode simply finishes.
+    pub fn promote(&mut self, key: u64, size: u32, urgency: Urgency) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key && entry.size == size) else {
+            return false;
+        };
+        if urgency.rank() < entry.urgency.rank() {
+            entry.urgency = urgency;
+            return true;
+        }
+        false
     }
 
     /// Add a request.
@@ -574,6 +608,16 @@ impl Service {
         }
     }
 
+    /// How many decodes are outstanding: waiting or already inside a worker.
+    ///
+    /// A frame reads this to know whether it has to ask to be painted again. A decode that lands
+    /// while the window is idle changes nothing on screen until somebody paints it, and nothing but
+    /// a repaint request will: without one the detail view sits on a blur until the next mouse move,
+    /// which is a freeze that ends when the user jiggles the mouse — the worst kind.
+    pub fn outstanding(&self) -> usize {
+        self.in_flight.len()
+    }
+
     /// How much work is waiting, and how much was refused, for the activity stack and for tests.
     pub fn queued(&self) -> usize {
         self.shared.queue.lock().map(|queue| queue.len()).unwrap_or(0)
@@ -595,8 +639,13 @@ impl Service {
     /// Returns whether it was queued. A refusal is not an error: it means the queue is full of work that
     /// matters at least as much, and the caller can ask again next frame.
     pub fn request_with(&mut self, key: u64, path: PathBuf, size: u32, urgency: Urgency) -> bool {
-        if self.failed.contains(&(key, size)) || self.in_flight.contains(&(key, size)) {
+        if self.failed.contains(&(key, size)) {
             return false;
+        }
+        if self.in_flight.contains(&(key, size)) {
+            // Already asked for, possibly by a prefetch that was sure nobody would be looking yet. The
+            // queue is what decides the order, so the second ask has to reach it.
+            return self.shared.queue.lock().is_ok_and(|mut queue| queue.promote(key, size, urgency));
         }
         match self.shared.queue.lock() {
             Ok(mut queue) => {
@@ -661,30 +710,31 @@ fn admit(queue: &mut Queue, in_flight: &mut HashSet<(u64, u32)>, key: u64, path:
 }
 
 fn load(cache: &Cache, request: &Entry) -> Loaded {
-    if let Some(thumbnail) = cache.get(request.key, request.size) {
-        return Loaded {
-            key: request.key,
-            size: request.size,
-            thumbnail: Some(thumbnail),
-            error: None,
-        };
-    }
-    match decode_file(&request.path, request.size) {
-        Ok(thumbnail) => {
-            let _ = cache.put(request.key, request.size, &thumbnail);
-            Loaded {
-                key: request.key,
-                size: request.size,
-                thumbnail: Some(thumbnail),
-                error: None,
+    let thumbnail = match cache.get(request.key, request.size) {
+        Some(cached) => Some(cached),
+        None => match decode_file(&request.path, request.size) {
+            Ok(decoded) => {
+                let _ = cache.put(request.key, request.size, &decoded);
+                Some(decoded)
             }
-        }
-        Err(error) => Loaded {
-            key: request.key,
-            size: request.size,
-            thumbnail: None,
-            error: Some(error.to_string()),
+            Err(error) => {
+                return Loaded {
+                    key: request.key,
+                    size: request.size,
+                    thumbnail: None,
+                    histogram: None,
+                    error: Some(error.to_string()),
+                };
+            }
         },
+    };
+    let histogram = thumbnail.as_ref().map(Histogram::from_thumbnail);
+    Loaded {
+        key: request.key,
+        size: request.size,
+        thumbnail,
+        histogram,
+        error: None,
     }
 }
 
@@ -971,6 +1021,78 @@ mod tests {
         assert_eq!(queue.pop().map(|entry| entry.key), Some(3));
         assert!(queue.is_empty());
         assert!(queue.pop().is_none());
+    }
+
+    /// An urgent ask for a photograph that is already queued does not stay in the slower order it was
+    /// first wanted in.
+    ///
+    /// The detail view prefetches the next photograph at "nearly visible" urgency; arrowing onto it asks
+    /// again at "focused" urgency. Without the promotion the second ask was refused as a duplicate and the
+    /// decode stayed behind a screen of grid cells — the picture the person is now looking at arrives
+    /// seconds late, while the cells behind it arrive first.
+    #[test]
+    fn an_urgent_ask_promotes_a_request_that_is_already_queued() {
+        let mut queue = Queue::new(16);
+        queue.push(1, PathBuf::from("next.jpg"), DETAIL, Urgency::Nearby);
+        queue.push(2, PathBuf::from("cell.jpg"), GRID, Urgency::OnScreen);
+        assert!(
+            queue.promote(1, DETAIL, Urgency::Focused),
+            "the waiting request was found and raised"
+        );
+        assert_eq!(
+            queue.pop().map(|entry| entry.key),
+            Some(1),
+            "the photograph being looked at is decoded first"
+        );
+        assert!(
+            !queue.promote(1, DETAIL, Urgency::Focused),
+            "and it is no longer in the queue to raise"
+        );
+        // A lower ask for the same work never demotes it.
+        let mut queue = Queue::new(16);
+        queue.push(3, PathBuf::from("mine.jpg"), DETAIL, Urgency::Focused);
+        assert!(!queue.promote(3, DETAIL, Urgency::Background));
+        assert_eq!(queue.pop().map(|entry| entry.urgency), Some(Urgency::Focused));
+    }
+
+    /// A decode carries the histogram of the pixels it just decoded, so no view has to decode again.
+    #[test]
+    fn a_decode_carries_its_histogram() {
+        let dir = std::env::temp_dir().join(format!("sortlens-thumbs-histogram-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let samples = gradient(64, 48);
+        let jpeg = craft_jpeg::encode_baseline(&samples, 64, 48, 3, 90, craft_jpeg::ChromaSubsampling::S444, &[]).expect("encode");
+        let path = dir.join("histogram.jpg");
+        std::fs::write(&path, &jpeg).expect("write");
+        let cache = Cache::new(dir.join("cache"));
+        let mut service = Service::new(cache.clone(), 1);
+        assert!(service.request_with(7, path.clone(), GRID, Urgency::OnScreen));
+        let mut loaded = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while loaded.is_empty() && std::time::Instant::now() < deadline {
+            loaded = service.poll();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let first = loaded.into_iter().next().expect("one decode came back");
+        let thumbnail = first.thumbnail.expect("the image decoded");
+        let histogram = first.histogram.expect("and it was measured on the worker");
+        assert_eq!(
+            histogram,
+            Histogram::from_thumbnail(&thumbnail),
+            "over the pixels it decoded, not re-decoded ones"
+        );
+
+        // A cached tier is answered from disk, and still carries the measurement.
+        assert!(service.request_with(7, path, GRID, Urgency::OnScreen));
+        let mut loaded = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while loaded.is_empty() && std::time::Instant::now() < deadline {
+            loaded = service.poll();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(loaded.into_iter().next().and_then(|item| item.histogram), Some(histogram));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A full queue makes room for something more urgent and refuses something less urgent, and it says so.
