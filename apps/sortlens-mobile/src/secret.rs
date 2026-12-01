@@ -1,0 +1,302 @@
+//! The bearer token a pairing leaves: kept in the phone's secure store, never in `config.toml`.
+//!
+//! The reference app keeps its session token in `expo-secure-store` (`ios-app/src/auth/
+//! AuthContext.tsx`: `TOKEN_KEY = 'sortlens_auth_token'`, written on login and deleted on logout
+//! and on a 401), which is the iOS Keychain and, on Android, its Keystore-backed store. This
+//! phone build used to write the same secret into the settings document, where any reader of the
+//! app's container could take it. The token now lives behind [`Vault`]: the Keychain on iOS, and a
+//! 0600 file beside the catalogue on a host whose bridge has not landed yet (Android's Keystore
+//! bridge is its own M8 slice).
+//!
+//! The address and the device name are not secrets; they stay in `config.toml`. The token is read
+//! by the link that sends, and [`adopt`] moves a token an older build left in the file and clears
+//! it, so the upgrade does not strand a pairing.
+
+#![allow(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use craft_settings::SettingsStore;
+
+use crate::prefs::PhonePrefs;
+
+/// The key the handoff's `AuthContext` uses, kept so the same name means the same secret.
+pub const TOKEN_KEY: &str = "sortlens_auth_token";
+
+/// The fallback file, beside the catalogue and outside it.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+const VAULT_FILE: &str = "secrets.json";
+
+/// A small keyed secret store.
+pub trait Vault {
+    /// The secret under `key`, if this vault holds one.
+    fn get(&self, key: &str) -> Option<String>;
+    /// Store `value`; false when the platform store refused it.
+    fn set(&self, key: &str, value: &str) -> bool;
+    /// Remove `key`; a missing key is not an error.
+    fn delete(&self, key: &str);
+}
+
+/// Open the platform's vault under the app's private directory.
+#[must_use]
+pub fn open(_data_dir: &Path) -> Box<dyn Vault> {
+    #[cfg(target_os = "ios")]
+    {
+        Box::new(Keychain)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Box::new(FileVault::new(_data_dir.join(VAULT_FILE)))
+    }
+}
+
+/// Move a token an older build left in the settings document into the vault.
+///
+/// The file is only rewritten once the vault has accepted the secret, so a refused Keychain write
+/// cannot lose the pairing. Returns whether a token moved.
+pub fn adopt(store: &mut SettingsStore<PhonePrefs>, vault: &dyn Vault) -> bool {
+    let legacy = store.get().desktop.token.clone();
+    if legacy.is_empty() {
+        return false;
+    }
+    if !vault.set(TOKEN_KEY, &legacy) {
+        return false;
+    }
+    store.update(|prefs| prefs.desktop.token.clear());
+    // The file is rewritten now, not at the next save: a crash before that save must not leave the
+    // secret on disk after the vault already has it.
+    store.flush().ok();
+    true
+}
+
+/// Write the pairing's token and clear the legacy copy the settings file may still hold.
+pub fn remember(data_dir: &Path, store: &mut SettingsStore<PhonePrefs>, token: &str) {
+    let vault = open(data_dir);
+    if token.is_empty() {
+        vault.delete(TOKEN_KEY);
+    } else {
+        vault.set(TOKEN_KEY, token);
+    }
+    if !store.get().desktop.token.is_empty() {
+        store.update(|prefs| prefs.desktop.token.clear());
+        store.flush().ok();
+    }
+}
+
+/// The token the next link opens with.
+#[must_use]
+pub fn token(data_dir: &Path) -> String {
+    open(data_dir).get(TOKEN_KEY).unwrap_or_default()
+}
+
+/// The host without a secure-store bridge: one JSON map in a file only the app may read.
+#[derive(Debug, Clone)]
+pub struct FileVault {
+    path: PathBuf,
+}
+
+impl FileVault {
+    /// A vault at `path`; the directory is made on the first write.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn read(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn write(&self, values: &BTreeMap<String, String>) -> bool {
+        let Ok(text) = serde_json::to_string_pretty(values) else {
+            return false;
+        };
+        let Some(parent) = self.path.parent() else {
+            return false;
+        };
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let Ok(mut file) = options.open(&tmp) else {
+            return false;
+        };
+        use std::io::Write as _;
+        if file.write_all(text.as_bytes()).is_err() {
+            return false;
+        }
+        drop(file);
+        std::fs::rename(&tmp, &self.path).is_ok()
+    }
+}
+
+impl Vault for FileVault {
+    fn get(&self, key: &str) -> Option<String> {
+        self.read().get(key).cloned()
+    }
+
+    fn set(&self, key: &str, value: &str) -> bool {
+        let mut values = self.read();
+        values.insert(key.to_owned(), value.to_owned());
+        self.write(&values)
+    }
+
+    fn delete(&self, key: &str) {
+        let mut values = self.read();
+        if values.remove(key).is_some() {
+            self.write(&values);
+        }
+    }
+}
+
+/// iOS: the token is a Keychain row, read and written through the host's bridge in `ios/main.m`.
+#[cfg(target_os = "ios")]
+struct Keychain;
+
+#[cfg(target_os = "ios")]
+impl Vault for Keychain {
+    fn get(&self, key: &str) -> Option<String> {
+        bridge::get(key)
+    }
+
+    fn set(&self, key: &str, value: &str) -> bool {
+        bridge::set(key, value)
+    }
+
+    fn delete(&self, key: &str) {
+        bridge::delete(key);
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod bridge {
+    use std::ffi::{CStr, CString, c_char};
+
+    /// The Keychain call's buffer. A bearer token is 64 hex characters; the room is for any
+    /// server that issues more.
+    const CAP: usize = 4096;
+
+    unsafe extern "C" {
+        fn sortlens_mobile_secret_get(key: *const c_char, out: *mut c_char, cap: usize) -> isize;
+        fn sortlens_mobile_secret_set(key: *const c_char, value: *const c_char) -> bool;
+        fn sortlens_mobile_secret_delete(key: *const c_char);
+    }
+
+    pub fn get(key: &str) -> Option<String> {
+        let account = CString::new(key).ok()?;
+        let mut out = [0 as c_char; CAP];
+        // SAFETY: the account is NUL-terminated and `out` is a live buffer of `CAP` bytes, which
+        // the host only writes to when the row fits (it refuses a value of `CAP` bytes or more).
+        let written = unsafe { sortlens_mobile_secret_get(account.as_ptr(), out.as_mut_ptr(), CAP) };
+        if written <= 0 {
+            return None;
+        }
+        // SAFETY: the host NUL-terminates the bytes it wrote, so the buffer is a valid C string.
+        let value = unsafe { CStr::from_ptr(out.as_ptr()) };
+        value.to_str().ok().map(ToOwned::to_owned)
+    }
+
+    pub fn set(key: &str, value: &str) -> bool {
+        let (Ok(account), Ok(secret)) = (CString::new(key), CString::new(value)) else {
+            return false;
+        };
+        // SAFETY: both arguments are NUL-terminated strings the host only reads.
+        unsafe { sortlens_mobile_secret_set(account.as_ptr(), secret.as_ptr()) }
+    }
+
+    pub fn delete(key: &str) {
+        let Ok(account) = CString::new(key) else {
+            return;
+        };
+        // SAFETY: the account is a NUL-terminated string the host only reads.
+        unsafe { sortlens_mobile_secret_delete(account.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileVault, TOKEN_KEY, Vault, adopt, open, remember};
+    use crate::prefs::{self, DesktopPrefs};
+    use sortlens_testkit::Fixture;
+
+    const TOKEN: &str = "6f1d2c3b4a5968778695a4b3c2d1e0f16f1d2c3b4a5968778695a4b3c2d1e0f1";
+
+    /// A phone that paired under the old build has its token in `config.toml`. Opening must move
+    /// it into the vault and leave the file without the secret, while the address stays readable.
+    #[test]
+    fn a_paired_token_moves_out_of_the_settings_file() {
+        let fixture = Fixture::new("phone-secret-adopt");
+        let (mut store, _) = prefs::open(fixture.root());
+        store.update(|prefs: &mut crate::prefs::PhonePrefs| {
+            prefs.desktop = DesktopPrefs {
+                host: "192.168.1.10".into(),
+                port: 52_114,
+                token: TOKEN.into(),
+                device: "phone".into(),
+            };
+        });
+        store.flush().expect("the settings file is writable");
+
+        let vault = FileVault::new(fixture.root().join("secrets.json"));
+        assert!(adopt(&mut store, &vault), "the legacy token moved");
+        assert_eq!(vault.get(TOKEN_KEY).as_deref(), Some(TOKEN));
+        assert!(store.get().desktop.token.is_empty(), "the settings field is cleared");
+        let text = std::fs::read_to_string(prefs::path(fixture.root())).expect("the file is readable");
+        assert!(!text.contains(TOKEN), "the bearer token must not survive in config.toml: {text}");
+        assert!(text.contains("192.168.1.10"), "the address is not a secret and stays");
+        assert_eq!(store.get().desktop.host, "192.168.1.10");
+    }
+
+    /// A file without a legacy token adopts nothing, so an unpaired phone writes no vault.
+    #[test]
+    fn an_unpaired_phone_adopts_nothing() {
+        let fixture = Fixture::new("phone-secret-unpaired");
+        let (mut store, _) = prefs::open(fixture.root());
+        let vault = FileVault::new(fixture.root().join("secrets.json"));
+        assert!(!adopt(&mut store, &vault));
+        assert!(!fixture.root().join("secrets.json").exists());
+    }
+
+    /// The token outlives the process (the link reopens paired) and Forget removes it from the vault
+    /// as well as the file, so a re-pair does not inherit the old secret.
+    #[test]
+    fn the_vault_survives_a_restart_and_forgetting_removes_the_token() {
+        let fixture = Fixture::new("phone-secret-restart");
+        let (mut store, _) = prefs::open(fixture.root());
+        store.flush().expect("the settings file is writable");
+        remember(fixture.root(), &mut store, TOKEN);
+        assert_eq!(super::token(fixture.root()), TOKEN);
+        let text = std::fs::read_to_string(prefs::path(fixture.root())).expect("the file is readable");
+        assert!(!text.contains(TOKEN));
+
+        remember(fixture.root(), &mut store, "");
+        assert!(super::token(fixture.root()).is_empty());
+    }
+
+    /// The fallback file is the app's own: mode 0600 on a Unix host, so another account cannot read
+    /// the token even where there is no Keychain.
+    #[cfg(unix)]
+    #[test]
+    fn the_fallback_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("phone-secret-mode");
+        let vault = open(fixture.root());
+        assert!(vault.set(TOKEN_KEY, TOKEN));
+        let mode = std::fs::metadata(fixture.root().join("secrets.json"))
+            .expect("the file exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the secret file must be owner-only: {mode:o}");
+    }
+}

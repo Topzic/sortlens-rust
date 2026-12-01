@@ -16,6 +16,84 @@
 #import <objc/runtime.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#import <Security/Security.h>
+#include <string.h>
+
+// The bearer token a pairing leaves is a credential, so it lives in the Keychain, not the settings
+// file: the reference app keeps it in `expo-secure-store`, which is this same store. The service is
+// the bundle's package id, so a rebuilt binary keeps the rows it wrote.
+static NSString *const SortlensSecretService = @"app.sortlens.mobile";
+
+static NSMutableDictionary *SortlensSecretQuery(NSString *account) {
+    return [@{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: SortlensSecretService,
+        (__bridge id)kSecAttrAccount: account,
+    } mutableCopy];
+}
+
+static NSString *SortlensSecretAccount(const char *key) {
+    if (key == NULL) {
+        return nil;
+    }
+    NSString *account = [NSString stringWithUTF8String:key];
+    return account.length > 0 ? account : nil;
+}
+
+// The bytes written to `out`, or -1 when there is no row or it does not fit the caller's buffer.
+intptr_t sortlens_mobile_secret_get(const char *key, char *out, size_t cap) {
+    NSString *account = SortlensSecretAccount(key);
+    if (account == nil || out == NULL || cap == 0) {
+        return -1;
+    }
+    NSMutableDictionary *query = SortlensSecretQuery(account);
+    query[(__bridge id)kSecReturnData] = @YES;
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef item = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &item);
+    if (status != errSecSuccess || item == NULL) {
+        return -1;
+    }
+    NSData *data = (__bridge_transfer NSData *)item;
+    if (data.length == 0 || data.length >= cap) {
+        return -1;
+    }
+    memcpy(out, data.bytes, data.length);
+    out[data.length] = '\0';
+    return (intptr_t)data.length;
+}
+
+bool sortlens_mobile_secret_set(const char *key, const char *value) {
+    NSString *account = SortlensSecretAccount(key);
+    if (account == nil || value == NULL) {
+        return false;
+    }
+    NSString *text = [NSString stringWithUTF8String:value];
+    if (text == nil) {
+        return false;
+    }
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (data == nil) {
+        return false;
+    }
+    // One row per account: replace rather than add twice.
+    SecItemDelete((__bridge CFDictionaryRef)SortlensSecretQuery(account));
+    NSMutableDictionary *item = SortlensSecretQuery(account);
+    item[(__bridge id)kSecValueData] = data;
+    // Readable after the first unlock, so a background upload that starts while the phone is
+    // locked still authenticates, and this device only, so an iCloud backup does not carry the
+    // secret to another phone.
+    item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess;
+}
+
+void sortlens_mobile_secret_delete(const char *key) {
+    NSString *account = SortlensSecretAccount(key);
+    if (account == nil) {
+        return;
+    }
+    SecItemDelete((__bridge CFDictionaryRef)SortlensSecretQuery(account));
+}
 
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);

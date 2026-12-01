@@ -2303,7 +2303,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     host's wgpu renderer with the map's own attribution, and the credit always names the frame that was
     drawn (2026-11-30; `MOBILE_PLAN.md`, M7). A failed online map now says why under the credit and offers a
     44-point Retry that rebuilds it at its last camera, so the phone never falls back silently (2026-11-30;
-    `MOBILE_PLAN.md`, M7). Its on-device pass is still open. M4's implementation is
+    `MOBILE_PLAN.md`, M7). Its paired desktop token now lives in the iOS Keychain — a 0600 fallback file where
+    no bridge has landed — instead of the settings document, and a token an older build left in
+    `config.toml` is moved there and cleared on open (2026-12-01; `MOBILE_PLAN.md`, M8); Android's Keystore
+    bridge is still owed. Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,

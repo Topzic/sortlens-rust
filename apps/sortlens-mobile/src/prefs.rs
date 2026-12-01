@@ -107,7 +107,9 @@ pub struct DesktopPrefs {
     pub host: String,
     /// The port the desktop's server announced.
     pub port: u16,
-    /// The scoped bearer token pairing produced; empty until then.
+    /// Where a pairing used to leave its bearer token. `secret::adopt` moves it into the platform
+    /// vault on the first frame and clears this, so a file from before that change still pairs and
+    /// a new file keeps only the address and the device name.
     pub token: String,
     /// The device name the server recorded for this phone.
     pub device: String,

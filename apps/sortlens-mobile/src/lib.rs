@@ -19,6 +19,7 @@ pub mod photos_cache;
 pub mod photos_page;
 pub mod places;
 pub mod prefs;
+pub mod secret;
 pub mod send;
 
 use std::path::{Path, PathBuf};
@@ -174,7 +175,7 @@ impl App {
         // The settings first, so the very first frame is already the theme the person chose and the
         // grid opens in the order they left it. A file that could not be read in full is reported
         // before anything else, because its defaults are what is on screen.
-        let (store, report) = prefs::open(&data_dir);
+        let (mut store, report) = prefs::open(&data_dir);
         // The phone's own light/dark answer, read once here so the first frame is already the right
         // preset; a change while the app runs is read by `poll_appearance`.
         let style = appearance::style();
@@ -214,6 +215,11 @@ impl App {
         // A previous install's container can leave roots behind that can never be read again; they
         // are dropped before anything scans, so the live library is not counted twice.
         forget_previous_containers(&mut engine, &data_dir);
+        // The bearer token is a credential: an older build left it in the settings file, so it
+        // moves into the platform's vault before the link opens, and the file never holds it again.
+        let vault = secret::open(&data_dir);
+        secret::adopt(&mut store, &*vault);
+        let token = vault.get(secret::TOKEN_KEY).unwrap_or_default();
         let desktop = store.get().desktop.clone();
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
@@ -221,7 +227,7 @@ impl App {
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
-            link: DesktopLink::open(&desktop.host, desktop.port, &desktop.token, &desktop.device),
+            link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device),
             data_dir,
             importing: false,
             awaiting_access: false,
@@ -871,15 +877,21 @@ impl App {
         }
     }
 
-    /// Write the link's current pairing into the settings document, the one place the token
-    /// survives the OS ending the process.
+    /// Write the link's current pairing: the address to the settings document, the token to the
+    /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
         let (host, port, token, device) = self.link.config();
         let host = host.to_owned();
         let token = token.to_owned();
         let device = device.to_owned();
+        secret::remember(&self.data_dir, &mut self.store, &token);
         self.store.update(move |prefs| {
-            prefs.desktop = crate::prefs::DesktopPrefs { host, port, token, device };
+            prefs.desktop = crate::prefs::DesktopPrefs {
+                host,
+                port,
+                token: String::new(),
+                device,
+            };
         });
     }
 
