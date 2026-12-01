@@ -1,5 +1,44 @@
 # Checkpoint
 
+## 2026-12-01 (two-hundredth) — a held fingerprint makes the phone's wire TLS-only
+
+- **Why.** The last M8 entry made the pair and the client able to speak TLS 1.3 to a server whose
+  certificate digest the device pinned, and named the phone's half as next: carry the fingerprint into
+  pairing, keep it in the Keychain vault beside the token, and let the link use the TLS transport. This
+  tick lands the storage and wire half; the pairing form's field is the one piece a person still needs.
+- **What shipped.** `crates/remote/src/client.rs` gains `Wire`: `Plain(TcpTransport)` when the device
+  holds no pin and `Pinned(TlsTransport)` when it does, chosen before the first request byte, so a
+  phone with a fingerprint has no plaintext path to fall back to. `crates/remote/src/send.rs` adds
+  `SendQueue::spawn_on(addr, token, pin, items)` (the old `spawn` is its `None` case) and the run's
+  client is a `Client<Wire>`, so every upload in a run rides the same pinned wire. In
+  `apps/sortlens-mobile/src/send.rs` `DesktopLink` keeps the pin and uses it for `pair`, `test` and
+  `send`, exposes `with_pin`/`pin`, and `forget` drops it with the token. `secret.rs` stores it under
+  `sortlens_tls_fingerprint` in the platform vault beside the token, `adopt_pin` moves a hand-written
+  `tls = "sha256:…"` out of `config.toml` into the vault on the first frame and clears the file, and
+  `App::new` reads it back and hands the link `with_pin`. `DesktopPrefs` keeps the legacy `tls` field
+  for that one read; `save_link` writes the fingerprint to the vault, never to the document.
+- **Red first.** `a_pin_puts_tls_on_the_wire_before_any_request_byte` reads the first three bytes the
+  listener sees: a TLS handshake record (`0x16`) with a pin where `GET` would be, and `GET` without
+  one; `a_pinned_fingerprint_moves_out_of_the_settings_file` and
+  `forgetting_a_pairing_clears_the_fingerprint` pin the vault's adopt/clear contract, and
+  `forgetting_the_desktop_drops_the_pinned_fingerprint` pins the link's.
+- **Gates.** `cargo test -p sortlens-remote a_pin_puts_tls` (1 pass), `cargo test -p sortlens-mobile pin`
+  (3 pass), `cargo fmt --all -- --check` clean, `cargo xtask ci` exit 0 (workspace and doc tests, clippy
+  `-D warnings`, layers, roots, assets, fonts, version, attribution, a11y, docs, templates, workflows),
+  `cargo xtask snapshot` (5 unchanged goldens), `cargo xtask deny` (advisories, bans, licenses, sources),
+  and `cargo xtask mobile ios` + `mobile android` (with `ANDROID_HOME` naming the installed SDK) all exit 0.
+  No UI, font or asset changed, so `screenshots` is not this slice's gate.
+- **Not verified.** The pairing screen still has no fingerprint field, so a pin is only reachable by
+  writing `tls = "sha256:…"` into the settings document before launch; no simulator or device run was
+  taken (the test frames have no TLS desktop), and Android's Keystore bridge is still owed.
+- **Files.** `crates/remote/src/client.rs`, `crates/remote/src/send.rs`,
+  `apps/sortlens-mobile/src/send.rs`, `apps/sortlens-mobile/src/secret.rs`,
+  `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md`,
+  `CHECKPOINT.md`.
+- **Next.** Put the printed `sha256:…` in the phone's pairing form so pairing carries the pin (the
+  fill path `adopt_pin` already implements for the settings document), then the on-device pass over a
+  TLS desktop, then Android's Keystore bridge.
+
 ## 2026-11-29 (hundred-and-ninety-ninth) — the phone's photograph is the whole screen
 
 - **Why it came up.** The owner's verdict on the phone build was that the browsing shell should stay (it is

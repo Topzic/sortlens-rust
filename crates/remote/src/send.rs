@@ -20,7 +20,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::client::{Client, ClientError, LocalCopy, TcpTransport, UploadItem};
+use crate::client::{Client, ClientError, LocalCopy, UploadItem, Wire};
+use crate::tls::Pin;
 
 /// One photograph queued for the desktop.
 ///
@@ -99,6 +100,17 @@ impl SendQueue {
     /// Start a run: pair with the desktop at `addr` (the address its `listening` line announced)
     /// under the device's stored token, and send every item in order on the worker thread.
     pub fn spawn(addr: impl Into<String> + Send + 'static, token: impl Into<String> + Send + 'static, items: Vec<SendItem>) -> Self {
+        Self::spawn_on(addr, token, None, items)
+    }
+
+    /// Start a run over the wire `pin` names: TLS when the device holds a pinned fingerprint,
+    /// the plain HTTP wire when it does not.
+    pub fn spawn_on(
+        addr: impl Into<String> + Send + 'static,
+        token: impl Into<String> + Send + 'static,
+        pin: Option<Pin>,
+        items: Vec<SendItem>,
+    ) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             running: true,
             done: 0,
@@ -111,7 +123,7 @@ impl SendQueue {
         let worker_cancel = cancel.clone();
         let spawned = std::thread::Builder::new()
             .name("sortlens-send".into())
-            .spawn(move || run(worker_shared, worker_cancel, addr.into(), token.into(), items));
+            .spawn(move || run(worker_shared, worker_cancel, addr.into(), token.into(), pin, items));
         if let Err(error) = spawned {
             // No worker means no run: report the reason once instead of a queue that claims to
             // be running forever with nothing behind it.
@@ -154,9 +166,9 @@ impl SendQueue {
 }
 
 /// The worker's whole body: connect, then one photograph at a time, reporting as it goes.
-fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token: String, items: Vec<SendItem>) {
+fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token: String, pin: Option<Pin>, items: Vec<SendItem>) {
     let mut outcome = SendOutcome::default();
-    let mut client = Client::paired(token, TcpTransport::new(addr));
+    let mut client = Client::paired(token, Wire::new(addr, pin));
     if let Err(error) = client.health() {
         outcome.error = Some(error.to_string());
         finish(&shared, outcome);
@@ -188,7 +200,7 @@ fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token:
 /// Send one photograph, recording exactly one of the three ways it can go: landed, refused, or
 /// the device could not reach the desktop at all. Returns true when the run must stop — a dead
 /// connection fails every remaining item the same way, each after its own connect timeout.
-fn send_one(client: &mut Client<TcpTransport>, item: &SendItem, outcome: &mut SendOutcome) -> bool {
+fn send_one(client: &mut Client<Wire>, item: &SendItem, outcome: &mut SendOutcome) -> bool {
     let bytes = match std::fs::read(&item.path) {
         Ok(bytes) => bytes,
         Err(error) => {

@@ -219,7 +219,9 @@ impl App {
         // moves into the platform's vault before the link opens, and the file never holds it again.
         let vault = secret::open(&data_dir);
         secret::adopt(&mut store, &*vault);
+        secret::adopt_pin(&mut store, &*vault);
         let token = vault.get(secret::TOKEN_KEY).unwrap_or_default();
+        let pin = sortlens_remote::tls::Pin::parse(&vault.get(secret::PIN_KEY).unwrap_or_default()).ok();
         let desktop = store.get().desktop.clone();
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
@@ -227,7 +229,7 @@ impl App {
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
-            link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device),
+            link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device).with_pin(pin),
             data_dir,
             importing: false,
             awaiting_access: false,
@@ -885,12 +887,15 @@ impl App {
         let token = token.to_owned();
         let device = device.to_owned();
         secret::remember(&self.data_dir, &mut self.store, &token);
+        let fingerprint = self.link.pin().map(|pin| pin.to_string());
+        secret::remember_pin(&self.data_dir, fingerprint.as_deref());
         self.store.update(move |prefs| {
             prefs.desktop = crate::prefs::DesktopPrefs {
                 host,
                 port,
                 token: String::new(),
                 device,
+                tls: String::new(),
             };
         });
     }

@@ -113,6 +113,11 @@ pub struct DesktopPrefs {
     pub token: String,
     /// The device name the server recorded for this phone.
     pub device: String,
+    /// Where a pinned TLS fingerprint used to be written by hand. secret::adopt_pin moves it
+    /// into the platform vault on the first frame and clears this, so a file from before that
+    /// change still pins the desktop and a new file keeps the fingerprint nowhere on disk.
+    #[serde(default)]
+    pub tls: String,
 }
 
 impl Settings for PhonePrefs {

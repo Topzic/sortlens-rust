@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use sortlens_core::PhotoId;
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, TcpTransport};
+use sortlens_remote::client::{Client, Wire};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
+use sortlens_remote::tls::Pin;
 use sortlens_ui::{SendSurface, i18n};
 
 /// The name this phone records itself under when it pairs.
@@ -55,6 +56,10 @@ pub struct DesktopLink {
     port: u16,
     token: Option<String>,
     device: String,
+    /// The desktop's pinned certificate fingerprint: with one, every request is TLS and a
+    /// different certificate is refused mid-handshake. Without one the link is the plain HTTP
+    /// wire an unpaired desktop serves.
+    pin: Option<Pin>,
     /// The send run in flight, if there is one.
     queue: Option<SendQueue>,
     /// The pairing attempt in flight, if there is one.
@@ -76,12 +81,27 @@ impl DesktopLink {
             port,
             token: (!token.is_empty()).then(|| token.to_owned()),
             device: device.to_owned(),
+            pin: None,
             queue: None,
             pairing: None,
             check: None,
             check_last: None,
             last: None,
         }
+    }
+
+    /// Keep the desktop's pinned fingerprint. A link built without one in a later launch must
+    /// not fall back to plaintext silently, so the host reads this back from the vault.
+    #[must_use]
+    pub fn with_pin(mut self, pin: Option<Pin>) -> Self {
+        self.pin = pin;
+        self
+    }
+
+    /// The fingerprint the link trusts, for the vault to keep beside the token.
+    #[must_use]
+    pub fn pin(&self) -> Option<Pin> {
+        self.pin
     }
 
     /// The desktop's address, for the settings document to keep current.
@@ -100,9 +120,10 @@ impl DesktopLink {
         let worker = answer.clone();
         let address = host.to_owned();
         let worker_host = address.clone();
+        let pin = self.pin;
         let code = code.to_owned();
         let spawned = std::thread::Builder::new().name("sortlens-pair".into()).spawn(move || {
-            let mut client = Client::new(TcpTransport::new(format!("{worker_host}:{port}")));
+            let mut client = Client::new(Wire::new(format!("{worker_host}:{port}"), pin));
             let result = match client.pair(&code, DEVICE) {
                 Ok(()) => Ok((
                     client.token().unwrap_or_default().to_owned(),
@@ -174,8 +195,9 @@ impl DesktopLink {
         let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
         let worker = answer.clone();
         let addr = format!("{host}:{port}");
+        let pin = self.pin;
         let spawned = std::thread::Builder::new().name("sortlens-check".into()).spawn(move || {
-            let mut client = Client::new(TcpTransport::new(addr));
+            let mut client = Client::new(Wire::new(addr, pin));
             let result = client.health().map(|_| ()).map_err(|error| error.to_string());
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
@@ -238,6 +260,7 @@ impl DesktopLink {
         self.port = 0;
         self.token = None;
         self.device.clear();
+        self.pin = None;
         self.last = None;
     }
 
@@ -249,9 +272,10 @@ impl DesktopLink {
             return;
         }
         self.last = None;
-        self.queue = Some(SendQueue::spawn(
+        self.queue = Some(SendQueue::spawn_on(
             format!("{host}:{port}", host = self.host, port = self.port),
             token,
+            self.pin,
             items,
         ));
     }
@@ -486,6 +510,17 @@ mod tests {
         assert!(link.poll_pair().is_none(), "the answer is read once, not twice");
     }
 
+    /// A pin is part of the pairing: Forget drops it beside the token, so a later pairing to a
+    /// different desktop cannot be vouched for by a fingerprint this phone chose for another.
+    #[test]
+    fn forgetting_the_desktop_drops_the_pinned_fingerprint() {
+        let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
+        let mut link = DesktopLink::open("192.168.1.10", 52_114, "tok-1", "phone").with_pin(Some(pin));
+        assert_eq!(link.pin(), Some(pin));
+        link.forget();
+        assert_eq!(link.pin(), None);
+    }
+
     /// A server that pairs one client: it reads the request head and answers with a token and
     /// the name the desktop recorded. Returns the address to dial and the thread to join.
     fn fake_pair_server(token: &'static str, device: &'static str) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
@@ -569,6 +604,7 @@ mod tests {
                 port: 52_114,
                 token: "tok-1".into(),
                 device: "Ian's phone".into(),
+                tls: String::new(),
             };
         });
         store.flush().expect("the settings file is writable");

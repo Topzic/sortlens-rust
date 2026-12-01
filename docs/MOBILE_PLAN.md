@@ -2383,6 +2383,24 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     Keychain vault beside the token, and make `DesktopLink` use `TlsTransport`, then take the
     on-device pass. Until that lands, TLS is a server and shared-client capability, not a phone
     connection, and the login and People screens still wait.
+  - **Progress (2026-12-01, M8's phone link): a held fingerprint makes the phone's wire TLS-only, and the pin lives in the vault beside the token.**
+    The previous entry's next step, minus the one piece a person still needs on a screen: this tick lands
+    the storage and transport half. `crates/remote/src/client.rs` gains `Wire` — `Plain` without a pin,
+    `Pinned` with one — chosen before the first request byte, so a phone holding a fingerprint has no
+    plaintext path at all, and `SendQueue::spawn_on` carries the pin through every upload a run makes.
+    `apps/sortlens-mobile/src/send.rs`'s `DesktopLink` keeps the pin and uses it for pairing, the
+    connection test and the send run; `secret.rs` keeps it under `sortlens_tls_fingerprint` in the
+    platform vault, `adopt_pin` moves a hand-written `tls = "sha256:…"` out of `config.toml` into the
+    vault on the first frame, and Forget clears it with the token. Tests:
+    `a_pin_puts_tls_on_the_wire_before_any_request_byte` reads a TLS handshake record where the plain
+    `GET` would be and the plain `GET` without a pin; `a_pinned_fingerprint_moves_out_of_the_settings_file`
+    was red first (`adopt_pin` did not exist and the file kept the text) and now proves the text leaves
+    `config.toml`; `forgetting_a_pairing_clears_the_fingerprint` and
+    `forgetting_the_desktop_drops_the_pinned_fingerprint` pin the two clear paths.
+    **Still open:** the pairing form has no fingerprint field, so today a pin is set by writing `tls =
+    "sha256:…"` into the settings document before launch (the adopt path a field will reuse); no device
+    or simulator run over a TLS desktop was taken, because the test frames have no TLS desktop.
+    Next: the pairing form's fingerprint field, then the on-device pass, then Android's Keystore bridge.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 

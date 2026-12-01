@@ -24,6 +24,11 @@ use crate::prefs::PhonePrefs;
 /// The key the handoff's `AuthContext` uses, kept so the same name means the same secret.
 pub const TOKEN_KEY: &str = "sortlens_auth_token";
 
+/// The vault key the desktop's pinned certificate fingerprint lives under (M8). It sits beside
+/// the token because a token is only the right server's token when the certificate is pinned:
+/// without one, whatever answers at the address can ask for the bearer token.
+pub const PIN_KEY: &str = "sortlens_tls_fingerprint";
+
 /// The fallback file, beside the catalogue and outside it.
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 const VAULT_FILE: &str = "secrets.json";
@@ -88,6 +93,39 @@ pub fn remember(data_dir: &Path, store: &mut SettingsStore<PhonePrefs>, token: &
 #[must_use]
 pub fn token(data_dir: &Path) -> String {
     open(data_dir).get(TOKEN_KEY).unwrap_or_default()
+}
+
+/// The fingerprint the next link opens with, as the desktop printed it (sha256:<hex>), or an
+/// empty string when this phone holds no pin.
+#[must_use]
+pub fn pin(data_dir: &Path) -> String {
+    open(data_dir).get(PIN_KEY).unwrap_or_default()
+}
+
+/// Move a fingerprint an older build left in the settings document into the vault, beside the
+/// token. Returns whether one moved; the file is only rewritten once the vault accepted it.
+pub fn adopt_pin(store: &mut SettingsStore<PhonePrefs>, vault: &dyn Vault) -> bool {
+    let legacy = store.get().desktop.tls.clone();
+    if legacy.is_empty() {
+        return false;
+    }
+    if !vault.set(PIN_KEY, &legacy) {
+        return false;
+    }
+    store.update(|prefs| prefs.desktop.tls.clear());
+    store.flush().ok();
+    true
+}
+
+/// Store the fingerprint a pairing pinned, or clear it when the pairing is forgotten.
+pub fn remember_pin(data_dir: &Path, fingerprint: Option<&str>) {
+    let vault = open(data_dir);
+    match fingerprint {
+        Some(text) if !text.is_empty() => {
+            vault.set(PIN_KEY, text);
+        }
+        _ => vault.delete(PIN_KEY),
+    }
 }
 
 /// The host without a secure-store bridge: one JSON map in a file only the app may read.
@@ -225,7 +263,7 @@ mod bridge {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileVault, TOKEN_KEY, Vault, adopt, open, remember};
+    use super::{FileVault, PIN_KEY, TOKEN_KEY, Vault, adopt, adopt_pin, open, pin, remember, remember_pin};
     use crate::prefs::{self, DesktopPrefs};
     use sortlens_testkit::Fixture;
 
@@ -243,6 +281,7 @@ mod tests {
                 port: 52_114,
                 token: TOKEN.into(),
                 device: "phone".into(),
+                tls: String::new(),
             };
         });
         store.flush().expect("the settings file is writable");
@@ -255,6 +294,44 @@ mod tests {
         assert!(!text.contains(TOKEN), "the bearer token must not survive in config.toml: {text}");
         assert!(text.contains("192.168.1.10"), "the address is not a secret and stays");
         assert_eq!(store.get().desktop.host, "192.168.1.10");
+    }
+
+    /// A fingerprint an older build left in the settings document moves into the vault beside
+    /// the token, and the file keeps no copy.
+    #[test]
+    fn a_pinned_fingerprint_moves_out_of_the_settings_file() {
+        const PIN: &str = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let fixture = Fixture::new("phone-secret-pin-adopt");
+        let (mut store, _) = prefs::open(fixture.root());
+        store.update(|prefs: &mut crate::prefs::PhonePrefs| {
+            prefs.desktop = DesktopPrefs {
+                host: "192.168.1.10".into(),
+                port: 52_114,
+                token: TOKEN.into(),
+                device: "phone".into(),
+                tls: PIN.into(),
+            };
+        });
+        store.flush().expect("the settings file is writable");
+        let vault = FileVault::new(fixture.root().join("secrets.json"));
+        assert!(adopt_pin(&mut store, &vault), "the legacy fingerprint moved");
+        assert_eq!(vault.get(PIN_KEY).as_deref(), Some(PIN));
+        assert!(store.get().desktop.tls.is_empty(), "the settings field is cleared");
+        assert_eq!(pin(fixture.root()), PIN);
+        let text = std::fs::read_to_string(prefs::path(fixture.root())).expect("the file is readable");
+        assert!(!text.contains(PIN), "the fingerprint must not survive in config.toml: {text}");
+    }
+
+    /// Forgetting the desktop clears the fingerprint with the token: a pin left behind would
+    /// vouch for a server this phone no longer pairs with.
+    #[test]
+    fn forgetting_a_pairing_clears_the_fingerprint() {
+        const PIN: &str = "sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+        let fixture = Fixture::new("phone-secret-pin-forget");
+        remember_pin(fixture.root(), Some(PIN));
+        assert_eq!(pin(fixture.root()), PIN);
+        remember_pin(fixture.root(), None);
+        assert!(pin(fixture.root()).is_empty());
     }
 
     /// A file without a legacy token adopts nothing, so an unpaired phone writes no vault.

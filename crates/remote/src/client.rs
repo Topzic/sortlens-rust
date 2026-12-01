@@ -10,6 +10,8 @@
 use serde_json::{Value, json};
 use std::fmt;
 
+use crate::tls::TlsTransport;
+
 /// Why a client call failed.
 #[derive(Debug)]
 pub enum ClientError {
@@ -231,6 +233,36 @@ impl Transport for TcpTransport {
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
         exchange(&mut stream, method, path, headers, body)
+    }
+}
+
+/// The device's socket: plaintext, or TLS whose server must present the certificate the device
+/// pinned. The choice is made before the first byte from the pin the device holds, so a paired
+/// phone with a fingerprint has no plaintext path at all.
+pub enum Wire {
+    /// No pin: the plain HTTP wire the loopback harness and an unpaired test use.
+    Plain(TcpTransport),
+    /// A pin: TLS 1.3, and a certificate that does not match it is refused mid-handshake.
+    Pinned(TlsTransport),
+}
+
+impl Wire {
+    /// The wire for `addr`: TLS when `pin` is held, plaintext when it is not.
+    #[must_use]
+    pub fn new(addr: impl Into<String>, pin: Option<crate::tls::Pin>) -> Self {
+        match pin {
+            Some(pin) => Self::Pinned(TlsTransport::new(addr, pin)),
+            None => Self::Plain(TcpTransport::new(addr)),
+        }
+    }
+}
+
+impl Transport for Wire {
+    fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
+        match self {
+            Self::Plain(inner) => inner.request(method, path, headers, body),
+            Self::Pinned(inner) => inner.request(method, path, headers, body),
+        }
     }
 }
 
@@ -661,6 +693,43 @@ fn server_error(status: u16, body: &Value) -> ClientError {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::tls::Pin;
+
+    /// A held fingerprint puts TLS on the wire before the first request byte, so a paired
+    /// phone cannot be read by whoever answers at the address; no fingerprint sends the plain
+    /// HTTP request the loopback harness proves.
+    #[test]
+    fn a_pin_puts_tls_on_the_wire_before_any_request_byte() {
+        use std::io::Read as _;
+        fn first_bytes(on_the_wire: impl FnOnce(String)) -> [u8; 3] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let addr = listener.local_addr().expect("local addr");
+            let seen = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("a client");
+                let mut head = [0u8; 3];
+                stream.read_exact(&mut head).expect("the first bytes");
+                head
+            });
+            on_the_wire(addr.to_string());
+            seen.join().expect("the listener")
+        }
+        let pinned = first_bytes(|addr| {
+            let mut wire = Wire::new(addr, Some(Pin::of_der(b"a certificate nobody minted")));
+            assert!(
+                wire.request("GET", "/health", &[], &[]).is_err(),
+                "an unanswered handshake is a refused request"
+            );
+        });
+        assert_eq!(
+            pinned[0], 0x16,
+            "the first byte is a TLS handshake record, not the ASCII of GET: {pinned:?}"
+        );
+        let plain = first_bytes(|addr| {
+            let mut wire = Wire::new(addr, None);
+            assert!(wire.request("GET", "/health", &[], &[]).is_err());
+        });
+        assert_eq!(&plain, b"GET", "without a pin the request is the plain HTTP one");
+    }
 
     /// The chunk plan covers the file exactly once, contiguously, ending one byte short of
     /// the total: the shape the server's `start != received_now` guard demands.
