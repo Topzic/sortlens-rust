@@ -129,7 +129,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let now = unix_now();
     let gate = match &code {
         Some(pinned) => PairingGate::new(pinned.clone(), now, ttl),
-        None => PairingGate::new(sortlens_remote::pairing::generate_code(entropy().as_bytes()), now, ttl),
+        None => {
+            let entropy = sortlens_remote::pairing::os_entropy().map_err(|error| error.to_string())?;
+            PairingGate::new(sortlens_remote::pairing::generate_code(&entropy), now, ttl)
+        }
     };
     let config = api::ServerConfig {
         album: album.clone(),
@@ -180,7 +183,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
         pump(&mut server);
         // The pairing code keeps its ten minutes even while nothing is connected.
         if server.pairing_expired(unix_now()) {
-            let fresh = sortlens_remote::pairing::generate_code(entropy().as_bytes());
+            let entropy = sortlens_remote::pairing::os_entropy().map_err(|error| error.to_string())?;
+            let fresh = sortlens_remote::pairing::generate_code(&entropy);
             server.rotate_pairing(fresh, unix_now());
             println!("pairing {}", server.pairing_code());
             let _ = std::io::stdout().flush();
@@ -211,16 +215,4 @@ fn pump(server: &mut Server) {
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-fn entropy() -> String {
-    format!(
-        "{}-{:?}-{:?}",
-        unix_now(),
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0)
-    )
 }

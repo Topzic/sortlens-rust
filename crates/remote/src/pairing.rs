@@ -2,8 +2,9 @@
 //!
 //! The server prints a six-digit code when it starts (and refreshes it every ten minutes).
 //! A device that knows the code posts it once to `/pair` and receives a scoped bearer token.
-//! Wrong attempts are counted: five and the current code is dead, so a guesser on the LAN
-//! cannot grind through it.
+//! Both the code and the token draw from the operating system's CSPRNG, never from the clock
+//! or the process id, and a host whose random source fails refuses to pair. Wrong attempts are
+//! counted: five and the current code is dead, so a guesser on the LAN cannot grind through it.
 
 use sortlens_core::Error as CoreError;
 use sortlens_core::Result;
@@ -91,7 +92,7 @@ impl PairingGate {
         if self.wrong >= MAX_ATTEMPTS {
             return Err(PairError::Locked);
         }
-        if self.code != code {
+        if !codes_match(&self.code, code) {
             self.wrong += 1;
             if self.wrong >= MAX_ATTEMPTS {
                 return Err(PairError::Locked);
@@ -104,12 +105,37 @@ impl PairingGate {
     }
 }
 
-/// Six digits from a local entropy mix.
+/// 256 bits from the operating system's CSPRNG.
+///
+/// A pairing code and a bearer token are security material: a clock/pid/counter mix is
+/// predictable to anyone who can see the machine. A host whose random source fails gets an
+/// error and refuses to pair rather than falling back to a guessable mix.
+pub fn os_entropy() -> Result<[u8; 32]> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| CoreError::Invalid(format!("the operating system's random source failed: {error}")))?;
+    Ok(bytes)
+}
+
+/// Compare two codes without stopping at the first differing byte, so a wrong guess does not
+/// leak how much of it was right through timing.
+fn codes_match(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+/// Six digits from the supplied OS entropy.
 ///
 /// The code's job is to be hard to guess within its ten minutes on a LAN, not to survive a
-/// nation-state: the server mixes clock nanoseconds, the process id, a stack address and a
-/// counter through SHA-256 and takes the low six digits. A caller that pins a code
-/// (`--code`) skips this and gets exactly what it asked for.
+/// nation-state. A caller that pins a code (`--code`) skips this and gets exactly what it
+/// asked for.
 #[must_use]
 pub fn generate_code(entropy: &[u8]) -> String {
     let digest = sortlens_ai::sha256::digest(entropy);
@@ -117,7 +143,7 @@ pub fn generate_code(entropy: &[u8]) -> String {
     format!("{number:06}")
 }
 
-/// The SHA-256-backed token: 32 lowercase hex characters.
+/// The SHA-256-backed token: 64 lowercase hex characters from 32 OS-random bytes.
 #[must_use]
 pub fn generate_token(entropy: &[u8]) -> String {
     sortlens_ai::sha256::to_hex(&sortlens_ai::sha256::digest(entropy))
@@ -166,15 +192,30 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_code_is_six_digits_and_two_entropies_differ() {
-        let a = generate_code(b"one mix");
-        let b = generate_code(b"another mix");
-        assert_eq!(a.len(), 6);
-        assert!(a.chars().all(|c| c.is_ascii_digit()));
-        assert_ne!(a, b, "different entropy mixes must not collide on the first draw");
-        let token = generate_token(b"one mix");
+    fn the_pairing_material_is_drawn_from_the_operating_system() {
+        let first = os_entropy().expect("the host has an OS random source");
+        let second = os_entropy().expect("the host has an OS random source");
+        assert_eq!(first.len(), 32, "one CSPRNG draw is 256 bits");
+        assert_ne!(first, second, "two draws must not repeat");
+        let code = generate_code(&first);
+        assert_eq!(code.len(), 6);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+        let token = generate_token(&first);
         assert_eq!(token.len(), 64);
         assert!(token.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(
+            generate_token(&first),
+            generate_token(&second),
+            "two draws must not mint the same bearer token"
+        );
+    }
+
+    #[test]
+    fn a_wrong_code_is_compared_without_an_early_exit() {
+        assert!(codes_match("123456", "123456"), "the right code matches");
+        assert!(!codes_match("123456", "123457"), "a same-length wrong code is false");
+        assert!(!codes_match("123456", "12345"), "a short code is false");
+        assert!(!codes_match("123456", "1234567"), "a long code is false");
     }
 
     #[test]

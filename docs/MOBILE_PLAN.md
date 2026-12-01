@@ -2329,6 +2329,29 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     recorded under M7 stands), and this slice changes no Android-only code. **Next is M8's transport and server identity** —
     authenticated encryption and a pinned server certificate, which the login and People screens wait
     on; Android's Keystore bridge is owed so its token leaves the fallback file.
+  - **Progress (2026-12-01, M8): the pairing code and device token draw from the OS CSPRNG, and a wrong code is compared without an early exit.**
+    The server minted both from wall-clock seconds, process id and nanoseconds, which an onlooker can
+    predict; a six-digit code also compared with `!=`, which stops at the first differing byte.
+    `crates/remote/src/pairing.rs` adds `os_entropy()` — 32 bytes from `getrandom`'s operating-system
+    source, with no fallback — and `codes_match()`, a full-length XOR compare. `generate_code` and
+    `generate_token` now take those 32 bytes; the token is still the crate's own SHA-256 as 64 lowercase
+    hex. `apps/sortlens-server/src/main.rs` draws the first code and each ten-minute rotation from
+    `os_entropy()` and exits with the source's error rather than rotate to a guessable code, and the
+    old `entropy()` mix is gone. `apps/sortlens-server/src/api.rs` draws the token material before the
+    gate redeems, so a host whose random source fails answers 500 without spending the code.
+    Test: `the_pairing_material_is_drawn_from_the_operating_system` was red first (the function did not
+    exist; the old test took caller-chosen strings), then proves two 32-byte draws differ, the code is six
+    digits and the token 64 lowercase hex; `a_wrong_code_is_compared_without_an_early_exit` proves the
+    equal, same-length-wrong, short and long cases. The pre-existing five-attempt lockout is unchanged.
+    Gates: `cargo test -p sortlens-remote -p sortlens-server` (37 remote and 14 server tests, the two
+    red-then-green tests included), `cargo fmt --all -- --check`, `cargo clippy -p sortlens-remote
+    -p sortlens-server --all-targets -- -D warnings`, the full `cargo xtask ci`, `cargo xtask deny`,
+    `cargo xtask snapshot` (five unchanged goldens) and `cargo xtask mobile ios` all exit 0. `cargo
+    xtask mobile android` still cannot run: the NDK here has no unversioned
+    `aarch64-linux-android-clang`, the same environment gap recorded under M7, so the Android
+    cross-check did not pass. No simulator or device run was taken. **Next is M8's transport and server
+    identity** — authenticated encryption and a pinned server certificate; this slice makes the
+    pairing material unpredictable but does not encrypt the wire.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2420,8 +2443,10 @@ credit always names the frame that was drawn. **M7's failed-map sentence and Ret
 it, and offers a 44-point Retry that rebuilds the map at its last camera. **M8's credential storage landed 2026-12-01** (the M8 progress
 above): the phone's paired bearer token lives in the iOS Keychain, with a 0600 fallback file on a host
 whose bridge has not landed, and a token an older build wrote into `config.toml` is moved there and
-cleared. Next in dependency order is **M8's transport and server identity**, which the remote client,
-login and People screens wait on;
+cleared. **M8's pairing material landed 2026-12-01** (the newest M8 progress above): the code and token
+now draw from the operating system's CSPRNG, a failing source refuses to pair, and the code compare no
+longer stops at the first wrong digit. Next in dependency order is **M8's transport and server identity**,
+which the remote client, login and People screens wait on;
 still owed inside M7 is the on-device pass. That pass is still owed because:
 `xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
 simulator, so this tick could not do it.

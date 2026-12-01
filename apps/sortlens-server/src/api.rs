@@ -135,6 +135,12 @@ impl Server {
         };
         let code = args.get("code").and_then(Value::as_str).unwrap_or("");
         let device = args.get("device").and_then(Value::as_str).unwrap_or("device");
+        // Draw the token's material before redeeming, so a host without a working random
+        // source refuses to pair without spending the code.
+        let entropy = match sortlens_remote::pairing::os_entropy() {
+            Ok(entropy) => entropy,
+            Err(error) => return Response::json(500, json!({ "ok": false, "error": error.to_string() })),
+        };
         let redemption = {
             let mut gate = self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             gate.redeem(code, now_unix)
@@ -152,19 +158,9 @@ impl Server {
             return Response::json(status, json!({ "ok": false, "error": error.message(), "attempts_left": left }));
         }
 
-        // The token draws from the clock, the pair of peers and a counter; the code itself is
+        // The token draws 256 bits from the operating system's CSPRNG; the code itself is
         // only a human carrier and is never part of the token.
-        let entropy = format!(
-            "{now_unix}-{}-{:?}-{}-{}",
-            std::process::id(),
-            request.bearer().map(str::len),
-            self.tokens.len(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        );
-        let token = sortlens_remote::pairing::generate_token(entropy.as_bytes());
+        let token = sortlens_remote::pairing::generate_token(&entropy);
         match self.tokens.issue(token.clone(), device, self.grants, now_unix) {
             Ok(issued) => Response::json(
                 200,

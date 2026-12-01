@@ -2310,7 +2310,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `MOBILE_PLAN.md`, M7). Its paired desktop token now lives in the iOS Keychain — a 0600 fallback file where
     no bridge has landed — instead of the settings document, and a token an older build left in
     `config.toml` is moved there and cleared on open (2026-12-01; `MOBILE_PLAN.md`, M8); Android's Keystore
-    bridge is still owed. Its on-device pass is still open. M4's implementation is
+    bridge is still owed. The server's pairing code and each device bearer token now draw 32 bytes from
+    the operating system's CSPRNG, a failing source refuses to pair, and a wrong code is compared
+    without an early exit (2026-12-01; `MOBILE_PLAN.md`, M8); the wire is still plaintext, so transport
+    encryption and a pinned server identity remain the next M8 slice. Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,
