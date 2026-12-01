@@ -2248,6 +2248,10 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+  **The device bundle installs (2026-11-30):** `cargo xtask ios device` now asks cargo for the iOS static
+  library only (`cargo rustc --crate-type staticlib`), so the Android dylib's Keychain symbols no longer
+  fail the link; the signed bundle installs on the paired iPhone with `devicectl`, and its first launch
+  waits on an unlocked phone.
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe

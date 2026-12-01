@@ -2594,6 +2594,24 @@ server-only sections and the server client follow it.
    `accesskit_update` the iOS host consumes, not in a simulator or device pass — the paired iPhone 15 is
    still `unavailable`. Next: the search tab's audit, then For You, places, stats, the album page's
    server-only sections and the server client; a real-device VoiceOver pass stays M10's.
+   **2026-11-30 (M1, the device bundle installs):** `cargo xtask ios device` could not finish: the crate
+   declares a `cdylib` for Android, and cargo linked that dylib for the iOS target too, where the Keychain
+   calls `secret.rs` makes are C symbols only the host's `ios/main.m` defines, so the build stopped on
+   `_sortlens_mobile_secret_{get,set,delete}`. The iOS host only links the static library, so `build` now
+   runs `cargo rustc ... --crate-type staticlib` through a named `cargo_arguments`, pinned by
+   `the_ios_build_emits_only_the_static_library_the_host_links`; the device bundle then built and linked
+   cleanly. Signed with the owner's existing local Apple Development identity and the installed development
+   profile for `app.sortlens.mobile` (no certificate, profile, team identifier or device identifier is in
+   the repository) and installed with `xcrun devicectl device install` on the paired iPhone 15 (iOS 26.7.1)
+   that earlier notes called `unavailable`; `devicectl` reports the app installed. The launch was denied
+   because the phone was locked (`SBMainWorkspace` `Locked`), so the launch report and a first frame are
+   not yet observed: unlock and launch `app.sortlens.mobile`, then read `Library/Application
+   Support/Sortlens/launch-report.log`. Gates: `cargo test -p xtask
+   the_ios_build_emits_only_the_static_library_the_host_links`, the device `cargo xtask ios device` link
+   and `codesign --verify --deep --strict`. Not run: the full `cargo xtask ci` (the edit is the iOS build
+   command and its test), `cargo xtask mobile android` (no NDK clang on this Mac) and `cargo xtask
+   screenshots`. Next: the viewer slice named in the priority section above; this unblocks the real-device
+   pass M10 owns.
 2. On each scheduled run, read this plan and current repository state, coordinate with active agents, choose one bounded unchecked slice, implement it with a failing-then-passing test and verify the relevant device/simulator behavior when available. Record evidence and the exact next slice; update this file and `docs/ROADMAP.md` when behavior or status changes. The slice ends with `git add`-ing the files this tick owns, a signed-off-by-style commit on the current branch, and `git push` exit 0 — the lease is re-enabled only after the push succeeds. Other agents' uncommitted files may stay dirty in the working tree; that is allowed and must not be staged.
 3. Never discard, overwrite, commit or push another person's changes, credentials, certificates, photo libraries or unrelated files. Do not force a clean tree or ship fake checks. If the handoff remains inaccessible, report it and pursue only independent work; do not fabricate its feature inventory. If a genuine blocker prevents the next slice, describe the required access or decision rather than silently ending the whole roadmap.
 4. The very first scheduled tick that lands this contract on `main` must include `docs/MOBILE_PLAN.md` itself in a bootstrap commit so the doc is tracked; subsequent ticks read this file from git at the start of the run. The scheduler's STEP 0 disables the lease and STEP LAST re-enables it only after the push — see `docs/scheduled_prompts/sortlens-continue-loop.md` for the full body.

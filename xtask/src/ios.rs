@@ -226,6 +226,28 @@ pub fn link_arguments(platform: Platform, sdk: &str, objects: &[PathBuf], librar
     args
 }
 
+/// The cargo invocation that produces the iOS artefact the host links.
+///
+/// The crate also declares a `cdylib` for Android, and `cargo build` would link that dylib for the
+/// iOS target too. Its Keychain calls are C symbols the iOS host defines in `ios/main.m` at the
+/// final link, not in the Rust archive, so that unused dylib link fails on
+/// `sortlens_mobile_secret_*`. The iOS host consumes only the static library, so ask cargo for
+/// exactly that.
+#[must_use]
+pub fn cargo_arguments(platform: Platform) -> Vec<String> {
+    vec![
+        "rustc".to_string(),
+        "-p".to_string(),
+        "sortlens-mobile".to_string(),
+        "--release".to_string(),
+        "--target".to_string(),
+        platform.rust_target().to_string(),
+        "--lib".to_string(),
+        "--crate-type".to_string(),
+        "staticlib".to_string(),
+    ]
+}
+
 /// Build the bundle for "platform" and return the .app path. The install and launch are a separate
 /// step so a device build can stop after the link.
 pub fn build(platform: Platform) -> Result<PathBuf, String> {
@@ -248,7 +270,7 @@ pub fn build(platform: Platform) -> Result<PathBuf, String> {
 
     let mut cargo = Command::new("cargo");
     cargo
-        .args(["build", "-p", "sortlens-mobile", "--release", "--target", platform.rust_target()])
+        .args(cargo_arguments(platform))
         .current_dir(root)
         // Without this, cc-rs stamps the C dependencies (ring, sqlite, tract's kernels) with the
         // SDK's own version, and the link warns that they were built for iOS 27.2 while the host
@@ -513,6 +535,21 @@ mod tests {
         assert!(plist.contains(BUNDLE_ID));
         assert!(plist.contains(EXECUTABLE));
         assert!(plist.contains(MINIMUM_OS));
+    }
+
+    /// The iOS link needs `libsortlens_mobile.a`, not the Android dylib: the dylib leaves the
+    /// Keychain bridge's C symbols undefined because they live in `ios/main.m`. This pins the
+    /// command that asks cargo for the static library alone.
+    #[test]
+    fn the_ios_build_emits_only_the_static_library_the_host_links() {
+        let args = cargo_arguments(Platform::Device);
+        assert_eq!(args.first().map(String::as_str), Some("rustc"));
+        assert!(
+            args.windows(2).any(|pair| pair[0] == "--crate-type" && pair[1] == "staticlib"),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "aarch64-apple-ios"));
+        assert!(!args.iter().any(|arg| arg == "cdylib"));
     }
 
     #[test]
