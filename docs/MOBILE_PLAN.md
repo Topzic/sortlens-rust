@@ -2156,6 +2156,33 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     with their own credit, and the screen-space clustering the handoff runs as its camera moves. A real-device
     pass still needs the paired iPhone, which `xcrun devicectl list devices` reports `unavailable`; the booted
     iPhone 17 simulator is the only run available this tick.
+  - **Progress (2026-11-30, M7's camera): the Places map pans under a finger, pinches deeper and fits again from Locate.**
+    The handoff audit (`ios-app/app/places.tsx`) gives its `MapView` `scrollEnabled`, `zoomEnabled` and an
+    `onRegionChangeComplete` that debounces clustering by 180 ms, and puts a glass stack in the top-right
+    corner: the Map/Satellite/Hybrid style menu over a locate button whose `goHomeRegion` animates the fitted
+    bounds back over 400 ms. `crates/ui/src/shell.rs` now has the camera half. `UiState` keeps
+    `phone_map_centre`/`phone_map_zoom` (`None` = the fitted view) and clears them whenever the page opens,
+    closes or a photograph takes over, so every fresh page still fits its places. `phone_map_camera` moves the
+    centre by the drag at the current `zoom.exp2()` scale through `sortlens_geo::project`/`unproject`, wraps
+    longitude at the antimeridian and stops latitude at the Mercator limits; a pinch adds
+    `log2(zoom_delta)` and clamps to `[PHONE_MAP_MIN_ZOOM, places::MAX_ZOOM]`. `phone_places_map` now senses
+    `click_and_drag`, applies a pinch that starts on the canvas before the frame is painted (and skips panning
+    while two fingers are down), and paints a 40-point locate control named `Show all places` that clears the
+    camera. All six catalogues carry that row. The canvas's spoken label now names the zoom and the gestures:
+    `Map of 3 photo(s) with a location, in 2 pin(s) at zoom 1.0; drag to pan, pinch to zoom, and tap a pin to
+    see its photos.` Tests: `the_phones_places_map_pans_zooms_and_locates` first failed on the label that named
+    no zoom; it now opens the page, parses 1.0, drags 24 points left and reads the Brighton pin 24 points left
+    at the same latitude, pinches 100→120 points apart and reads a deeper zoom, then taps `Show all places` and
+    reads the fitted zoom and pin back. `the_map_camera_wraps_the_antimeridian_and_stops_at_the_poles` pins the
+    edge arithmetic: a drag from 179.9E comes out west, a drag south stops at the Mercator limit, and a pinch
+    clamps at both ends of the zoom range. The existing pin test still passes unchanged. Gates: all 363
+    `sortlens-ui` tests, `cargo fmt --all -- --check`, workspace clippy `-D warnings`, full `cargo xtask ci`,
+    `cargo xtask snapshot`, and `cargo xtask mobile ios` are clean; `cargo xtask mobile android` still cannot
+    run (`ANDROID_NDK_HOME` unset, no `aarch64-linux-android-clang`), `cargo xtask deny` reports `cargo-deny`
+    not installed, and no screenshot/simulator gesture pass was taken. Still M7's: the Map/Satellite/Hybrid
+    style menu — it needs imagery to switch to, so it lands with the consent-gated online tiles and their own
+    credit — and the handoff's screen-space clustering (75-point cells over the visible region, debounced as
+    the camera moves), then the real-device pass.
 - [ ] **M8 — Secure server connection and remote viewing.** Threat-model pairing, authentication, authorization, transport, discovery, credential storage, replay/revocation, server identity and deployment before enabling remote use. Replace or wrap plaintext transport with authenticated encryption; validate certificate/peer identity, rate-limit pairing with cryptographic randomness, use per-device scoped revocable tokens and secure storage. Provide explicit user-controlled source selection and connectivity state. Implement paged remote library, thumbnails and an appropriately bounded detail/preview protocol; support timeouts, cancel, cache limits, offline/stale state and server restart. Verify real server integration, unauthorized and revoked requests, MITM/certificate failure, VPN or TLS route from a second network, and that neither secrets nor originals leak to logs. Do not treat the existing upload-only phone UI as remote browsing.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
@@ -2235,10 +2262,13 @@ Search now share the thumb row, and `More` keeps the five views the row leaves o
 screens that stand the bar down, not the reference's persistent tab strip, and both read the local
 catalog. **M7's map canvas landed 2026-11-30** (the M7 progress above): the Places page now opens on
 the shipped land with one pin per place, credited and offline, and a pin opens that place's photographs.
-Next in dependency order is **M7's second slice** — panning and zooming that canvas, the style menu and
-the locate control, then the consent-gated online tiles — while M8's transport and credential storage
-follow it. The on-device M4/M6 pass is still owed: `xcrun devicectl list devices` reports the paired
-iPhone 15 `unavailable` and the booted iPhone 17 is a simulator, so this tick could not do it.
+**Its camera landed the same day** (the camera progress above): the canvas pans with the finger, pinches
+deeper, and `Show all places` returns to the fitted view. Next in dependency order is **M7's third
+slice** — the Map/Satellite/Hybrid style menu, which needs the consent-gated online tiles to have a
+style to switch to, and the handoff's screen-space reclustering as the camera moves — while M8's
+transport and credential storage follow it. The on-device M4/M6/M7 pass is still owed:
+`xcrun devicectl list devices` reports the paired iPhone 15 `unavailable` and the booted iPhone 17 is a
+simulator, so this tick could not do it.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
 2026-11-29 (the M2 progress and M0 above).
 The dialog work's own harness (`phone_frame`/`phone_click` and the page-tree tests) is how each viewer

@@ -1386,9 +1386,9 @@ pub struct UiState {
     /// `More` opens this page and the page stands the shell down like every other phone page.
     pub phone_albums: bool,
     /// Whether the phone's Places page is up: the library's located places, grouped the way the
-    /// handoff's map clusters its pins. A 402-point screen has no map viewport worth pinching at, so
-    /// the page lists what the map would cluster and opens one place's photographs instead of
-    /// painting the desktop map and its footer over the phone.
+    /// handoff's map clusters its pins, over the shipped land. A 402-point screen gets the page's own
+    /// canvas rather than the desktop map and its footer, and that canvas pans and pinches like the
+    /// handoff's.
     pub phone_places: bool,
     /// Whether the phone's Stats page is up: the library's totals, highlights and distributions as
     /// one scrolling column of cards, the handoff's `stats.tsx` shape rather than the desktop
@@ -1399,6 +1399,13 @@ pub struct UiState {
     /// stable across frames while a cluster's members are re-derived every frame; `None` is the
     /// closed list with every row showing only its count.
     pub phone_place: Option<sortlens_geo::LatLon>,
+    /// Where the phone's Places map is looking, once a finger has moved it away from the fitted view.
+    /// `None` is the page's own fitted centre over the places it lists, which is where Locate and a
+    /// fresh page put it.
+    pub phone_map_centre: Option<sortlens_geo::LatLon>,
+    /// How deep the phone's Places map is zoomed, once a person has pinched it. `None` is the zoom
+    /// `fit_zoom` chose so every place its rows list fits the canvas.
+    pub phone_map_zoom: Option<f64>,
     /// The searches the phone has run, newest first, the way the handoff's recentSearches.ts
     /// keeps them: trimmed, a repeated query moved to the front instead of duplicated, and capped at
     /// RECENT_SEARCHES_MAX. The host loads and saves them through its settings file, so they
@@ -1592,6 +1599,8 @@ impl UiState {
             phone_places: false,
             phone_stats: false,
             phone_place: None,
+            phone_map_centre: None,
+            phone_map_zoom: None,
             recent_searches: Vec::new(),
             palette_anchor: None,
             profiles: Profiles::default(),
@@ -1951,6 +1960,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.view = View::Library;
         state.phone_places = true;
         state.phone_place = None;
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
     }
     // The Insights view is a desktop dashboard; a phone gets the handoff's one-column Stats page in
     // the same place, so a window that narrows with Insights up adopts the page on its first narrow
@@ -1968,6 +1979,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_stats = false;
         state.phone_selection_page = None;
         state.phone_place = None;
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
     }
     // A phone's selection belongs to the grid. Opening the viewer, choosing another destination,
     // opening search, growing past the phone, or a back gesture puts the mode away. The run itself
@@ -9368,6 +9381,8 @@ fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
     if view == View::Places && state.narrow {
         state.phone_places = true;
         state.phone_place = None;
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
         return true;
     }
     // Insights is a dashboard on a desktop and a page on a phone. Every way in — `More`, the
@@ -16521,6 +16536,18 @@ const PHONE_PLACES_ZOOM: u8 = 9;
 /// and an open place still sit under it on a 402-point phone.
 const PHONE_MAP_HEIGHT: f32 = 240.0;
 
+/// The shallowest zoom the phone's map will pinch to. Zoom zero is the whole world in one
+/// 256-point square, and the handoff's `MapView` also lets a person zoom out past its first fit.
+const PHONE_MAP_MIN_ZOOM: f64 = 0.0;
+
+/// The camera the phone's Places map is looking through. Both fields are the fitted view — the
+/// centre and zoom the page's places choose — until a drag or a pinch moves them.
+#[derive(Clone, Copy, Default)]
+struct PhoneMapCamera {
+    centre: Option<sortlens_geo::LatLon>,
+    zoom: Option<f64>,
+}
+
 /// One row of the phone's Places page: the photographs that share a cell at PHONE_PLACES_ZOOM.
 struct PhonePlace {
     /// Where the cluster's photographs average out to — the handoff's cluster centre, and the row's
@@ -16549,6 +16576,12 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     let mut open = state.phone_places;
     let mut selected = state.phone_place;
     let mut opened = None;
+    // The camera is the page's to keep while it is up and the page's to forget when it closes, so a
+    // reopened Places starts on the fitted view again.
+    let mut camera = PhoneMapCamera {
+        centre: state.phone_map_centre,
+        zoom: state.phone_map_zoom,
+    };
     // The names are read before the page paints: the body closes over the rows, and a gazetteer read
     // inside it would borrow the state that dialog_page already holds.
     let names = state.places_names.for_file(engine.places_file().as_deref());
@@ -16569,16 +16602,25 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         selected = None;
     }
     dialog_page(ui, t, tl!("Places"), "phone_places", &mut open, |ui| {
-        places_page_body(ui, t, engine, thumbs, &rows, &mut selected, &mut opened);
+        places_page_body(ui, t, engine, thumbs, &rows, &mut selected, &mut opened, &mut camera);
     });
     state.phone_places = open;
     state.phone_place = if open { selected } else { None };
+    if open {
+        state.phone_map_centre = camera.centre;
+        state.phone_map_zoom = camera.zoom;
+    } else {
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
+    }
     if let Some(id) = opened {
         // A photograph is why the page exists: tapping one closes the page and opens the viewer on
         // it, the way the handoff's cluster sheet pushes the viewer over the map.
         state.selection.replace(id);
         state.phone_places = false;
         state.phone_place = None;
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
         open_detail(state);
     }
 }
@@ -16822,6 +16864,7 @@ fn places_page_body(
     rows: &[PhonePlace],
     selected: &mut Option<sortlens_geo::LatLon>,
     opened: &mut Option<PhotoId>,
+    camera: &mut PhoneMapCamera,
 ) {
     if rows.is_empty() {
         ui.add_space(36.0);
@@ -16840,7 +16883,7 @@ fn places_page_body(
     }
     ui.label(RichText::new(photos_sentence(engine.geotagged())).size(13.0).color(t.text_muted));
     ui.add_space(8.0);
-    phone_places_map(ui, t, engine.geotagged(), rows, selected);
+    phone_places_map(ui, t, engine.geotagged(), rows, selected, camera);
     ui.add_space(10.0);
     for row in rows {
         let title = row.name.clone().unwrap_or_else(|| places::coordinate_label(row.centre));
@@ -16865,25 +16908,84 @@ fn places_page_body(
     }
 }
 
+/// Where a drag or a pinch leaves the phone's map camera.
+///
+/// `places.tsx` gives its `MapView` `scrollEnabled` and `zoomEnabled`: a drag carries the land with
+/// the finger, and a pinch changes the zoom. This canvas does the same arithmetic on the same
+/// 256-point world `paint_geography` draws. `delta` is the finger's movement since the last frame,
+/// so the centre moves the opposite way at the current scale; a pinch is a ratio, so its logarithm
+/// joins the zoom level. A drag past the top or bottom stops at the Mercator limits, and one across
+/// the antimeridian wraps, so the canvas can never be dragged off the world.
+fn phone_map_camera(centre: sortlens_geo::LatLon, zoom: f64, delta: Vec2, pinch: Option<f32>) -> (sortlens_geo::LatLon, f64) {
+    if let Some(scale) = pinch.filter(|scale| scale.is_finite() && *scale > 0.0) {
+        let zoom = (zoom + f64::from(scale).log2()).clamp(PHONE_MAP_MIN_ZOOM, f64::from(places::MAX_ZOOM));
+        return (centre, zoom);
+    }
+    if delta == Vec2::ZERO {
+        return (centre, zoom);
+    }
+    let Some(world) = sortlens_geo::project(centre, 0) else {
+        return (centre, zoom);
+    };
+    let scale = zoom.exp2();
+    let point = sortlens_geo::Point {
+        x: (world.x - f64::from(delta.x) / scale).rem_euclid(256.0),
+        y: (world.y - f64::from(delta.y) / scale).clamp(0.0, 256.0),
+    };
+    match sortlens_geo::unproject(point, 0) {
+        Some(centre) => (centre, zoom),
+        None => (centre, zoom),
+    }
+}
+
 /// The phone's Places map: the shipped land under one pin per place.
 ///
 /// The handoff's `places.tsx` is a screen-space cluster map over network tiles. This page starts
 /// with what the phone's own engine can draw: the Natural Earth land and coastline the desktop's
 /// map falls back to, credited every frame, with one pin per place the page's rows already list, so
 /// a pin and a row cannot disagree about where a photograph was taken. A pin is a 44-point control
-/// named for its place and count, and a tap opens what the row would. The consent-gated online
-/// tiles and the pan/zoom controls are M7's later slice; this canvas requests nothing.
-fn phone_places_map(ui: &mut Ui, t: &Tokens, located: usize, rows: &[PhonePlace], selected: &mut Option<sortlens_geo::LatLon>) {
+/// named for its place and count, and a tap opens what the row would. The canvas pans under a drag,
+/// pinches deeper, and Locate returns the fitted view; the consent-gated online tiles and the
+/// Map/Satellite/Hybrid style menu are M7's later slice, so this canvas requests nothing.
+fn phone_places_map(
+    ui: &mut Ui,
+    t: &Tokens,
+    located: usize,
+    rows: &[PhonePlace],
+    selected: &mut Option<sortlens_geo::LatLon>,
+    camera: &mut PhoneMapCamera,
+) {
     let centres: Vec<sortlens_geo::LatLon> = rows.iter().map(|row| row.centre).collect();
-    let Some(centre) = sortlens_geo::coastline::bounds_centre(&centres) else {
+    let Some(fitted_centre) = sortlens_geo::coastline::bounds_centre(&centres) else {
         return;
     };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PHONE_MAP_HEIGHT), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), PHONE_MAP_HEIGHT), Sense::click_and_drag());
     if rect.width() < 1.0 {
         return;
     }
-    let zoom = sortlens_geo::coastline::fit_zoom(&centres, f64::from(rect.width()), f64::from(rect.height()), places::MAX_ZOOM);
-    let zoom_f = f64::from(zoom);
+    let fitted_zoom = sortlens_geo::coastline::fit_zoom(&centres, f64::from(rect.width()), f64::from(rect.height()), places::MAX_ZOOM);
+    let mut centre = camera.centre.unwrap_or(fitted_centre);
+    let mut zoom_f = camera
+        .zoom
+        .unwrap_or(f64::from(fitted_zoom))
+        .clamp(PHONE_MAP_MIN_ZOOM, f64::from(places::MAX_ZOOM));
+
+    // The camera answers the gesture before anything is painted, so the land and the pins move
+    // together in the frame the finger moved. A gesture that did not start on the canvas is not the
+    // map's, and while two fingers are down the emulated pointer must not also pan.
+    let touch = ui.input(|input| input.multi_touch());
+    let on_map = touch.is_some_and(|touch| rect.contains(touch.start_pos));
+    if on_map {
+        if let Some(touch) = touch {
+            (centre, zoom_f) = phone_map_camera(centre, zoom_f, Vec2::ZERO, Some(touch.zoom_delta));
+            camera.centre = Some(centre);
+            camera.zoom = Some(zoom_f);
+        }
+    } else if touch.is_none() && response.dragged_by(egui::PointerButton::Primary) {
+        (centre, zoom_f) = phone_map_camera(centre, zoom_f, response.drag_delta(), None);
+        camera.centre = Some(centre);
+        camera.zoom = Some(zoom_f);
+    }
     let painter = ui.painter_at(rect);
     places::paint_geography(&painter, rect, places::MapStyle::Auto, t, centre, zoom_f);
     painter.rect_stroke(rect, t.corner(), Stroke::new(1.0, t.border), StrokeKind::Inside);
@@ -16928,7 +17030,8 @@ fn phone_places_map(ui: &mut Ui, t: &Tokens, located: usize, rows: &[PhonePlace]
         &response,
         egui::Role::Canvas,
         &format!(
-            "Map of {located} photo(s) with a location, in {} pin(s). Tap a pin to see its photos.",
+            "Map of {located} photo(s) with a location, in {} pin(s) at zoom {zoom_f:.1}; \
+             drag to pan, pinch to zoom, and tap a pin to see its photos.",
             dots.len()
         ),
         false,
@@ -16963,6 +17066,28 @@ fn phone_places_map(ui: &mut Ui, t: &Tokens, located: usize, rows: &[PhonePlace]
         if pin.clicked() {
             *selected = if *selected == Some(row.centre) { None } else { Some(row.centre) };
         }
+    }
+
+    // The handoff's top-right glass stack has a style control over a locate control; this slice has
+    // the locate half, because a Map/Satellite/Hybrid menu has no imagery to switch to until the
+    // consent-gated tiles land. A fingertip edge: 40 points, clipped inside the canvas.
+    let locate_rect = Rect::from_min_size(pos2(rect.right() - 8.0 - 40.0, rect.top() + 8.0), Vec2::splat(40.0));
+    let locate = ui
+        .interact(locate_rect, ui.scope_id().with("phone_place_locate"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    painter.circle_filled(locate_rect.center(), 20.0, t.panel);
+    painter.circle_stroke(locate_rect.center(), 20.0, Stroke::new(1.0, t.border));
+    painter.circle_stroke(locate_rect.center(), 19.0, Stroke::new(1.0, t.panel));
+    crate::icons::paint(
+        ui,
+        crate::icons::Icon::Focus,
+        Rect::from_center_size(locate_rect.center(), Vec2::splat(18.0)),
+        t.accent,
+    );
+    a11y::label_widget(ui, &locate, egui::Role::Button, tl!("Show all places"), false);
+    if locate.clicked() {
+        camera.centre = None;
+        camera.zoom = None;
     }
 
     // The credit is a condition of drawing the geography and is never behind a menu or a hover.
@@ -20118,6 +20243,49 @@ mod tests {
         (phone_frame(ctx, state, engine, thumbs, Vec::new()).0, actions)
     }
 
+    /// A finger that goes down at `from`, travels to `to`, and lifts: press, the move while still
+    /// down, a frame with the finger resting, the release, and the frame after it. A phone map pans
+    /// from the pointer's per-frame delta, so the move has to be a frame of its own.
+    fn phone_drag(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        from: egui::Pos2,
+        to: egui::Pos2,
+    ) -> egui::FullOutput {
+        let _ = phone_frame(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = phone_frame(ctx, state, engine, thumbs, vec![egui::Event::PointerMoved(to)]);
+        let _ = phone_frame(ctx, state, engine, thumbs, Vec::new());
+        let _ = phone_frame(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        phone_frame(ctx, state, engine, thumbs, Vec::new()).0
+    }
+
     /// A finger that rests on a cell and then lifts: press, a frame a quarter of a second later with
     /// the finger still down, the release, and the frame after it. The handoff starts selection after
     /// `SELECT_ACTIVATE_MS` (220 ms), and the shell reads that press across frames, so the test drives
@@ -21051,6 +21219,189 @@ mod tests {
             spoken_labels(&expanded)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Places map pans under a finger, zooms under two, and locates its way home.
+    ///
+    /// The handoff's `places.tsx` hands `scrollEnabled` and `zoomEnabled` to its `MapView` and puts
+    /// a glass stack in the top-right whose second control calls `animateToRegion(region)` with the
+    /// bounding box the payload fitted. This phone's canvas is the shipped land rather than network
+    /// tiles, but the camera is the same gesture: a drag moves the centre with the finger, a pinch
+    /// deepens the zoom, and Locate puts the library's places back where the page opened them.
+    #[test]
+    fn the_phones_places_map_pans_zooms_and_locates() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-places-camera-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-places-camera");
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("SYDNEY_1.jpg", -33.8688, 151.2093),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+
+        /// The zoom the canvas names: the spoken map label is the only place a test can read it.
+        fn zoom_of(output: &egui::FullOutput) -> f64 {
+            let label = spoken_labels(output)
+                .into_iter()
+                .find(|line| line.starts_with("Map of "))
+                .unwrap_or_else(|| panic!("the page paints the map: {:?}", spoken_labels(output)));
+            let zoom = label
+                .split("at zoom ")
+                .nth(1)
+                .and_then(|rest| {
+                    rest.split(|character: char| !(character.is_ascii_digit() || character == '.'))
+                        .next()
+                })
+                .filter(|zoom| !zoom.is_empty())
+                .unwrap_or_else(|| panic!("the map names its zoom: {label}"));
+            zoom.parse().unwrap_or_else(|_| panic!("the zoom is a number: {label}"))
+        }
+
+        let fitted = zoom_of(&page);
+        let canvas = spoken_labels(&page)
+            .into_iter()
+            .find(|line| line.starts_with("Map of "))
+            .expect("the canvas is named");
+        assert!(canvas.contains("drag to pan"), "the canvas says it pans: {canvas}");
+        let map = middle(&page, &canvas);
+        let pin = middle(&page, "Map pin: Brighton, 2 photos");
+
+        // A finger drags the map 24 points left: the land travels with it and the pin comes too.
+        let dragged = phone_drag(&ctx, &mut state, &mut engine, &mut thumbs, map, map - vec2(24.0, 0.0));
+        let moved = middle(&dragged, "Map pin: Brighton, 2 photos");
+        assert!(
+            (moved.x - (pin.x - 24.0)).abs() < 1.5,
+            "the pin follows the finger: {} against {}",
+            moved.x,
+            pin.x - 24.0
+        );
+        assert!((moved.y - pin.y).abs() < 0.5, "a level drag does not move it vertically");
+        assert!((zoom_of(&dragged) - fitted).abs() < 1e-9, "a drag pans; it does not zoom");
+
+        // Two fingers spread from 100 to 120 points apart over the map: the zoom deepens.
+        let touch = |id: u64, phase: egui::TouchPhase, x: f32, y: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: pos2(x, y),
+            force: None,
+        };
+        let pointer = egui::Event::PointerMoved(map);
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![pointer.clone()]);
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                pointer.clone(),
+                touch(0, egui::TouchPhase::Start, map.x - 50.0, map.y),
+                touch(1, egui::TouchPhase::Start, map.x + 50.0, map.y),
+            ],
+        );
+        let (pinched, _) = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                pointer.clone(),
+                touch(0, egui::TouchPhase::Move, map.x - 60.0, map.y),
+                touch(1, egui::TouchPhase::Move, map.x + 60.0, map.y),
+            ],
+        );
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                pointer,
+                touch(0, egui::TouchPhase::End, map.x - 60.0, map.y),
+                touch(1, egui::TouchPhase::End, map.x + 60.0, map.y),
+            ],
+        );
+        assert!(
+            zoom_of(&pinched) > fitted,
+            "the spread deepens the zoom: {} against {fitted}",
+            zoom_of(&pinched)
+        );
+
+        // Locate returns the fitted view: the page's own places fill the canvas again.
+        let (located, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&pinched, "Show all places"));
+        assert!(
+            (zoom_of(&located) - fitted).abs() < 1e-9,
+            "locate restores the fitted zoom: {} against {fitted}",
+            zoom_of(&located)
+        );
+        let home = middle(&located, "Map pin: Brighton, 2 photos");
+        assert!(
+            (home.x - pin.x).abs() < 1.5 && (home.y - pin.y).abs() < 0.5,
+            "and the pin is back where it opened: {home:?} against {pin:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The camera's arithmetic at the world's edges: east wraps to west, north stops at the
+    /// Mercator limit, and a pinch cannot leave the zoom range the map can draw.
+    #[test]
+    fn the_map_camera_wraps_the_antimeridian_and_stops_at_the_poles() {
+        let east = sortlens_geo::LatLon { lat: 10.0, lon: 179.9 };
+        let (wrapped, zoom) = phone_map_camera(east, 1.0, vec2(-40.0, 0.0), None);
+        assert!(wrapped.lon < 0.0, "a drag east from 179.9E comes out west: {}", wrapped.lon);
+        assert!(
+            (wrapped.lat - 10.0).abs() < 1e-9,
+            "a level drag keeps the latitude: {}",
+            wrapped.lat
+        );
+        assert!((zoom - 1.0).abs() < f64::EPSILON, "a pan does not zoom: {zoom}");
+
+        let (north, _) = phone_map_camera(sortlens_geo::LatLon { lat: 80.0, lon: 0.0 }, 0.0, vec2(0.0, 300.0), None);
+        assert!(north.lat > 80.0, "a drag south carries the centre north: {}", north.lat);
+        assert!(north.lat <= 85.052, "and stops at the Mercator limit: {}", north.lat);
+
+        let (_, deep) = phone_map_camera(east, 17.0, Vec2::ZERO, Some(2.0));
+        assert!(
+            (deep - f64::from(places::MAX_ZOOM)).abs() < f64::EPSILON,
+            "a pinch stops at the deepest zoom: {deep}"
+        );
+        let (_, shallow) = phone_map_camera(east, 0.0, Vec2::ZERO, Some(0.25));
+        assert!(
+            (shallow - PHONE_MAP_MIN_ZOOM).abs() < f64::EPSILON,
+            "and at the shallowest: {shallow}"
+        );
     }
 
     /// The phone's Stats page reads the library as cards, not the desktop's three-column dashboard.

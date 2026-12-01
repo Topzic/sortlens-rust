@@ -2270,7 +2270,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now opens on the map canvas (the shipped Natural Earth land with one credited,
-    tappable pin per place; panning/zooming, the style menu and the consent-gated online tiles remain M7),
+    tappable pin per place; the canvas pans under a finger, pinches deeper and fits again from its locate
+    control, while the style menu and the consent-gated online tiles remain M7),
     its Stats page now reads the dashboard as phone-first cards, and its Albums page now carries the
     tab's Keywords chips (over the engine's own vocabulary, capped at the handoff's forty, each
     opening the grid scoped to its tag), its Utilities rows (Stats, Swipe, Favorites, Recents,
@@ -3250,9 +3251,20 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `3 photos`, `Brighton, 2 photos` and `33.87S 151.21E, 1 photo`, opens Brighton's two frames only,
     collapses on Escape, and opens `BRIGHTON_1.jpg` in `View::Detail`) and
     `a_coordinate_reads_the_same_in_a_notice_and_on_a_page`. Gates: 334 `sortlens-ui` tests, clippy
-    `-D warnings`, fmt and the full `cargo xtask ci`. Open: the map canvas's pan/zoom, style menu,
-    locate and consent-gated online tiles (M7's next slice), a collection/folder scope for the page,
-    and a real-device VoiceOver pass (M10).
+    `-D warnings`, fmt and the full `cargo xtask ci`. Open: the style menu, the consent-gated online
+    tiles and the screen-space reclustering (M7's next slice; the pan/zoom camera and locate control
+    landed 2026-11-30), a collection/folder scope for the page, and a real-device VoiceOver pass (M10).
+  - **Shipped 2026-11-30 (the phone's Places camera; M7):** the canvas now pans with the finger, pinches
+    between `PHONE_MAP_MIN_ZOOM` and `places::MAX_ZOOM`, and returns to its fitted view from a 40-point
+    locate control named `Show all places` (translated in all six catalogues). `phone_map_camera` moves the
+    centre at the current `zoom.exp2()` scale through `project`/`unproject`, wrapping the antimeridian and
+    stopping at the Mercator limits; `UiState::phone_map_centre`/`phone_map_zoom` keep the camera only while
+    the page is up, so closing it, opening a photograph or leaving the page fits the next visit. Tests:
+    `the_phones_places_map_pans_zooms_and_locates` (red first: the spoken label named no zoom; now drags
+    24 points and reads the pin moved 24 points, pinches 100→120 and reads a deeper zoom, then taps locate
+    and reads the fitted view back) and `the_map_camera_wraps_the_antimeridian_and_stops_at_the_poles`
+    (the edge arithmetic and both zoom clamps). Open: the Map/Satellite/Hybrid style menu and its
+    consent-gated online tiles, the handoff's screen-space reclustering, and the real-device pass (M10).
   - **Shipped 2026-11-30 (the phone's Places map canvas; M7):** the page now opens on the map the
     handoff's `places.tsx` draws, in the form this phone can render from its own data: the shipped
     Natural Earth land, lakes, borders, rivers and coastline (`places::paint_geography`) under one
@@ -3264,9 +3276,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `the_phones_places_map_pins_each_place_and_opens_one` (red first: the page's spoken tree had only
     the rows; now reads the canvas naming 3 photos in 2 pins, the Brighton and Sydney pins, the
     Natural Earth credit and no OpenFreeMap credit, then taps the Brighton pin's bounds and reads its
-    two thumbnails expanded). Open: panning/zooming, the style menu, the locate control and the
+    two thumbnails expanded). Open then: panning/zooming, the style menu, the locate control and the
     consent-gated online tiles (M7's next slice), plus the real-device pass (the paired iPhone 15 is
-    `unavailable`; M10).
+    `unavailable`; M10). The camera shipped the same day (the entry above).
   - **Shipped 2026-11-29 (the phone's Stats page; M0 stats screen):** `stats.tsx` is now audited in
     `MOBILE_PLAN.md`: a server dashboard (`GET /api/stats/insights`, `StatsInsightsResponse`) whose
     Overview chips, Highlights, Review Progress, Seasonality, Day of Week and top-10 Cameras/Formats/
