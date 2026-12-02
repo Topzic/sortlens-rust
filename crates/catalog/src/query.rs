@@ -16,7 +16,11 @@ pub struct Filter {
     pub root: Option<String>,
     /// Only photos whose `rel` starts with this prefix, e.g. `2026/trip`.
     pub folder: Option<String>,
-    /// Case-insensitive substring of the file name or relative path.
+    /// Case-insensitive substring of the file name, relative path or a keyword.
+    ///
+    /// The keyword half is the handoff's unified search: a phone's search box and the desktop's
+    /// field both answer "did this photograph's name or one of its tags contain the words", so a
+    /// word that lives only in the tag list is findable without retyping it into the tag filter.
     pub text: String,
     /// Minimum stars; 0 disables.
     pub min_rating: u8,
@@ -85,7 +89,9 @@ impl Filter {
         }
         if !self.text.is_empty() {
             let needle = self.text.to_lowercase();
-            if !photo.name.to_lowercase().contains(&needle) && !photo.rel.to_lowercase().contains(&needle) {
+            let in_name = photo.name.to_lowercase().contains(&needle) || photo.rel.to_lowercase().contains(&needle);
+            let in_tag = photo.tags.iter().any(|tag| tag.to_lowercase().contains(&needle));
+            if !in_name && !in_tag {
                 return false;
             }
         }
@@ -370,6 +376,33 @@ mod tests {
         assert!(filter.matches(&photo(1, "a.jpg", 0, Flag::None, None)));
         filter.text = "b.jpg".into();
         assert!(!filter.matches(&photo(1, "a.jpg", 0, Flag::None, None)));
+    }
+
+    /// The search box is the handoff's unified search: a file name OR a keyword, never only one of them.
+    ///
+    /// `search.tsx` asks its server with `search`, and `browse.py` answers it as
+    /// `i.filename LIKE ? … OR EXISTS (… LOWER(t_s.name) LIKE LOWER(?) …)`. The phone's field is the
+    /// same box, so typing a word a person tagged a photograph with has to find that photograph even
+    /// when no file name holds the word; matching the name alone would make the tag vocabulary the
+    /// album page offers unreachable from search.
+    #[test]
+    fn text_matches_a_keyword_as_well_as_the_name() {
+        let mut tagged = photo(1, "a.jpg", 0, Flag::None, None);
+        tagged.tags = vec!["sunset".to_string()];
+        let untagged = photo(2, "b.jpg", 0, Flag::None, None);
+        let by_keyword = Filter {
+            text: "SUNSET".into(),
+            ..Filter::default()
+        };
+        assert!(by_keyword.matches(&tagged), "a typed keyword is found, whatever its case");
+        assert!(!by_keyword.matches(&untagged), "and a photo without the word is not");
+
+        // A part of a keyword is a hit too, exactly as a part of a file name is.
+        let partial = Filter {
+            text: "unse".into(),
+            ..Filter::default()
+        };
+        assert!(partial.matches(&tagged));
     }
 
     #[test]

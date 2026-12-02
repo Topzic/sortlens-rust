@@ -37622,6 +37622,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The phone's search is the handoff's unified search: a keyword finds its photograph.
+    ///
+    /// `search.tsx` asks its server with `search`, and `browse.py` (577–594) answers it as the file
+    /// name OR an applied tag name. This library has no "sunset" in any file name or folder: only the
+    /// middle photograph carries the word, on its tag list. A name-only box would answer with nothing.
+    #[test]
+    fn the_phones_search_finds_a_photograph_by_its_keyword() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-search-tag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-search-tag");
+        for (name, colour) in [
+            ("alpha.jpg", [200, 90, 40]),
+            ("beta.jpg", [40, 160, 80]),
+            ("gamma.jpg", [90, 90, 200]),
+        ] {
+            std::fs::copy(fixture.jpeg(name, colour, 64, 48), root.join(name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photos = engine.page(&Filter::default(), Sort::Natural, 0, 3);
+        assert_eq!(photos.photos.len(), 3, "the fixture's three photographs");
+        let beta = photos
+            .photos
+            .iter()
+            .find(|photo| photo.name == "beta.jpg")
+            .expect("beta.jpg is one of them")
+            .id;
+        engine.set_tag(&[beta], "sunset", true).expect("tag beta.jpg");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        state.phone_search = true;
+        state.search = "sunset".into();
+        state.library_search = "sunset".into();
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(engine.count(&state.filter()), 1, "one photograph carries the word");
+        assert!(
+            label_at(&painted, "1 results for “sunset”").is_some(),
+            "the count names the keyword's hit"
+        );
+        assert!(
+            label_at(&painted, "beta.jpg").is_some(),
+            "the tagged photograph is the grid's only cell"
+        );
+        assert!(label_at(&painted, "alpha.jpg").is_none(), "a photo without the keyword stays out");
+
+        // The name half of the same box still works; the keyword raised no separate mode.
+        state.search = "gamma".into();
+        state.library_search = "gamma".into();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(label_at(&painted, "gamma.jpg").is_some(), "a file name still finds its photo");
+        assert!(label_at(&painted, "beta.jpg").is_none(), "and the other two stay out");
+        assert!(actions.is_empty(), "search asks the host for nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The recents list is the handoff's `addRecentSearch`: trimmed, case-insensitively de-duplicated
     /// and cut at MAX_RECENT (12).
     #[test]

@@ -2362,7 +2362,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
  portable half of the phone's filter and its sort — never the phone's root, folder, collection or ids —
  so the rows and the `{position} of {total}` count are the desktop's filtered library, a held page is
  re-read when the question changes, and the shelf packs by the phone's square column ladder or the
- grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
+ grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). Its search now matches what the handoff's server matches (2026-12-02): `Filter::text` reads a keyword as well as the file name and path, so the phone's Search screen — and the desktop's search field — find a photograph by a word it was tagged with, which the audit of `browse.py`'s unified search had left out of the earlier mapping (`MOBILE_PLAN.md`, M0 and M5). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

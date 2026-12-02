@@ -233,7 +233,13 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     inside search (paging is the top bar's `Load more photos`, which imports more of the library);
     the field filters as it is typed, which is this app's deliberate phone-first choice, so the
     handoff's separate `Search for “…”` row and its chevron strip have nothing to do; and the
-    handoff's error string is the shell's engine notice instead. The page's evolution is under M5
+    handoff's error string is the shell's engine notice instead. **Corrected 2026-12-02:** this bullet
+first described only the results and left out what the server *matches*. `browse.py` (577–594) answers
+`search` with `i.filename LIKE ?` OR `EXISTS (… LOWER(t_s.name) LIKE LOWER(?) …)` — the file name or a tag
+name — while `Filter::text` here matched the name and path alone, so the phone's box could not find a tagged
+photograph by its word; `crates/catalog/src/query.rs` now folds the tag list into the same substring test
+(M5 progress below). Still unbuilt from this screen: the semantic/CLIP half, the server's page-by-page results
+and the per-card thumbnail search. The page's evolution is under M5
     below.
   - **The For You tab audited (2026-11-29): `for-you.tsx` is a server-backed card feed, and its two
     sections are the Mac's tags and faces.** `ios-app/app/(tabs)/for-you.tsx` (527 lines) loads
@@ -2736,6 +2742,38 @@ run and passed alone: this host has two local addresses and both hear the loopba
 tick's PATH) and `cargo xtask screenshots` (the known font-gap baseline). No device or simulator was used:
 the shelf is covered by the shell's frame harness. Still open: the on-device discovery/viewer pass, DNS/NAT
 behaviour on a second network, and background sending plus Android's Keystore bridge.
+
+**Progress (2026-12-02, M0's search audit and M5's keyword match).** The M0 audit of `(tabs)/search.tsx` (above) read
+the screen's data as `useBrowse({ search: submitted })`, and the handoff's server answers that parameter as
+`i.filename LIKE ? OR EXISTS (… LOWER(t_s.name) LIKE LOWER(?) …)` (`backend/app/api/browse.py` 577–594). This repository's
+`Filter::text` matched only the file name and relative path, so the phone's search box — and the desktop's
+search field — could not find a photograph by a word a person had tagged it with, even though the Albums
+page's keyword chips are built from exactly that vocabulary. This tick changes the audit as well as the code:
+the phone's Search screen was mapped to the handoff's *results* but not to its *unified* match, and that gap
+is now closed at the source both surfaces read. `crates/catalog/src/query.rs`'s `Filter::matches` folds the
+photo's tag list into the same case-insensitive substring test the name and path already use (substring, not
+whole-word, so "sunse" finds `sunset` as it does for a name); its doc comment says so, and its one red test is
+`text_matches_a_keyword_as_well_as_the_name` (a tagged photo matches `SUNSET` and the partial `unse`, an
+untagged one does not). The screen-level test is
+`the_phones_search_finds_a_photograph_by_its_keyword` in `crates/ui/src/shell.rs`: three disposable JPEGs
+(`alpha`, `beta`, `gamma` — none of whose names holds the word), the middle one tagged `sunset`, the phone's
+search screen opened with that query; it first failed with `one photograph carries the word: left 0, right 1`
+and now reads `1 results for “sunset”` over `beta.jpg` alone, with `alpha.jpg` absent, and the name half
+(`gamma` → `gamma.jpg`, nothing else) unchanged. The first draft of that test passed for the wrong reason —
+its fixture file was *named* `sunset.jpg` — and was corrected before the fix; the red-then-green record is
+the corrected version. The desktop field gains the same widen, which is the desktop's own search field and
+deliberately, not a phone-only branch: one `Filter` answers both. Gates this tick: the two tests above red
+then green, `cargo test -p sortlens-catalog` (110), `cargo test -p sortlens-ui --lib` (384),
+`cargo test -p sortlens-engine --lib` (152), `cargo test -p sortlens-mobile --lib` (92),
+`cargo test -p sortlens-server --test client` (7), clippy for the touched crates with `-D warnings`,
+`cargo fmt --all -- --check`, the full `cargo xtask ci` and `cargo xtask mobile ios`. Not run: the Android half
+of `cargo xtask mobile`, which fails at cc-rs looking for `aarch64-linux-android-clang` because this tick's
+PATH has no NDK (the known, environment-only gap), and `cargo xtask screenshots`, the known font-gap baseline.
+**Still open, by the audit:** the handoff's search is server-side with semantic (CLIP) results and a
+per-card thumbnail search; the phone has neither a local index (M5) nor semantic search (M9's server work).
+**Next: M0's remaining audit** — the handoff's data model, settings storage and migration path — then M8's
+DNS/NAT behaviour for a desktop reached from a second network; the on-device pass waits for a person and an
+unlocked phone, and background sending plus Android's Keystore bridge follow only after their host decisions.
 
 ## Next slice and execution rules
 
