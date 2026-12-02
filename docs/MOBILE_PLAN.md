@@ -2771,13 +2771,13 @@ of `cargo xtask mobile`, which fails at cc-rs looking for `aarch64-linux-android
 PATH has no NDK (the known, environment-only gap), and `cargo xtask screenshots`, the known font-gap baseline.
 **Still open, by the audit:** the handoff's search is server-side with semantic (CLIP) results and a
 per-card thumbnail search; the phone has neither a local index (M5) nor semantic search (M9's server work).
-**Next (2026-12-02, after M8's named second-network route):** M8's transport is closed except for
-evidence a tick cannot take alone. The next slice is **M9's first rung — remote rating and flagging
-from the phone's remote viewer through the paired token's write scope** (the desktop's `library.annotate`
-family in `crates/remote/src/allowlist.rs`), unless a person and an unlocked paired phone arrive first
-for the on-device discovery/viewer pass. M0's remaining audit stays the handoff's data model, settings
-storage and migration path; NAT traversal without a VPN is out of scope, and background sending plus
-Android's Keystore bridge follow only after their host decisions.
+**Next (2026-12-02, after M9's first rung):** M8's transport is closed except for evidence a tick cannot
+take alone, and the remote viewer now writes ratings and flags through the paired token's `annotate`
+scope (the progress below). The next write surface is **labels and keywords from the remote viewer**,
+which use the same scope and the same changed-count proof, unless a person and an unlocked paired phone
+arrive first for the on-device discovery/viewer pass. M0's remaining audit stays the handoff's data model,
+settings storage and migration path; NAT traversal without a VPN is out of scope, and background sending
+plus Android's Keystore bridge follow only after their host decisions.
 
 **Progress (2026-12-02, M8's named second-network route).** The previous entry left DNS/NAT
 behaviour open. The audit of the handoff's own route is source reading of `docs/MOBILE_TAILSCALE.md`:
@@ -2819,9 +2819,62 @@ and workflows checks). Not run: the on-device pass (`xcrun devicectl list device
 physical iPhones `unavailable` on 2026-12-02, while the iPhone 17 simulator is booted),
 `cargo xtask mobile android` without an NDK, and `cargo xtask screenshots` (the known font-gap
 baseline). **Next:** the on-device pass when a person and an unlocked paired phone are available;
-otherwise M9's first rung — remote rating/flagging from the phone's remote viewer through the token's
-write scope — because M8's transport is now closed except for that on-device evidence and Android's
-Keystore bridge, which still waits for an Android host project.
+otherwise M9's remaining write surface — labels and keywords from the remote viewer, the same `annotate`
+scope and the same changed-count rule — because M9's first rung (rating and flags) landed later on
+2026-12-02 and M8's transport is closed except for that on-device evidence. Android's Keystore bridge
+still waits for an Android host project.
+
+**Progress (2026-12-02, M9's first rung: remote rating and flags).** The phone's remote viewer now writes a
+rating and a pick/reject mark back to the paired desktop through the token's `annotate` scope, and the
+viewer paints the desktop's answer rather than the tap. The wire is the registry's own pair of one-row
+writes, not a second API: `crates/remote/src/client.rs` gained `Client::rate(id, stars)` and
+`Client::flag(id, flag)`, which send `photo.rate`/`photo.flag` with a one-element `ids`, clamp stars to the
+engine's 0–5 ceiling (`MAX_STARS`), and return the answer's `changed` count. An answer with no count is a
+refusal, and a count of zero is a refusal too: the desktop changed nothing, so the row the phone showed is
+not the row the desktop holds and no state is painted over it. `photo.rate`/`photo.flag` were already
+allow-listed under `Permission::Annotate`, so no scope table or pairing default moved.
+`apps/sortlens-mobile/src/send.rs` gained one annotation worker and `AnnotationWrite { Rated, Flagged }`:
+`write_rating`/`write_flag` run the call on the paired wire (the same address, token and pinned digest as
+the page and the preview), `poll_annotation` hands the host the row, the fact asked for and the answer, and
+a stored answer moves the held `RemotePage` row in place so the shelf shows the new state on the way back.
+One write is in flight at a time, and a second tap while the desktop is answering is ignored.
+
+In `crates/ui/src/shell.rs`, `Action::RateRemote(id, stars)` and `Action::FlagRemote(id, flag)` carry the
+bar's taps; `RemoteView` gained `rating`, `flag`, `saving` and `save_error`; `remote_annotation_started`
+marks the write and `remote_saved` applies one of `RemoteSaved::{Rated, Flagged, Refused}` to the viewer and
+the shelf row. The viewer's glass bar carries the handoff's Favorite toggle (5 stars, and the same star
+again clears to 0, exactly as `ios-app/app/viewer.tsx`'s `toggleFavorite` does) beside the phone's own Pick
+and Reject; the active mark's button becomes `Unflag` and clears. While a write is in flight the bar says
+`Saving on the desktop…` and its buttons stop asking; a refusal paints
+`The desktop could not save this change: {error}` above the bar and leaves the row as the desktop holds it.
+All three controls are accessibility buttons named `Favorite`/`Unfavorite`, `Pick`/`Unflag` and
+`Reject`/`Unflag`. `apps/sortlens-mobile/src/lib.rs` starts the link write after the shell marks it in
+flight and polls the answer in its frame loop beside `poll_preview`, and the desktop host answers the
+two phone-only actions with the same "is the phone app's" notice the other remote actions get. Six catalogues (`ar`, `ja`, `ko`, `th`,
+`vi`, `zh-TW`) gained the two sentences, the link's zero-change reason and the bar's `Unflag` label.
+
+Tests, red first: `a_remote_rating_and_flag_are_one_row_under_the_tokens_scope` (`crates/remote`) was
+written before `rate`/`flag` existed and failed to compile; once implemented it exposed that the call
+answer is wrapped in `{ ok, result }`, so the fixture was corrected and the test then proved the two
+registry methods, the one-row `ids`, the wire flag spelling, the refusal sentence and the no-count
+refusal. `the_remote_viewer_stores_a_favorite_and_a_flag_through_the_paired_scope` (`crates/ui`) was
+written before the actions and the bar existed; it now taps Favorite, sees `RateRemote(7, 5)` and
+`Saving on the desktop…`, confirms the answer flips the button to Unfavorite and a second tap asks for
+nothing, clears with `RateRemote(7, 0)`, toggles Pick and Unflag, opens an already-picked row as Unflag,
+and paints a refusal while the row stays put. `a_remote_rating_and_flag_are_writes_the_desktop_confirms`
+(`apps/sortlens-mobile`) runs a fake API server: it checks the bearer token on the wire, the
+`photo.rate`/`photo.flag` bodies and `changed`, the stored row's new rating and flag, and that a zero
+count is an error with no row change.
+
+Gates this tick: the three tests above; the full remote/ui/mobile suites (58, 385 and 93 tests); clippy
+for the touched crates with `-D warnings`; `cargo fmt --all -- --check`; and the full `cargo xtask ci`,
+whose workspace clippy caught the desktop host's exhaustive match and now has it answer the two
+phone-only actions rather than fail to build. Not run: the on-device pass (`xcrun devicectl list devices`
+still reports both physical iPhones `unavailable` on 2026-12-02), `cargo xtask mobile android` without an
+NDK, and `cargo xtask screenshots` (the known font-gap baseline). **Next:** the on-device pass when a person
+and an unlocked paired phone are available; otherwise M9's remaining write surface — labels and keywords
+from the remote viewer, which use the same `annotate` scope and the same changed-count rule — or M0's
+remaining handoff data-model audit, whichever the handoff ranks first.
 
 ## Next slice and execution rules
 

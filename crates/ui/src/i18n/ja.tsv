@@ -623,6 +623,7 @@
 	Session complete	セッション完了
 	Pick	採用
 	Favorite	お気に入り
+	Unflag	フラグを解除
 	Unfavorite	お気に入りを解除
 	Reject	却下
 	Defer	保留
@@ -1253,5 +1254,8 @@
 	The desktop’s library could not be read: {error}	デスクトップのライブラリを読み込めませんでした: {error}
 	This desktop’s library is empty.	このデスクトップのライブラリは空です。
 	Loading desktop photos…	デスクトップの写真を読み込み中…
+	Saving on the desktop…	デスクトップに保存中…
+	The desktop could not save this change: {error}	デスクトップはこの変更を保存できませんでした: {error}
+	The desktop did not change that photograph	デスクトップはその写真を変更しませんでした
 	Opening the desktop’s photos on this phone is not ready yet	デスクトップの写真をこの iPhone で開く機能はまだ準備中です
 	The desktop’s photo could not be opened: {error}	デスクトップの写真を開けませんでした: {error}

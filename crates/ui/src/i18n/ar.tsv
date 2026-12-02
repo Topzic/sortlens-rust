@@ -623,6 +623,7 @@
 	Session complete	اكتملت الجلسة
 	Pick	اختيار
 	Favorite	المفضلة
+	Unflag	إلغاء التحديد
 	Unfavorite	إزالة من المفضلة
 	Reject	رفض
 	Defer	تأجيل
@@ -1253,5 +1254,8 @@
 	The desktop’s library could not be read: {error}	تعذّرت قراءة مكتبة سطح المكتب: {error}
 	This desktop’s library is empty.	مكتبة سطح المكتب هذه فارغة.
 	Loading desktop photos…	جارٍ تحميل صور سطح المكتب…
+	Saving on the desktop…	جارٍ الحفظ على سطح المكتب…
+	The desktop could not save this change: {error}	تعذّر على سطح المكتب حفظ هذا التغيير: {error}
+	The desktop did not change that photograph	لم يغيّر سطح المكتب تلك الصورة
 	Opening the desktop’s photos on this phone is not ready yet	فتح صور سطح المكتب على هذا الهاتف غير جاهز بعد
 	The desktop’s photo could not be opened: {error}	تعذّر فتح صورة سطح المكتب: {error}

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::store::SettingsStore;
 use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
-use sortlens_ui::{Action, Thumbnails, UiState, apply as apply_theme, i18n};
+use sortlens_ui::{Action, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
 
 use crate::prefs::PhonePrefs;
 use crate::send::DesktopLink;
@@ -820,6 +820,19 @@ impl App {
                     self.link.read_preview(sortlens_core::PhotoId(id));
                 }
             }
+            Action::RateRemote(id, stars) => {
+                // The viewer paints the desktop's answer, not the tap: the write only starts
+                // when the shell opened a bar for this row and nothing else is in flight, and
+                // `poll_annotation` hands the desktop's own answer straight back to it.
+                if self.ui.remote_annotation_started(id) {
+                    self.link.write_rating(sortlens_core::PhotoId(id), stars);
+                }
+            }
+            Action::FlagRemote(id, flag) => {
+                if self.ui.remote_annotation_started(id) {
+                    self.link.write_flag(sortlens_core::PhotoId(id), flag);
+                }
+            }
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -1029,7 +1042,23 @@ impl App {
             }
             ctx.request_repaint();
         }
+        // A remote rating or flag is the desktop's to confirm: the row the viewer shows only
+        // moves here, from the answer the paired token's scope allowed (M9's first rung).
+        while let Some((id, wrote, answer)) = self.link.poll_annotation() {
+            let saved = match answer {
+                Ok(()) => match wrote {
+                    send::AnnotationWrite::Rated(stars) => RemoteSaved::Rated(stars),
+                    send::AnnotationWrite::Flagged(flag) => RemoteSaved::Flagged(flag),
+                },
+                Err(reason) => RemoteSaved::Refused(reason),
+            };
+            self.ui.remote_saved(id.value(), &saved);
+            ctx.request_repaint();
+        }
         self.ui.send = self.link.surface();
+        if self.link.writing_annotation() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if self.ui.send.sending {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }

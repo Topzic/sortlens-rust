@@ -623,6 +623,7 @@
 	Session complete	Phiên xong
 	Pick	Chọn
 	Favorite	Yêu thích
+	Unflag	Bỏ đánh dấu
 	Unfavorite	Bỏ yêu thích
 	Reject	Loại
 	Defer	Hoãn
@@ -1252,5 +1253,8 @@
 	The desktop’s library could not be read: {error}	Không đọc được thư viện máy tính: {error}
 	This desktop’s library is empty.	Thư viện của máy tính này trống.
 	Loading desktop photos…	Đang tải ảnh từ máy tính…
+	Saving on the desktop…	Đang lưu trên máy tính…
+	The desktop could not save this change: {error}	Máy tính không thể lưu thay đổi này: {error}
+	The desktop did not change that photograph	Máy tính không thay đổi ảnh đó
 	Opening the desktop’s photos on this phone is not ready yet	Tính năng mở ảnh từ máy tính trên điện thoại này chưa sẵn sàng
 	The desktop’s photo could not be opened: {error}	Không mở được ảnh từ máy tính: {error}

@@ -2362,7 +2362,20 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
  portable half of the phone's filter and its sort — never the phone's root, folder, collection or ids —
  so the rows and the `{position} of {total}` count are the desktop's filtered library, a held page is
  re-read when the question changes, and the shelf packs by the phone's square column ladder or the
- grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). Its search now matches what the handoff's server matches (2026-12-02): `Filter::text` reads a keyword as well as the file name and path, so the phone's Search screen — and the desktop's search field — find a photograph by a word it was tagged with, which the audit of `browse.py`'s unified search had left out of the earlier mapping (`MOBILE_PLAN.md`, M0 and M5). A paired phone now reaches a named desktop as well as a typed one (2026-12-02): every transport resolves the typed host, walks each address the system returns inside its own connect timeout, and a name it cannot resolve answers "the desktop's name … could not be found on this network" instead of a resolver refusal; the pinned digest, not the name, still decides trust, so a VPN or tailnet address works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with pinning rather than adopted, and NAT traversal without a VPN is not implemented (`MOBILE_PLAN.md`, M8). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
+ grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). Its search now matches what the handoff's server matches (2026-12-02): `Filter::text` reads a keyword as well as the file name and path, so the phone's Search screen — and the desktop's search field — find a photograph by a word it was tagged with, which the audit of `browse.py`'s unified search had left out of the earlier mapping (`MOBILE_PLAN.md`, M0 and M5). A paired phone now reaches a named desktop as well as a typed one (2026-12-02): every transport resolves the typed host, walks each address the system returns inside its own connect timeout, and a name it cannot resolve answers "the desktop's name … could not be found on this network" instead of a resolver refusal; the pinned digest, not the name, still decides trust, so a VPN or tailnet address works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with pinning rather than adopted, and NAT traversal without a VPN is not implemented (`MOBILE_PLAN.md`, M8). **The remote viewer now writes ratings and flags back to the paired desktop (2026-12-02;
+`MOBILE_PLAN.md`, M9).** The phone's black field traded its read-only strip for the handoff's
+Favorite toggle beside the phone's own Pick and Reject: `crates/remote/src/client.rs` gained
+`Client::rate`/`Client::flag` (the registry's `photo.rate`/`photo.flag`, one row, under the token's
+existing `annotate` scope, returning the desktop's `changed` count), `apps/sortlens-mobile` gained one
+annotation worker and `AnnotationWrite`, and the shell gained `RateRemote`/`FlagRemote`, a glass bar
+and `RemoteSaved`. The bar paints the desktop's answer, never the tap: 5 stars toggle, the same star
+clears to 0 as `ios-app/app/viewer.tsx` does, Pick/Reject are one toggle that becomes Unflag, a write
+in flight says `Saving on the desktop…` and refuses a second tap, and a refusal paints the desktop's
+reason while leaving the row as the desktop holds it. A stored answer also moves the held page row,
+so the shelf shows it on the way back. Tests: the client's one-row write and no-count refusal, the
+phone's three writes against a fake API server including a zero-count refusal, and the shell's
+Favorite/Pick/Reject, saving, refusal and second-tap behaviour. Six catalogues carry the new sentences and the `Unflag` label.
+The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

@@ -623,6 +623,7 @@
 	Session complete	工作階段完成
 	Pick	精選
 	Favorite	收藏
+	Unflag	取消標記
 	Unfavorite	取消收藏
 	Reject	排除
 	Defer	暫緩
@@ -1252,5 +1253,8 @@
 	The desktop’s library could not be read: {error}	無法讀取桌機圖庫：{error}
 	This desktop’s library is empty.	此桌機的圖庫是空的。
 	Loading desktop photos…	正在載入桌機照片…
+	Saving on the desktop…	正在儲存到桌機…
+	The desktop could not save this change: {error}	桌機無法儲存這項變更：{error}
+	The desktop did not change that photograph	桌機沒有變更那張照片
 	Opening the desktop’s photos on this phone is not ready yet	在此手機上開啟桌機照片的功能尚未準備好
 	The desktop’s photo could not be opened: {error}	無法開啟桌機照片：{error}

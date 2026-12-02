@@ -122,6 +122,23 @@ struct Focus {
     answer: Answer,
 }
 
+/// What a finished remote annotation write changed, so the viewer repaints the exact fact the
+/// desktop stored rather than the button that was tapped (M9's first rung).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationWrite {
+    /// The desktop now holds these stars.
+    Rated(u8),
+    /// The desktop now holds this pick/reject mark.
+    Flagged(sortlens_core::Flag),
+}
+
+/// One annotation write in flight: the row it names, the fact it asked the desktop to store,
+/// and the worker's answer slot. It rides the same paired wire as the page, one at a time.
+struct Annotation {
+    id: PhotoId,
+    kind: AnnotationWrite,
+    answer: Arc<Mutex<Option<Result<(), String>>>>,
+}
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
 /// [`Pin::parse`] stays the authority the wire uses, so a value that passes here cannot fail
@@ -185,6 +202,8 @@ pub struct DesktopLink {
     atlas: Option<Atlas>,
     /// The one viewer preview read in flight, if there is one.
     focus: Option<Focus>,
+    /// The one annotation write in flight, if there is one (M9's first rung).
+    annotation: Option<Annotation>,
     /// A scan has finished, so the section may say that nothing answered.
     discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
@@ -219,6 +238,7 @@ impl DesktopLink {
             thumb_failed: HashSet::new(),
             atlas: None,
             focus: None,
+            annotation: None,
             discovery_ran: false,
             check_last: None,
             last: None,
@@ -848,6 +868,89 @@ impl DesktopLink {
     pub fn reading_preview(&self) -> bool {
         self.focus.is_some()
     }
+    /// Ask the desktop to store stars on one of its photographs (M9's first rung). The write is
+    /// the registry's `photo.rate` under the paired token's `annotate` scope; it runs on its own
+    /// worker and one write is in flight at a time, so a tapped bar cannot overtake itself.
+    pub fn write_rating(&mut self, id: PhotoId, stars: u8) {
+        if stars > sortlens_remote::client::MAX_STARS {
+            return;
+        }
+        self.write_annotation(id, AnnotationWrite::Rated(stars));
+    }
+
+    /// Ask the desktop to store a pick/reject mark on one of its photographs, or `Flag::None` to
+    /// clear it — the registry's `photo.flag`, the same scope and the same one-at-a-time rule.
+    pub fn write_flag(&mut self, id: PhotoId, flag: sortlens_core::Flag) {
+        self.write_annotation(id, AnnotationWrite::Flagged(flag));
+    }
+
+    /// Both halves of the remote bar's write, differing only in the registry call.
+    fn write_annotation(&mut self, id: PhotoId, kind: AnnotationWrite) {
+        if self.token.is_none() || self.annotation.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else { return };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-annotate".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let call = match kind {
+                AnnotationWrite::Rated(stars) => client.rate(id, stars),
+                AnnotationWrite::Flagged(flag) => client.flag(id, flag),
+            };
+            // A count of zero is the desktop saying it changed nothing: the row it was told
+            // about is not the one it holds, so the phone must not paint a state the desktop
+            // never stored.
+            let result = call.and_then(|changed| {
+                if changed == 0 {
+                    Err(sortlens_remote::client::ClientError::Server {
+                        status: 200,
+                        message: i18n::tr("The desktop did not change that photograph").to_owned(),
+                    })
+                } else {
+                    Ok(())
+                }
+            });
+            let result = result.map_err(|error| error.to_string());
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.annotation = Some(Annotation { id, kind, answer });
+    }
+
+    /// Take a landed annotation write, if this frame had one. The answer carries the row and the
+    /// fact that was asked for, so the viewer repaints only what the desktop stored — and the
+    /// held page's row is updated in place, so the shelf shows the new stars on the way back.
+    pub fn poll_annotation(&mut self) -> Option<(PhotoId, AnnotationWrite, Result<(), String>)> {
+        let annotation = self.annotation.as_ref()?;
+        let answer = annotation.answer.lock().ok()?.take()?;
+        let (id, kind) = (annotation.id, annotation.kind);
+        self.annotation = None;
+        if answer.is_ok()
+            && let Some(page) = self.page.as_mut()
+            && let Some(row) = page.photos.iter_mut().find(|photo| photo.id == id)
+        {
+            match kind {
+                AnnotationWrite::Rated(stars) => row.rating = stars,
+                AnnotationWrite::Flagged(flag) => row.flag = flag.id().to_string(),
+            }
+        }
+        Some((id, kind, answer))
+    }
+
+    /// Whether an annotation write is in flight, so the viewer keeps its sentence up.
+    #[must_use]
+    pub fn writing_annotation(&self) -> bool {
+        self.annotation.is_some()
+    }
     /// One held thumbnail's bytes, for a host that keeps its own decoded copy.
     #[must_use]
     pub fn thumbnail(&self, id: PhotoId) -> Option<&[u8]> {
@@ -873,6 +976,7 @@ impl DesktopLink {
         self.thumb_failed.clear();
         self.atlas = None;
         self.focus = None;
+        self.annotation = None;
     }
 
     /// The finished run's result, once. The host carries [`SendOutcome::to_remove`] out through
@@ -1018,6 +1122,7 @@ mod tests {
     use super::*;
     use crate::prefs::{DesktopPrefs, open as open_prefs};
     use sortlens_core::Flag;
+    use sortlens_remote::client::RemotePhoto;
     use sortlens_testkit::Fixture;
 
     /// An unpaired link answers an honest surface and queues nothing.
@@ -1947,5 +2052,116 @@ mod tests {
             sortlens_thumbs::DETAIL,
             "the desktop's detail tier is the largest edge it serves"
         );
+    }
+
+    /// M9's first rung on the wire: the phone's remote viewer writes a rating and a flag through
+    /// the paired token's `annotate` scope, the desktop's changed count is what proves the write
+    /// landed, and a count of zero is refused instead of painted as a success. A stored answer also
+    /// moves the held page's row, so the shelf shows the photograph the desktop now holds.
+    #[test]
+    fn a_remote_rating_and_flag_are_writes_the_desktop_confirms() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the annotate port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for changed in [1u64, 1, 0] {
+                let (mut stream, _) = listener.accept().expect("an annotation client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                let authorised = head
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("authorization: bearer tok-annotate"));
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                }
+                let answer = format!("{{\"ok\":true,\"result\":{{\"changed\":{changed}}}}}");
+                let status = if authorised { "200 OK" } else { "401 Unauthorized" };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE);
+        link.page = Some(RemotePage {
+            photos: vec![RemotePhoto {
+                id: PhotoId(4),
+                name: "DSC_0004.jpg".to_string(),
+                width: 6000,
+                height: 4000,
+                size: 12_000_000,
+                rating: 2,
+                flag: "none".to_string(),
+            }],
+            total: 1,
+            offset: 0,
+        });
+
+        link.write_rating(PhotoId(4), 5);
+        assert!(link.writing_annotation(), "the viewer keeps its saving sentence up");
+        let (id, wrote, answer) = poll(&mut link);
+        assert_eq!(id, PhotoId(4));
+        assert_eq!(wrote, AnnotationWrite::Rated(5));
+        assert!(answer.is_ok(), "the desktop confirmed the write: {answer:?}");
+        assert_eq!(link.page.as_ref().expect("the page").photos[0].rating, 5, "the shelf's row moved");
+
+        link.write_flag(PhotoId(4), sortlens_core::Flag::Reject);
+        let (id, wrote, answer) = poll(&mut link);
+        assert_eq!(id, PhotoId(4));
+        assert_eq!(wrote, AnnotationWrite::Flagged(sortlens_core::Flag::Reject));
+        assert!(answer.is_ok());
+        assert_eq!(link.page.as_ref().expect("the page").photos[0].flag, "reject");
+
+        // A count of zero is the desktop saying it changed nothing: the row stays as it was.
+        link.write_rating(PhotoId(4), 0);
+        let (_, wrote, answer) = poll(&mut link);
+        assert_eq!(wrote, AnnotationWrite::Rated(0));
+        let reason = answer.expect_err("a zero count is not a stored rating");
+        assert!(reason.contains("did not change"), "the shell paints the reason: {reason}");
+        assert_eq!(
+            link.page.as_ref().expect("the page").photos[0].rating,
+            5,
+            "the failed write changed nothing"
+        );
+        assert!(!link.writing_annotation(), "the worker is done");
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(
+            seen.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            vec!["photo.rate", "photo.flag", "photo.rate"],
+            "each control is the registry's own command, under the paired token"
+        );
+        assert_eq!(seen[0].1["ids"], serde_json::json!([4]));
+        assert_eq!(seen[0].1["stars"], 5);
+        assert_eq!(seen[1].1["flag"], "reject");
+        assert_eq!(seen[2].1["stars"], 0, "the favorite toggle clears with a real zero");
+    }
+
+    /// Wait for the one annotation worker to answer, the way the host's frame loop polls it.
+    fn poll(link: &mut DesktopLink) -> (PhotoId, AnnotationWrite, Result<(), String>) {
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_annotation() {
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the annotation worker answered");
     }
 }

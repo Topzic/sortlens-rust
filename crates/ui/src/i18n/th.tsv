@@ -626,6 +626,7 @@
 	Session complete	เซสชันเสร็จสมบูรณ์
 	Pick	เลือก
 	Favorite	รายการโปรด
+	Unflag	ยกเลิกการทำเครื่องหมาย
 	Unfavorite	เอารายการโปรดออก
 	Reject	ตัดออก
 	Defer	เลื่อน
@@ -1254,5 +1255,8 @@
 	The desktop’s library could not be read: {error}	อ่านคลังของเดสก์ท็อปไม่ได้: {error}
 	This desktop’s library is empty.	คลังของเดสก์ท็อปนี้ว่างเปล่า
 	Loading desktop photos…	กำลังโหลดภาพจากเดสก์ท็อป…
+	Saving on the desktop…	กำลังบันทึกบนเดสก์ท็อป…
+	The desktop could not save this change: {error}	เดสก์ท็อปบันทึกการเปลี่ยนแปลงนี้ไม่ได้: {error}
+	The desktop did not change that photograph	เดสก์ท็อปไม่ได้เปลี่ยนแปลงภาพนั้น
 	Opening the desktop’s photos on this phone is not ready yet	การเปิดภาพจากเดสก์ท็อปบนโทรศัพท์นี้ยังไม่พร้อม
 	The desktop’s photo could not be opened: {error}	เปิดภาพจากเดสก์ท็อปไม่ได้: {error}

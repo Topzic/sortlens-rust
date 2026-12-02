@@ -407,6 +407,13 @@ pub enum Action {
     /// Open one photograph of the paired desktop's library. The shell asks the host for the preview
     /// at the viewer's edge; the host opens the phone's viewer onto it rather than a local file.
     OpenRemotePhoto(u64),
+    /// Store the stars of the photograph the remote viewer has open, through the paired token's
+    /// `annotate` scope. The viewer paints the desktop's answer, never the tap: a refusal leaves
+    /// the row as the desktop still holds it (M9's first rung).
+    RateRemote(u64, u8),
+    /// Store or clear the pick/reject mark of the remote viewer's photograph, by the same paired
+    /// annotated write. `Flag::None` clears it, so the control is a toggle.
+    FlagRemote(u64, sortlens_core::Flag),
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -576,6 +583,17 @@ pub struct RemoteView {
     pub position: usize,
     /// The desktop's whole filtered count.
     pub total: usize,
+    /// The stars the desktop holds for this photograph. The viewer paints this, not the tap,
+    /// so a refused write never leaves a rating on the glass the desktop did not store.
+    pub rating: u8,
+    /// The pick/reject mark as the wire spells it (`"none"`, `"pick"`, `"reject"`).
+    pub flag: String,
+    /// An annotation write is in flight, so a second tap waits for the desktop's answer.
+    pub saving: bool,
+    /// Why the last annotation write was refused, as one sentence. It is separate from
+    /// `error`: a preview that could not be read and a rating that could not be stored are
+    /// different facts and each is said where it belongs.
+    pub save_error: Option<String>,
     /// The preview decoded at the viewer's edge, once the desktop has answered.
     pub preview: Option<egui::TextureHandle>,
     /// A preview is in flight, so the field says it is loading rather than that it failed.
@@ -584,6 +602,27 @@ pub struct RemoteView {
     pub error: Option<String>,
 }
 
+/// What the desktop said about one remote annotation (M9's first rung): the stars it now holds,
+/// the flag it now holds, or the reason it refused the write. The variants are the three facts
+/// the viewer paints, so no caller can turn a refusal into a rating.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteSaved {
+    /// The desktop stored these stars.
+    Rated(u8),
+    /// The desktop stored this pick/reject mark.
+    Flagged(Flag),
+    /// The desktop refused the write and said why.
+    Refused(String),
+}
+
+/// A row's mark as the wire spells it, read the same way the browse rows are read.
+fn flag_from_wire(text: &str) -> Flag {
+    match text {
+        "pick" => Flag::Pick,
+        "reject" => Flag::Reject,
+        _ => Flag::None,
+    }
+}
 impl std::fmt::Debug for RemoteView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteView")
@@ -591,6 +630,10 @@ impl std::fmt::Debug for RemoteView {
             .field("name", &self.name)
             .field("position", &self.position)
             .field("total", &self.total)
+            .field("rating", &self.rating)
+            .field("flag", &self.flag)
+            .field("saving", &self.saving)
+            .field("save_error", &self.save_error)
             .field("preview", &self.preview.is_some())
             .field("loading", &self.loading)
             .field("error", &self.error)
@@ -2542,7 +2585,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // The desktop's photograph is painted over its shelf, the way the local viewer is painted over
     // the grid: the shelf stays up underneath so a back returns to the same page, not to its start.
     if state.phone_remote_photo.is_some() {
-        phone_remote_page(ui, state, t);
+        phone_remote_page(ui, state, t, actions);
     }
     // The selection's overflow is a page over the grid, never over a photograph: the run it acts on
     // is the grid's, and the viewer opens with the mode already put away.
@@ -5852,10 +5895,75 @@ impl UiState {
             height: row.height,
             position: remote.offset + index + 1,
             total: remote.total,
+            rating: row.rating,
+            flag: flag_from_wire(&row.flag).id().to_string(),
+            saving: false,
+            save_error: None,
             preview: None,
             loading: true,
             error: None,
         });
+    }
+
+    /// The stars the remote viewer shows, from the row the desktop's page carried.
+    #[must_use]
+    pub fn remote_rating(&self) -> Option<u8> {
+        self.phone_remote_photo.as_ref().map(|view| view.rating)
+    }
+
+    /// The pick/reject mark the remote viewer shows, read off the wire's spelling the same way
+    /// the browse screen reads a row's mark.
+    #[must_use]
+    pub fn remote_flag(&self) -> Option<Flag> {
+        self.phone_remote_photo.as_ref().map(|view| flag_from_wire(&view.flag))
+    }
+
+    /// Mark an annotation write on the remote viewer as in flight. The host calls this the frame
+    /// it hands `RateRemote`/`FlagRemote` out, so a second tap while the desktop is answering
+    /// asks for nothing: one row, one write, one answer.
+    pub fn remote_annotation_started(&mut self, id: u64) -> bool {
+        let Some(view) = self.phone_remote_photo.as_mut() else {
+            return false;
+        };
+        if view.id != id || view.saving {
+            return false;
+        }
+        view.saving = true;
+        view.save_error = None;
+        true
+    }
+
+    /// Show an annotation write the desktop answered (M9's first rung): the row's new state
+    /// when the write landed, or the desktop's reason when it did not. An answer for a
+    /// photograph the viewer has left is dropped, the way a late preview is.
+    pub fn remote_saved(&mut self, id: u64, answer: &RemoteSaved) {
+        if let Some(remote) = self.send.remote.as_mut()
+            && let Some(row) = remote.rows.iter_mut().find(|row| row.id == id)
+        {
+            match answer {
+                RemoteSaved::Rated(stars) => row.rating = *stars,
+                RemoteSaved::Flagged(flag) => row.flag = flag.id().to_string(),
+                RemoteSaved::Refused(_) => {}
+            }
+        }
+        let Some(view) = self.phone_remote_photo.as_mut() else {
+            return;
+        };
+        if view.id != id {
+            return;
+        }
+        view.saving = false;
+        match answer {
+            RemoteSaved::Rated(stars) => {
+                view.rating = *stars;
+                view.save_error = None;
+            }
+            RemoteSaved::Flagged(flag) => {
+                view.flag = flag.id().to_string();
+                view.save_error = None;
+            }
+            RemoteSaved::Refused(reason) => view.save_error = Some(reason.clone()),
+        }
     }
 
     /// Take the desktop's preview for the photograph the viewer has open. An answer for a row the
@@ -17028,7 +17136,7 @@ fn remote_shelf_grid(
 /// picture came from. The strip stays up rather than timing out with the local viewer's: a remote
 /// photograph has no facts sheet underneath to explain whose library it belongs to, so its source
 /// is part of the picture's identity. Back returns to the shelf page that is still underneath.
-fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
+fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(view) = state.phone_remote_photo.clone() else {
         return;
     };
@@ -17131,6 +17239,82 @@ fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
         t.font(10.5),
         Color32::from_white_alpha(190),
     );
+    remote_annotation_bar(&mut page_ui, state, t, &view, actions);
+}
+
+/// The remote viewer's annotation bar (M9's first rung): the handoff's Favorite toggle beside the
+/// phone's own Pick and Reject, all three riding the paired token's `annotate` scope. The button
+/// shows the row the desktop's page carried; the tap only asks, and the answer is what repaints it.
+fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &RemoteView, actions: &mut Vec<Action>) {
+    let page = ui.max_rect();
+    let bottom = page.bottom() - state.safe_bottom.max(0.0) - 54.0;
+    let center = pos2(page.center().x, bottom);
+    let bar = Rect::from_center_size(center, vec2(210.0, 58.0));
+    ui.painter().rect_filled(bar, bar.height() / 2.0, Color32::from_black_alpha(150));
+    ui.painter().rect_stroke(
+        bar,
+        bar.height() / 2.0,
+        Stroke::new(1.0, Color32::from_white_alpha(34)),
+        StrokeKind::Inside,
+    );
+    let favourite = view.rating >= 5;
+    let flag = flag_from_wire(&view.flag);
+    let controls: [(&str, crate::icons::Icon, bool); 3] = [
+        (
+            if favourite { tl!("Unfavorite") } else { tl!("Favorite") },
+            crate::icons::Icon::Star,
+            favourite,
+        ),
+        (
+            if flag == Flag::Pick { tl!("Unflag") } else { tl!("Pick") },
+            crate::icons::Icon::Pick,
+            flag == Flag::Pick,
+        ),
+        (
+            if flag == Flag::Reject { tl!("Unflag") } else { tl!("Reject") },
+            crate::icons::Icon::Reject,
+            flag == Flag::Reject,
+        ),
+    ];
+    for (index, (label, icon, active)) in controls.iter().enumerate() {
+        let at = pos2(center.x + (index as f32 - 1.0) * 26.0, center.y);
+        let hit = Rect::from_center_size(at, vec2(44.0, 44.0));
+        let response = ui
+            .allocate_rect(hit, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::a11y::label_widget(ui, &response, egui::Role::Button, label, false);
+        if *active {
+            ui.painter().circle_filled(at, 20.0, Color32::from_white_alpha(38));
+        }
+        let tint = if *active { Color32::WHITE } else { Color32::from_white_alpha(200) };
+        crate::icons::paint(ui, *icon, Rect::from_center_size(at, vec2(19.0, 19.0)), tint);
+        // One write at a time: while the desktop is answering, the bar's taps ask for nothing and
+        // the status line says why the row has not moved yet.
+        if response.clicked() && !view.saving {
+            actions.push(match index {
+                0 => Action::RateRemote(view.id, if favourite { 0 } else { 5 }),
+                1 => Action::FlagRemote(view.id, if flag == Flag::Pick { Flag::None } else { Flag::Pick }),
+                _ => Action::FlagRemote(view.id, if flag == Flag::Reject { Flag::None } else { Flag::Reject }),
+            });
+        }
+    }
+    let status: Option<(String, Color32)> = if view.saving {
+        Some((tl!("Saving on the desktop…").to_owned(), Color32::from_white_alpha(210)))
+    } else {
+        view.save_error.as_ref().map(|reason| {
+            (
+                crate::i18n::fmt("The desktop could not save this change: {error}", &[("error", reason)]),
+                t.reject,
+            )
+        })
+    };
+    if let Some((text, colour)) = status {
+        let at = pos2(center.x, bar.top() - 16.0);
+        let rect = Rect::from_center_size(at, vec2(page.width() - 40.0, 22.0));
+        let response = ui.allocate_rect(rect, Sense::hover());
+        crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        ui.painter().text(at, Align2::CENTER_CENTER, &text, t.font(11.0), colour);
+    }
 }
 
 fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
@@ -24105,6 +24289,157 @@ mod tests {
         );
         state.system_back = false;
         assert!(state.send.remote.is_some(), "the page it read is kept for the next visit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the bar put one of its named controls, for the test that taps it: the control's own
+    /// accessibility node, so the test presses the button VoiceOver names rather than a guess.
+    fn remote_bar_control(output: &egui::FullOutput, name: &str) -> egui::Pos2 {
+        let update = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("the viewer publishes a tree");
+        let bounds = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(name))
+            .find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.bounds().is_some())
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("the bar's {name:?} is a button with bounds"));
+        pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+    }
+    /// M9's first rung: the remote viewer carries the handoff's Favorite toggle beside the phone's
+    /// Pick and Reject, and each tap is a request the host carries through the paired token's
+    /// `annotate` scope. The bar paints the desktop's answer, never the tap: while the write is in
+    /// flight it says it is saving, a refusal is said out loud and leaves the row alone, and a
+    /// stored answer moves the control the person tapped.
+    #[test]
+    fn the_remote_viewer_stores_a_favorite_and_a_flag_through_the_paired_scope() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-annotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        let row = |id: u64, name: &str, rating: u8, flag: &str| crate::RemoteRow {
+            id,
+            name: name.to_string(),
+            width: 6000,
+            height: 4000,
+            rating,
+            flag: flag.to_string(),
+        };
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            remote: Some(crate::RemoteBrowse {
+                rows: vec![row(7, "DSC_0042.jpg", 0, ""), row(8, "DSC_0043.jpg", 5, "pick")],
+                total: 412,
+                offset: 0,
+                reading: false,
+                may_read_more: true,
+                error: None,
+            }),
+            ..SendSurface::default()
+        };
+        state.phone_shelf = true;
+        state.open_remote_photo(7);
+        assert_eq!(state.remote_rating(), Some(0), "the row's own stars open the bar");
+        assert_eq!(state.remote_flag(), Some(Flag::None), "and its own mark");
+
+        // Favorite is the handoff's one-tap 5-star toggle, and it only asks the host.
+        let (viewer, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let favorite = remote_bar_control(&viewer, "Favorite");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, favorite);
+        assert!(
+            actions.contains(&Action::RateRemote(7, 5)),
+            "Favorite asks the desktop for five stars: {actions:?}"
+        );
+        assert_eq!(state.remote_rating(), Some(0), "the bar waits for the desktop's answer");
+        assert!(state.remote_annotation_started(7), "the host marks the write in flight");
+        let (saving, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&saving, "Saving on the desktop…"),
+            "the wait is said: {:?}",
+            spoken_labels(&saving)
+        );
+        let (_, again) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, favorite);
+        assert!(
+            again.is_empty(),
+            "a second tap while the desktop is answering asks for nothing: {again:?}"
+        );
+
+        // The desktop stored the stars: the same button is now the way back to none.
+        state.remote_saved(7, &crate::RemoteSaved::Rated(5));
+        let (rated, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.remote_rating(), Some(5));
+        let unfavorite = remote_bar_control(&rated, "Unfavorite");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, unfavorite);
+        assert!(
+            actions.contains(&Action::RateRemote(7, 0)),
+            "the same star again clears it, as the handoff does: {actions:?}"
+        );
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Rated(0));
+        assert_eq!(state.remote_rating(), Some(0), "zero stars is an answer, not an absence");
+
+        // Pick and Reject are one toggle, and the mark the desktop stored is what the bar shows.
+        let (mark, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let pick = remote_bar_control(&mark, "Pick");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, pick);
+        assert!(
+            actions.contains(&Action::FlagRemote(7, Flag::Pick)),
+            "a tap asks for the pick: {actions:?}"
+        );
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Flagged(Flag::Pick));
+        let (picked, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.remote_flag(), Some(Flag::Pick));
+        let unflag = remote_bar_control(&picked, "Unflag");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, unflag);
+        assert!(
+            actions.contains(&Action::FlagRemote(7, Flag::None)),
+            "the mark again clears it: {actions:?}"
+        );
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Flagged(Flag::None));
+        assert_eq!(state.remote_flag(), Some(Flag::None));
+
+        // A row the desktop already picked opens with Unflag, read from the page's own spelling.
+        state.open_remote_photo(8);
+        assert_eq!(state.remote_flag(), Some(Flag::Pick));
+        assert_eq!(state.remote_rating(), Some(5));
+
+        // A refusal is the desktop's sentence on the field, and the row it refused stays put.
+        assert!(state.remote_annotation_started(8));
+        state.remote_saved(
+            8,
+            &crate::RemoteSaved::Refused("this token lacks the annotate permission".to_string()),
+        );
+        let (refused, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(
+                &refused,
+                "The desktop could not save this change: this token lacks the annotate permission"
+            ),
+            "a refused write says why: {:?}",
+            spoken_labels(&refused)
+        );
+        assert_eq!(state.remote_flag(), Some(Flag::Pick), "and leaves the row as the desktop holds it");
+        assert_eq!(state.remote_rating(), Some(5));
+        assert!(!state.phone_remote_photo.as_ref().expect("still open").saving);
+
+        // The row the desktop already held is still what the bar opened on, and the two writes
+        // above only ever touched their own row.
+        let stored = state.send.remote.as_ref().expect("the page").rows.clone();
+        assert_eq!((stored[1].rating, stored[1].flag.as_str()), (5, "pick"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -18,6 +18,9 @@ use crate::tls::TlsTransport;
 /// own, so the client that carries a page over a network is the one that bounds it (M8).
 pub const MAX_PAGE: usize = 512;
 
+/// The most stars a photograph may carry, the desktop engine's own ceiling (M9).
+pub const MAX_STARS: u8 = 5;
+
 /// Why a client call failed.
 #[derive(Debug)]
 pub enum ClientError {
@@ -516,6 +519,22 @@ impl<T: Transport> Client<T> {
         snapshot_from_result(&self.call("library.snapshot", &json!({}))?)
     }
 
+    /// One photograph's stars, through the registry's own `photo.rate` under the token's
+    /// `annotate` scope. The answer is the number of rows the desktop actually moved: a write
+    /// that changed nothing did not land on the photograph the phone is showing, and the caller
+    /// must say so rather than paint a rating the desktop never stored (M9's first rung).
+    pub fn rate(&mut self, id: sortlens_core::PhotoId, stars: u8) -> Result<usize, ClientError> {
+        let answer = self.call("photo.rate", &json!({ "ids": [id.0], "stars": stars.min(MAX_STARS) }))?;
+        changed_from_result(&answer)
+    }
+
+    /// One photograph's pick or reject, through the registry's own `photo.flag` under the same
+    /// `annotate` scope. The count is the proof the row moved, exactly as [`Client::rate`]'s.
+    pub fn flag(&mut self, id: sortlens_core::PhotoId, flag: sortlens_core::Flag) -> Result<usize, ClientError> {
+        let answer = self.call("photo.flag", &json!({ "ids": [id.0], "flag": flag.id() }))?;
+        changed_from_result(&answer)
+    }
+
     /// One page of the desktop's library (M8's paged remote library): `library.page` under
     /// the paired token's `read` scope. The limit is bounded here as well as on the server, so
     /// a phone that asks for everything still reads a page it can paint.
@@ -862,6 +881,20 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
         total,
         offset,
     })
+}
+
+/// How many rows a registry annotation moved, from a `photo.rate` or `photo.flag` answer.
+/// A write with no count is refused rather than assumed to have landed: the phone paints
+/// the row it was told about, never the one it hoped for.
+fn changed_from_result(answer: &Value) -> Result<usize, ClientError> {
+    answer
+        .get("changed")
+        .and_then(Value::as_u64)
+        .map(|changed| changed as usize)
+        .ok_or_else(|| ClientError::Server {
+            status: 200,
+            message: "the annotation answer carried no changed count".to_string(),
+        })
 }
 
 /// The server's error shape, as a typed failure.
@@ -1276,6 +1309,43 @@ mod tests {
         )
         .expect_err("refused");
         assert!(error.to_string().contains("past the limit"), "{error}");
+    }
+
+    /// A remote rating and flag are the registry's own one-row writes under the token's scope:
+    /// the phone sends `photo.rate`/`photo.flag`, and the answer's changed count is what proves
+    /// the desktop stored it (M9's first rung).
+    #[test]
+    fn a_remote_rating_and_flag_are_one_row_under_the_tokens_scope() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+            error_json(403, json!({ "ok": false, "error": "this token lacks the annotate permission" })),
+        ]));
+        client.token = Some("t".to_string());
+        assert_eq!(client.rate(sortlens_core::PhotoId(7), 5).expect("rate"), 1);
+        assert_eq!(client.flag(sortlens_core::PhotoId(7), sortlens_core::Flag::Pick).expect("flag"), 1);
+        // A refused write is the desktop's own sentence, and the caller never sees a count.
+        let error = client.rate(sortlens_core::PhotoId(7), 5).expect_err("a refused write");
+        assert!(error.to_string().contains("annotate"), "the desktop's reason travels: {error}");
+
+        let sent: Vec<Value> = client
+            .transport
+            .requests
+            .iter()
+            .map(|request| serde_json::from_slice(&request.3).expect("a JSON call"))
+            .collect();
+        assert_eq!(sent[0]["method"], "photo.rate");
+        assert_eq!(sent[0]["params"]["ids"], json!([7]), "one row, named by the row it came from");
+        assert_eq!(sent[0]["params"]["stars"], 5);
+        assert_eq!(sent[1]["method"], "photo.flag");
+        assert_eq!(sent[1]["params"]["ids"], json!([7]));
+        assert_eq!(sent[1]["params"]["flag"], "pick", "the wire spells the flag as the catalog does");
+
+        // An answer with no count is refused rather than read as a write that landed.
+        let mut quiet = Client::new(Scripted::with(vec![ok_json(json!({ "ok": true, "result": {} }))]));
+        quiet.token = Some("t".to_string());
+        let error = quiet.rate(sortlens_core::PhotoId(7), 2).expect_err("no count");
+        assert!(error.to_string().contains("changed count"), "{error}");
     }
 
     /// A transport that records what it was asked and answers from a script, so the client's

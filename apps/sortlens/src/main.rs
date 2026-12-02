@@ -619,6 +619,8 @@ impl App {
             | Action::SendBrowseMore
             | Action::SendThumbnail(..)
             | Action::OpenRemotePhoto(..)
+            | Action::RateRemote(..)
+            | Action::FlagRemote(..)
             | Action::SendCancel => self
                 .ui
                 .notice(i18n::tr("Send to desktop is the phone app's; this library is the desktop")),
