@@ -3109,6 +3109,33 @@ without an NDK, and `cargo xtask screenshots` (the known font-gap baseline). Nex
 announcement by what was said rather than by which local interface heard it, and make the test
 interface-independent — then M10's feature-comparison claim check or the on-device pass when a phone is available.
 
+**Progress (2026-12-02, M8's discovery: one announcement is one row, whichever interface heard it).**
+The previous tick's block above left the full gate red on a defect in the shipped discovery, not in a test: a
+`--announce` desktop sends its beacon to the broadcast address and to loopback, so on a machine with a
+wired or Wi-Fi interface up, the phone's one socket hears the same announcement twice — once from
+`127.0.0.1` and once from the interface's address — and `Finder::read` (`crates/remote/src/discovery.rs`)
+collapsed only identical `Found` values, address included, so the pairing form listed the same desktop
+twice. Reproduced first: `cargo test -p sortlens-remote
+a_listening_phone_hears_the_desktop_that_announced_itself` failed on `left: 2, right: 1` with `Found { host:
+127.0.0.1, … }` and `Found { host: 192.168.0.175, … }` carrying one beacon. The collapse is now keyed on what
+was said — the parsed `Beacon` — rather than on which address heard it, and when the copies disagree only
+about their source the loopback copy replaces the interface one, because that is the address a simulator or
+a test on the same machine can reach while a phone only ever receives the interface that reaches it. The
+test now asserts the one-row property before it indexes, so it holds on a host with one interface or
+several instead of depending on how many this machine has up. Files: `crates/remote/src/discovery.rs` (the
+`read` collapse and its doc, the test's assertion order). The phone's half is unchanged: `send.rs` maps
+`Finder` rows straight to `SendCandidate`s, so it benefits without an edit, and the beacon still carries no
+token, path or file name. Gates this tick: `cargo test -p sortlens-remote discovery::` (3 passed, green after
+the change and red before it); the full `cargo xtask ci` (exit 0: fmt, workspace clippy, workspace tests and
+doc-tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks); and
+`cargo xtask mobile` for both phone targets (exit 0, run with `ANDROID_NDK_HOME` set to the installed NDK
+26.3.11579264). `cargo xtask deny` did not complete: the local advisory-database cache under
+`.toolchain/cargo/advisory-dbs` contains an AppleDouble `._RUSTSEC-2026-0625.md` that cargo-deny fails to
+parse as UTF-8, so the failure is in this machine's cache rather than in the dependency graph, and the cache
+was left untouched. Not run: the on-device discovery pass (it needs a person and an unlocked paired phone)
+and `cargo xtask screenshots` (the known font-gap baseline). Next: M10's feature-comparison claim check, or
+the on-device pass when a phone is available.
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -3248,10 +3275,10 @@ every transport resolves the typed host and walks each address the system return
 not resolve says "the desktop's name … could not be found on this network" instead of a resolver
 refusal, and the pinned digest — never the name — still decides trust, so a VPN or tailnet address
 works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with
-pinning rather than adopted; NAT traversal without a VPN is not implemented. Next: the on-device
-discovery and viewer pass when a person and an unlocked paired phone are available, otherwise M10's
-second rung — the handoff's `docs/feature-comparison.md` claim check over this catalogue, since the
-reversible local-data clear (the reference's `clearLocalAppData` key list) landed 2026-12-02 and is
+pinning rather than adopted; NAT traversal without a VPN is not implemented, and the duplicate
+discovery row the 2026-12-02 dedupe progress above removed is fixed. Next: M10's second rung — the
+handoff's `docs/feature-comparison.md` claim check over this catalogue — since the reversible
+local-data clear (the reference's `clearLocalAppData` key list) landed 2026-12-02 and is
 recorded in the newest progress above — because M9's write surface is closed except for its on-device
 evidence, and its last unchecked item landed 2026-12-02: a change the desktop cannot take is held in a
 queue that survives the process and is flushed when the desktop answers (the newest progress entry above); background

@@ -200,6 +200,12 @@ impl Finder {
 
     /// Collect the beacons heard within `window`, repeats collapsed. A malformed or foreign
     /// datagram is skipped, not reported.
+    ///
+    /// One desktop is one row: the same announcement arrives once for every local interface that
+    /// carries the broadcast, so a row is collapsed by what was said rather than by which address
+    /// heard it. When the copies disagree only about their source, the loopback address wins,
+    /// because that is the one a simulator or a test on the same machine can reach, and a phone
+    /// only receives the interface that actually reaches it.
     #[must_use]
     pub fn read(socket: &UdpSocket, window: Duration) -> Vec<Found> {
         let mut found: Vec<Found> = Vec::new();
@@ -215,8 +221,10 @@ impl Finder {
                         continue;
                     };
                     let candidate = Found { host: from.ip(), beacon };
-                    if !found.contains(&candidate) {
-                        found.push(candidate);
+                    match found.iter_mut().find(|row| row.beacon == candidate.beacon) {
+                        Some(row) if candidate.host.is_loopback() => row.host = candidate.host,
+                        Some(_) => {}
+                        None => found.push(candidate),
                     }
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
@@ -337,14 +345,19 @@ mod tests {
             .expect("a stray packet");
 
         let found = finder.collect(Duration::from_millis(900));
-        let heard = found
-            .iter()
-            .find(|found| found.beacon == beacon)
-            .unwrap_or_else(|| panic!("the announcement is heard; heard {found:?}"));
-        assert_eq!(heard.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(heard.address(), SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_114));
-        assert_eq!(heard.beacon.name(), "Studio Mac");
-        assert_eq!(heard.beacon.pin(), Some(pin()));
-        assert_eq!(found.len(), 1, "a repeat collapses and a stranger is skipped: {found:?}");
+        // The property is one row per announcement, not one row per interface: assert the
+        // collapse before indexing so this holds on a host with one interface or several.
+        assert_eq!(
+            found.len(),
+            1,
+            "one announcement is one row however many local interfaces hear it, and a stranger is skipped: {found:?}"
+        );
+        let heard = &found[0];
+        assert_eq!(heard.beacon, beacon);
+        assert_eq!(
+            heard.address(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 52_114),
+            "the loopback copy is the one a local test or simulator can reach: {found:?}"
+        );
     }
 }

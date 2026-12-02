@@ -2331,8 +2331,9 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     is never mistaken for one reachable from the Internet (2026-12-01; `MOBILE_PLAN.md`, M8). A
     `--announce` start now sends one UDP beacon on port 51827 carrying its name, served port and pinned
     digest, and the phone's pairing form lists what it heard and fills the address, port and fingerprint
-    from one tap; discovery is opt-in on the server, the beacon is never a credential, and a paired digest
-    is still the wire's authority (2026-12-01; `MOBILE_PLAN.md`, M8). A send run that loses its paired desktop
+    from one tap; discovery is opt-in on the server, the beacon is never a credential, a paired digest
+    is still the wire's authority, and one announcement is one row whichever local interface heard it
+ (2026-12-01, with the duplicate collapse on 2026-12-02; `MOBILE_PLAN.md`, M8). A send run that loses its paired desktop
     no longer dies at the first refused connection: it waits (four more tries, 500 ms doubling to an 8 s cap),
     retries the same photograph under the same transfer id so the resumable upload continues from the server's
     received count, paints "Waiting for the desktop — attempt n of m…" in Settings → Send to desktop with Stop
@@ -2434,6 +2435,15 @@ disk, a relaunch still holds it, a page that lands leaves the row on the desktop
 `photo.rate`, then the row moves to 5 and the file says the queue is spent), `a_held_change_says_the_phone_is_waiting_instead_of_moving_the_row`,
 and `pending`'s round trip, torn file, 32-edit bound and same-fact replacement. Six catalogues carry
 `Waiting for the desktop…` and the queue-full sentence. The on-device pass remains open.
+**One announcement is one discovery row, whichever interface heard it (2026-12-02; `MOBILE_PLAN.md`, M8).**
+`crates/remote/src/discovery.rs` collapsed repeats by the whole `Found` value, source address included, so a
+desktop announcing on both the broadcast address and loopback appeared twice in the pairing form; that made
+`cargo xtask ci` red at `a_listening_phone_hears_the_desktop_that_announced_itself` (`left: 2, right: 1` on
+`127.0.0.1` and the LAN address). `Finder::read` now collapses by the parsed `Beacon` and keeps the loopback
+source when the copies differ only by interface, the address a simulator or local test can reach; the test
+asserts the one-row property before indexing, so it no longer depends on how many interfaces the host has up.
+Red first, then green (3 discovery tests), and the full `cargo xtask ci` is green again. The on-device
+discovery pass remains open.
 
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
