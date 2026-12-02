@@ -2402,6 +2402,19 @@ torn file reads as no snapshot. `RemotePage`/`RemotePhoto` gained serde rather t
 Tests: `a_page_the_phone_read_once_is_still_on_the_shelf_after_a_relaunch` (write, restore, another
 question, another address, forgotten pairing, no cache) and the four `page_cache` tests. The on-device
 pass remains open.
+**A landscape phone keeps the phone's viewer, and its chrome fits the short edge (2026-12-02; `MOBILE_PLAN.md`,
+M2's viewer).** The handoff's `ios-app/app/viewer.tsx` fits the corner controls and the filmstrip to a
+landscape screen (`fitLandscapeChrome`, 85–140); this shell measured a phone from width alone against
+`NARROW_BELOW = 600`, so an 874×402 landscape phone painted the desktop detail panel instead of the viewer.
+`shell::show` now also calls a window a phone when the host reports a bottom inset, `ChromeLayout` and
+`chrome_layout` reproduce the handoff's shrink (the corner control `round(h*0.09)` clamped 30–40, the thumb
+`round(h*0.1)` clamped 30–44, two points given back up to sixteen times until both bands and a 72-point date
+line fit), and the top strip, the caption's truncation and the filmstrip read that one layout — the portrait
+phone keeps its 64-point strip, 66-point filmstrip, 36-point pill, 40-point overflow and 52-point thumb.
+Test, red first: `the_phones_viewer_chrome_fits_a_landscape_frame` (the desktop panel and no `Back to the
+grid` on the first run; now the portrait sizes, a 32-point pill, a 36-point overflow and a 40-point thumb in
+a 60/48-point band on an 874×402 frame, the position still `1 of 3`, and a tap on a thumb paging to `2 of 3`).
+The on-device landscape pass remains open.
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

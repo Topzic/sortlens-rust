@@ -3033,6 +3033,35 @@ sortlens-mobile -p sortlens --all-targets -- -D warnings`; and full `cargo xtask
 clippy, workspace tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows
 checks). Not run: the on-device pass (both physical iPhones `unavailable` on 2026-12-02), `cargo xtask mobile
 android` without an NDK, and `cargo xtask screenshots` (the known font-gap baseline).
+**Progress (2026-12-02, M2's viewer, slice 12: a landscape phone keeps the viewer, and its chrome fits).**
+The handoff's viewer has a landscape rule this shell had no answer for: `viewer.tsx` calls
+`fitLandscapeChrome` (85–140) whenever `isLandscape`, starting the corner control at
+`round(screenHeight * 0.09)` and the filmstrip thumb at `round(screenHeight * 0.1)` (clamped 30–40 and
+30–44), then giving two points back up to sixteen times until both bands and a 72-point date line fit the
+short edge, with the pill `button + 28` wide and the thumb sizes `film` / `round(film * 42 / 52)`.
+Reading it exposed a worse fault than the fit: this shell measured `narrow` from width alone against
+`NARROW_BELOW = 600` (`crates/ui/src/shell.rs`), so an 874×402 landscape phone was not a phone at all —
+the desktop detail panel painted instead of the viewer, and the one control the viewer owns was
+unreachable. `show` now treats a host that reports a bottom inset (the home indicator, which survives
+rotation and which the desktop host never reports) as a phone at any width; the portrait path is
+unchanged. The fit itself is `ChromeLayout` + `chrome_layout(width, height)`: the portrait phone keeps
+its shipped 64-point strip, 66-point filmstrip, 36-point pill, 40-point overflow and 52-point active
+thumb, and a landscape field takes the handoff's fit — the top band 8 + max(button + 6, 52), the
+filmstrip band film + 8, the pill `button - 4` tall, the overflow the `button` circle, the thumbs `film`
+and `round(film * 42 / 52)`, and a date room of `width - 40 - (button + 28) - button` floored at 32, which
+the caption's truncation now honours instead of the portrait strip's width. The test harness grew
+`phone_frame_in(ctx, state, engine, thumbs, screen, content, time, events)` out of `phone_frame_at`, so a
+frame can be a landscape screen with the side insets carved out of its content rect. Test, red first:
+`the_phones_viewer_chrome_fits_a_landscape_frame` (`crates/ui`) measured the desktop panel and no
+`Back to the grid` on the 874×402 frame, and now proves the portrait sizes are untouched (36/40/52),
+the landscape 402-point short edge gives a 32-point pill, a 36-point overflow, a 40-point thumb in a
+48-point filmstrip and a 60-point top band, the position still reads `1 of 3`, and a tap on
+`IMG_0002.jpg` pages to `2 of 3`. Gates this tick: `cargo fmt --all`; `cargo test -p sortlens-ui --lib`
+(388); `cargo clippy -p sortlens-ui --all-targets -- -D warnings`; and full `cargo xtask ci` (exit 0).
+Not run: the on-device landscape pass (both physical iPhones `unavailable` on 2026-12-02), `cargo xtask
+mobile android` without an NDK, and `cargo xtask screenshots` (the known font-gap baseline). Next after
+the on-device pass: M10's remaining evidence rows.
+
 
 ## Next slice and execution rules
 
@@ -3065,7 +3094,10 @@ has none (the M2 progress above). **(10) done 2026-11-30** — that date-or-plac
 Info pill: a tap opens the same Info sheet `More` does, from the words a screen reader already reads
 (the M2 progress above). **(11) done 2026-11-30** — the two-to-six-day window names the weekday from
 the six catalogues rather than printing the bare date, matching `viewerChromeLabels` (the M2 progress
-above). **The album hierarchy's audit landed
+above). **(12) done 2026-12-02** — a phone that turns keeps the viewer rather than becoming the
+desktop panel, and its chrome takes the handoff’s `fitLandscapeChrome`: the corner control and the
+filmstrip shrink with the window’s short edge until both bands and a readable date line fit (the
+newest M2 progress above). **The album hierarchy's audit landed
 2026-11-29** — `(tabs)/albums.tsx` is server-backed, and its album detail is the grid scoped by a folder or
 collection — and its local half now ships as the phone's `Albums` page (M0 and M5 above). **The search
 tab's audit landed 2026-11-29** — `search.tsx` is server-backed, and the phone now ships its Recents page

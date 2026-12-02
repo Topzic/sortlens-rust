@@ -2281,7 +2281,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // canvas answer to the same number this frame. The docks are put away *only* as the window becomes narrow: a
     // window that opens on a phone opens on the grid, and a person who then opens the sidebar or the inspector
     // keeps it, because their tap is newer than the measurement.
-    let narrow = ui.available_width() < NARROW_BELOW;
+    //
+    // A phone that turns is still a phone. A landscape iPhone is 874 points wide, wider than any
+    // window this shell would call narrow, and the handoff's own app lays itself out in that
+    // orientation (`viewer.tsx` fits its chrome to it) instead of becoming the three-pane desktop.
+    // The inset a home indicator asks for is the host saying it is a phone, and it survives the
+    // rotation where the width stops answering; a desktop window reports none.
+    let narrow = ui.available_width() < NARROW_BELOW || state.safe_bottom > 0.0;
     if narrow && !state.narrow {
         state.left_open = false;
         state.right_open = false;
@@ -6153,6 +6159,101 @@ const PHONE_EDGE_ACCEL_SECONDS: f64 = 1.6;
 /// same points per second rather than twice as far.
 const PHONE_EDGE_REFERENCE_HZ: f32 = 60.0;
 
+/// The width at which the shell stops being a phone's, `NARROW_BELOW`: a window wider than this
+/// keeps the desktop detail layout, so the viewer's own landscape fit only ever meets a wider
+/// phone.
+const PHONE_LANDSCAPE_BELOW: f32 = 600.0;
+/// The handoff's corner control and filmstrip sizes are read from the window's short edge (a
+/// phone's height in both orientations), not from the picture's field, so this is the only number
+/// a landscape frame adds: `fitLandscapeChrome` starts at `round(height * 0.09)` and
+/// `round(height * 0.1)`, clamps them, and then gives back two points at a time until both bands
+/// and a readable date line fit.
+const PHONE_CORNER_BUTTON: f32 = 40.0;
+const PHONE_CORNER_MIN: f32 = 28.0;
+const PHONE_FILM_MIN: f32 = 26.0;
+const PHONE_DATE_MIN: f32 = 72.0;
+
+/// The viewer's chrome, measured for the frame the picture is painted into.
+///
+/// Portrait keeps the sizes the first eleven slices of decision 6 shipped. A landscape phone uses
+/// the handoff's `fitLandscapeChrome` (`viewer.tsx` 85–140) instead: the corner controls and the
+/// filmstrip shrink with the window's short edge until both bands and a readable position/date
+/// line fit, which is how the reference keeps a 402-point-tall window from being half chrome.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ChromeLayout {
+    /// The band the top strip paints into.
+    top_h: f32,
+    /// The Back pill's height and the overflow circle's diameter.
+    pill_h: f32,
+    more: f32,
+    /// The band the filmstrip paints into, and the thumb diameters inside it.
+    film_h: f32,
+    film: f32,
+    film_inactive: f32,
+    /// The room the position and date-or-place lines may take between the corner controls.
+    date_room: f32,
+}
+
+impl ChromeLayout {
+    /// The portrait phone's fixed chrome, where the handoff's fit never runs.
+    const PORTRAIT: ChromeLayout = ChromeLayout {
+        top_h: PHONE_TOP_STRIP_H,
+        pill_h: 36.0,
+        more: PHONE_CORNER_BUTTON,
+        film_h: PHONE_FILM_H,
+        film: 52.0,
+        film_inactive: 42.0,
+        date_room: f32::INFINITY,
+    };
+}
+
+/// The viewer's chrome for a field `width` points wide on a screen `height` points tall.
+///
+/// The handoff measures `screenHeight`, which on a phone is the short edge in both orientations;
+/// this shell is handed the safe content rect, so the width is the field's and the height is the
+/// window's. A portrait phone, and every window the shell already treats as a desktop's, keeps
+/// [`ChromeLayout::PORTRAIT`].
+fn chrome_layout(width: f32, height: f32) -> ChromeLayout {
+    if width <= PHONE_LANDSCAPE_BELOW || height <= 0.0 {
+        return ChromeLayout::PORTRAIT;
+    }
+    let mut button = (height * 0.09).round().clamp(30.0, PHONE_CORNER_BUTTON);
+    let mut film = (height * 0.1).round().clamp(30.0, 44.0);
+    // The Back pill is the corner control plus its two words; the overflow is the circle itself.
+    let pill = |b: f32| b + 28.0;
+    for _ in 0..16 {
+        let date_room = width - 40.0 - pill(button) - button;
+        let top = 8.0 + (button + 6.0).max(52.0);
+        let bottom = 10.0 + film + 8.0;
+        let vertical_ok = top + bottom + 20.0 <= height;
+        let horizontal_ok = date_room >= PHONE_DATE_MIN;
+        if vertical_ok && horizontal_ok {
+            break;
+        }
+        if !horizontal_ok && button > PHONE_CORNER_MIN {
+            button -= 2.0;
+            continue;
+        }
+        if !vertical_ok && film > PHONE_FILM_MIN {
+            film -= 2.0;
+            continue;
+        }
+        if button > PHONE_CORNER_MIN {
+            button -= 2.0;
+            continue;
+        }
+        break;
+    }
+    ChromeLayout {
+        top_h: 8.0 + (button + 6.0).max(52.0),
+        pill_h: button - 4.0,
+        more: button,
+        film_h: film + 8.0,
+        film,
+        film_inactive: (film * 42.0 / 52.0).round(),
+        date_room: (width - 40.0 - pill(button) - button).max(32.0),
+    }
+}
 /// How far a held drag scrolls the phone grid this frame, in points per 60 Hz frame.
 ///
 /// `TimelineGallery.tsx`'s `edgeScrollSpeed` (672–678) weighs the distance past the band's inner
@@ -6379,9 +6480,12 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     // The strips are painted after the picture, so they sit on it. A control inside them claims its
     // click; a tap on the picture between them toggles the whole layer.
     let mut on_chrome = false;
+    // A landscape phone shrinks the two bands to the handoff's fit before either is painted, so
+    // the picture keeps the short edge's room and the strips stay one layer over it.
+    let chrome = chrome_layout(area.width(), ui.ctx().viewport_rect().height());
     if state.photo_chrome {
-        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref());
-        if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area) {
+        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref(), &chrome);
+        if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area, &chrome) {
             state.selection.replace(next);
             state.photo_zoom = 1.0;
             state.photo_pan = Vec2::ZERO;
@@ -6571,18 +6675,32 @@ fn unix_now() -> i64 {
 /// overflow.
 ///
 /// Returns whether a control in the strip claimed the pointer, so the picture's own tap-to-toggle
-/// does not fire underneath a thumb that meant Back or More.
-fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, id: PhotoId, area: Rect, caption: Option<&str>) -> bool {
+/// does not fire underneath a thumb that meant Back or More. `chrome` is this frame's fit, so a
+/// landscape phone's pill and overflow are the handoff's shrunken ones.
+#[allow(clippy::too_many_arguments)]
+fn photo_top_strip(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &mut UiState,
+    engine: &Engine,
+    id: PhotoId,
+    area: Rect,
+    caption: Option<&str>,
+    chrome: &ChromeLayout,
+) -> bool {
     let filter = state.filter();
     let position = engine.position(&filter, state.sort, id);
     let strip = Rect::from_min_max(
         pos2(area.left(), area.top()),
-        pos2(area.right(), (area.top() + PHONE_TOP_STRIP_H).min(area.bottom())),
+        pos2(area.right(), (area.top() + chrome.top_h).min(area.bottom())),
     );
     ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(135));
     let mut claimed = false;
 
-    let back_rect = Rect::from_center_size(pos2(strip.left() + 12.0 + 32.0, strip.center().y), vec2(64.0, 36.0));
+    let back_rect = Rect::from_center_size(
+        pos2(strip.left() + 12.0 + (chrome.pill_h + 28.0) / 2.0, strip.center().y),
+        vec2(chrome.pill_h + 28.0, chrome.pill_h),
+    );
     let back = ui.allocate_rect(back_rect, Sense::click());
     let veil = if back.is_pointer_button_down_on() { 200 } else { 145 };
     let radius = back_rect.height() / 2.0;
@@ -6601,7 +6719,10 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
         claimed = true;
     }
 
-    let more_rect = Rect::from_center_size(pos2(strip.right() - 32.0, strip.center().y), vec2(40.0, 40.0));
+    let more_rect = Rect::from_center_size(
+        pos2(strip.right() - 12.0 - chrome.more / 2.0, strip.center().y),
+        vec2(chrome.more, chrome.more),
+    );
     let more = ui.allocate_rect(more_rect, Sense::click());
     let veil = if more.is_pointer_button_down_on() { 180 } else { 120 };
     ui.painter()
@@ -6661,8 +6782,11 @@ fn photo_top_strip(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine
     }
     if let Some(caption) = caption {
         // The handoff truncates its pill to the room left between the corner controls; the
-        // position keeps its own node, so a long place name cannot swallow it.
-        let text = truncate(caption, (centre.width() / 5.4) as usize);
+        // position keeps its own node, so a long place name cannot swallow it. A landscape fit
+        // names that room itself, since the shrunken controls may leave more or less than the
+        // portrait strip did.
+        let room = centre.width().min(chrome.date_room);
+        let text = truncate(caption, (room / 5.4) as usize);
         let row = if position.is_some() { 1 } else { 0 };
         let label = line(row);
         // The handoff's pill is a Pressable whose onPress is openInfo (viewer.tsx 1425–1457), so
@@ -6741,7 +6865,15 @@ fn photo_overflow_row(ui: &mut Ui, t: &Tokens, rect: Rect, label: &str) -> bool 
 /// The handoff's `FilmThumb` draws the active frame larger and brighter and the neighbours dimmer, and
 /// tapping one moves the gallery. Five slots fit a 402-point phone without turning the strip into a
 /// second grid. Returns the photograph a thumb asked for, if any.
-fn photo_filmstrip(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, thumbs: &mut Thumbnails, area: Rect) -> Option<PhotoId> {
+fn photo_filmstrip(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &UiState,
+    engine: &Engine,
+    thumbs: &mut Thumbnails,
+    area: Rect,
+    chrome: &ChromeLayout,
+) -> Option<PhotoId> {
     let id = state.selection.primary()?;
     let filter = state.filter();
     let (index, total) = engine.position(&filter, state.sort, id)?;
@@ -6751,11 +6883,11 @@ fn photo_filmstrip(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, th
     if page.photos.is_empty() {
         return None;
     }
-    let strip = Rect::from_min_max(pos2(area.left(), area.bottom() - PHONE_FILM_H), area.right_bottom());
+    let strip = Rect::from_min_max(pos2(area.left(), area.bottom() - chrome.film_h), area.right_bottom());
     ui.painter().rect_filled(strip, 0.0, Color32::from_black_alpha(125));
-    let active = 52.0;
-    let inactive = 42.0;
-    let slot = 58.0;
+    let active = chrome.film;
+    let inactive = chrome.film_inactive;
+    let slot = active + 6.0;
     let gap = 6.0;
     let row_width = count as f32 * slot + (count.saturating_sub(1)) as f32 * gap;
     let mut x = strip.center().x - row_width / 2.0;
@@ -21940,17 +22072,35 @@ mod tests {
         time: Option<f64>,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Vec<Action>) {
+        phone_frame_in(ctx, state, engine, thumbs, PHONE_SCREEN, PHONE_CONTENT, time, events)
+    }
+
+    /// One frame of the whole shell on a phone of another shape. A landscape phone is the same app in
+    /// a window wider than it is tall, with its side insets carved out of the content the host hands
+    /// in, so a test that pins what the viewer does there asks for that rectangle rather than
+    /// pretending the portrait one is universal.
+    #[allow(clippy::too_many_arguments)]
+    fn phone_frame_in(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        screen: Rect,
+        content: Rect,
+        time: Option<f64>,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
         let mut actions = Vec::new();
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(PHONE_SCREEN),
+                screen_rect: Some(screen),
                 time,
                 events,
                 ..egui::RawInput::default()
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(PHONE_CONTENT));
+                    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content));
                     actions = show(&mut content, state, engine, thumbs);
                 });
             },
@@ -41077,6 +41227,145 @@ mod tests {
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, back_at);
         assert_eq!(state.view, View::Library, "Back returns to the grid");
         assert_eq!(state.selection.primary(), Some(ids[1]), "the chosen frame is kept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A landscape phone is the frame the handoff's `fitLandscapeChrome` exists for: the corner
+    /// controls and the filmstrip shrink so both bands and a readable date line still fit.
+    ///
+    /// Slice twelve of decision 6, read from `viewer.tsx` 85–140: `button = clamp(28..40,
+    /// round(height * 0.09))`, `film = clamp(26..44, round(height * 0.1))`, then two points off
+    /// whichever band overflows, and the position/date line limited to the room left between the
+    /// corner groups. Portrait keeps the fixed 36-point pill, 40-point overflow and 52-point thumb.
+    #[test]
+    fn the_phones_viewer_chrome_fits_a_landscape_frame() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("ui-phone-landscape-chrome");
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+
+        let size = |frame: &egui::FullOutput, name: &str| -> Vec2 {
+            let bounds = spoken_node(frame, name)
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{name} is painted: {:?}", spoken_labels(frame)));
+            vec2((bounds.x1 - bounds.x0) as f32, (bounds.y1 - bounds.y0) as f32)
+        };
+
+        // Portrait: the sizes the earlier slices shipped, unchanged.
+        let (portrait, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let back = size(&portrait, "Back to the grid");
+        assert!((back.y - 36.0).abs() < 1.0, "the portrait pill is 36 points tall: {back:?}");
+        assert!(
+            (size(&portrait, "More").x - 40.0).abs() < 1.0,
+            "the portrait overflow is a 40-point circle"
+        );
+        assert!(
+            (size(&portrait, "IMG_0001.jpg").y - 52.0).abs() < 1.0,
+            "the portrait thumb is 52 points"
+        );
+
+        // A landscape phone: 874×402 points with its side insets carved out, so the content the host
+        // hands in is 778×381. The handoff's own rule sizes this frame's chrome from the window's
+        // short edge — round(402*0.09) = 36 for the corner control and round(402*0.1) = 40 for the
+        // thumb — which leaves a 60-point top band and a 48-point filmstrip where the portrait
+        // phone keeps 64 and 66.
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(874.0, 402.0));
+        let content = Rect::from_min_max(pos2(48.0, 0.0), pos2(826.0, 381.0));
+        let (landscape, _) = phone_frame_in(&ctx, &mut state, &mut engine, &mut thumbs, screen, content, None, Vec::new());
+        assert!(
+            spoken_node(&landscape, "Back to the grid").is_some(),
+            "a landscape phone keeps the phone's viewer, not the desktop's panel: {:?}",
+            spoken_labels(&landscape)
+        );
+        let back = size(&landscape, "Back to the grid");
+        assert!(
+            (back.y - 32.0).abs() < 1.0,
+            "the landscape pill is the fit's 36-point control less its border: {back:?}"
+        );
+        assert!(
+            (size(&landscape, "More").x - 36.0).abs() < 1.0,
+            "the overflow is the fit's 36-point circle: {:?}",
+            size(&landscape, "More")
+        );
+        let thumb = spoken_node(&landscape, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the landscape filmstrip names its frames");
+        assert!(
+            ((thumb.y1 - thumb.y0) as f32 - 40.0).abs() < 1.0,
+            "the filmstrip thumb is the fit's 40 points: {thumb:?}"
+        );
+        // The band the filmstrip paints into is the fit's 48 points, so the picture keeps the
+        // bottom of the short edge: the active thumb sits 24 points above it, not the portrait 33.
+        let film_middle = ((thumb.y1 + thumb.y0) / 2.0) as f32;
+        assert!(
+            (film_middle - (381.0 - 24.0)).abs() < 1.5,
+            "the landscape filmstrip is 48 points deep: {film_middle}"
+        );
+        // The top band is the fit's 60 points, so the strip's lines stay inside it: the pill's own
+        // centre is the band's middle rather than the portrait strip's.
+        let pill = spoken_node(&landscape, "Back to the grid")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the landscape strip names the way back");
+        let pill_centre = ((pill.y0 + pill.y1) / 2.0) as f32;
+        assert!(
+            (pill_centre - 30.0).abs() < 1.0,
+            "the landscape pill is centred in the 60-point top band: {pill_centre}"
+        );
+        let labels = spoken_labels(&landscape)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        let position = labels
+            .iter()
+            .find(|label| label.contains(" of 3"))
+            .unwrap_or_else(|| panic!("the position survives the fit: {labels:?}"));
+        assert_eq!(position.trim(), "1 of 3", "the position reads the same as the portrait phone's");
+
+        // The strips are still one layer over the picture, and still page: the fit shrinks the chrome,
+        // it does not drop it.
+        assert!(
+            labels.iter().any(|label| label == "1 of 3"),
+            "the position survives the fit: {labels:?}"
+        );
+        let thumb = spoken_node(&landscape, "IMG_0002.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the landscape filmstrip names its frames");
+        let thumb_at = pos2(((thumb.x0 + thumb.x1) / 2.0) as f32, ((thumb.y0 + thumb.y1) / 2.0) as f32);
+        let portrait_click = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, at: egui::Pos2| {
+            let button = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            phone_frame_in(
+                &ctx,
+                state,
+                engine,
+                thumbs,
+                screen,
+                content,
+                None,
+                vec![egui::Event::PointerMoved(at)],
+            );
+            phone_frame_in(&ctx, state, engine, thumbs, screen, content, None, vec![button(true)]);
+            phone_frame_in(&ctx, state, engine, thumbs, screen, content, None, vec![button(false)]);
+        };
+        portrait_click(&mut state, &mut engine, &mut thumbs, thumb_at);
+        let (second, _) = phone_frame_in(&ctx, &mut state, &mut engine, &mut thumbs, screen, content, None, Vec::new());
+        let after = spoken_labels(&second)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            after.iter().any(|label| label == "2 of 3"),
+            "a landscape thumb pages like a portrait one: {after:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
