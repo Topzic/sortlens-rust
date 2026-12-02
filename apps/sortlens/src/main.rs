@@ -615,6 +615,10 @@ impl App {
             | Action::SendForget
             | Action::SendDiscover
             | Action::SendToDesktop(..)
+            | Action::SendBrowse
+            | Action::SendBrowseMore
+            | Action::SendThumbnail(..)
+            | Action::OpenRemotePhoto(..)
             | Action::SendCancel => self
                 .ui
                 .notice(i18n::tr("Send to desktop is the phone app's; this library is the desktop")),

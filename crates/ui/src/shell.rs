@@ -27,7 +27,7 @@ use sortlens_core::{ColorLabel, Flag, MediaKind, PhotoId};
 use sortlens_cull::gesture::Gesture;
 use sortlens_engine::{Decision, Engine, Filter, Job, JobDetail, Photo, ScanFinished, Sort, TagOrder};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -395,6 +395,18 @@ pub enum Action {
     /// Stop the in-flight send run. The photograph it is on finishes or stays a server-side
     /// partial; the rest are never attempted.
     SendCancel,
+    /// Open the paired desktop's library: the host reads its first page over the pairing's wire
+    /// and paints it on a browse screen of its own (M8's remote library). Only a paired phone
+    /// offers this, so no other host receives it.
+    SendBrowse,
+    /// Read the next page of the paired desktop's library, from where the rows held end.
+    SendBrowseMore,
+    /// Ask the host for one desktop photograph's thumbnail: the browse screen paints a cell and
+    /// names the row it still needs, so the host decides whether to carry the bytes.
+    SendThumbnail(u64),
+    /// Open one photograph of the paired desktop's library. The shell leaves its browse; the host
+    /// decides what a remote photograph can do, because it holds no local file to open.
+    OpenRemotePhoto(u64),
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -484,6 +496,52 @@ pub struct SendSurface {
     /// A scan has finished, so an empty list may say that nothing answered rather than staying
     /// quiet before the person has asked.
     pub discovery_ran: bool,
+    /// The page of the paired desktop's library the phone has read, or none before it asks. A
+    /// paired phone offers it from `More`; the browse screen paints it and nothing else did (M8's
+    /// remote library, the screen after the page that reads into rows).
+    pub remote: Option<RemoteBrowse>,
+}
+
+/// One photograph in the paired desktop's library, as the wire lists it: what a cell prints and
+/// the id it asks the desktop's thumbnail route with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteRow {
+    /// The desktop's id for the photograph.
+    pub id: u64,
+    /// The file's name, for the cell's label and the screen reader.
+    pub name: String,
+    /// Pixel width, as the desktop's scan read it. Zero until the scan has read the file.
+    pub width: u32,
+    /// Pixel height, as the desktop's scan read it.
+    pub height: u32,
+    /// Stars, 0–5, so a cell says what the desktop has already judged.
+    pub rating: u8,
+    /// The pick or reject mark, as the wire spells it.
+    pub flag: String,
+}
+
+/// The paired desktop's library as the browse screen paints it (M8): the rows the phone holds and
+/// what it knows about them, fed by the host every frame. A page in flight, a refusal and a next
+/// page are three separate facts, because a screen that painted them as one would say "empty"
+/// about a desktop that had merely stopped answering.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteBrowse {
+    /// The photographs read so far, in the desktop's order.
+    pub rows: Vec<RemoteRow>,
+    /// How many the desktop's whole filtered library holds, so the header says `3 of 412` without
+    /// walking every page.
+    pub total: usize,
+    /// The offset the first row here starts at: zero for a fresh first page, or where `Load more
+    /// photos` continued from.
+    pub offset: usize,
+    /// A read is in flight.
+    pub reading: bool,
+    /// The rows held are not the whole library, so the screen offers the next page. The host
+    /// decides this: a window that came back short of what it asked for has no next page.
+    pub may_read_more: bool,
+    /// Why the last read failed, as one sentence. A refusal is said out loud, never painted as an
+    /// empty desktop's library.
+    pub error: Option<String>,
 }
 
 /// The attempt a waiting send run is about to make (M8's reconnect), for the sentence that
@@ -1445,6 +1503,14 @@ pub struct UiState {
     /// Insights view's three columns. Reached from `More`'s `Insights` row; the page stands the
     /// shell down like every other phone page.
     pub phone_stats: bool,
+    /// Whether the paired desktop's library is the screen: the browse surface M8's page makes
+    /// possible, reached from `More` and standing the local shell down. `None` means the desktop
+    /// has not been asked yet; the host reads its first page when this opens.
+    pub phone_shelf: bool,
+    /// The desktop photographs' decoded thumbnails, bounded: a phone that kept every page's pictures
+    /// would grow a texture for each row it had ever seen. The host inserts what the link decoded;
+    /// the shell asks for a missing one as its cell paints, and the oldest is dropped at the cap.
+    remote_thumbs: RemoteTextures,
     /// The place the Places page has open under its list, as the cluster's centre. A centre is
     /// stable across frames while a cluster's members are re-derived every frame; `None` is the
     /// closed list with every row showing only its count.
@@ -1676,6 +1742,8 @@ impl UiState {
             pending_shortcut_import: None,
             server: ServerSurface::default(),
             send: SendSurface::default(),
+            phone_shelf: false,
+            remote_thumbs: RemoteTextures::default(),
             send_host: String::new(),
             send_port: String::new(),
             send_code: String::new(),
@@ -2049,6 +2117,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_albums = false;
         state.phone_places = false;
         state.phone_stats = false;
+        state.phone_shelf = false;
         state.phone_selection_page = None;
         state.phone_place = None;
         state.phone_map_cluster = None;
@@ -2125,7 +2194,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     let review = review_mode(state);
     // The Info sheet belongs to the viewer and the review's overflow belongs to the review; leaving
     // either takes its menu with it.
-    if !photo {
+    // A back belongs to the desktop's library while it is the screen, so the viewer's own reset
+    // must not eat the request before that screen sees it.
+    let shelf_screen = state.narrow && state.phone_shelf && state.send.paired;
+    if !photo && !shelf_screen {
         state.photo_info_open = false;
         state.photo_zoom = 1.0;
         state.photo_pan = Vec2::ZERO;
@@ -2142,8 +2214,15 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // Maestro can still tap, which is how the bar and the grid answered through `dialog_page`'s
     // opaque cover. `dialogs` paints the page itself over the same rectangle, so the glass is
     // unchanged; closing the page puts the shell back.
-    let mut page = phone_page_open(state, engine);
-    if page && state.shortcut_editor.is_none() && !state.palette_open && ui.memory(|memory| memory.focused()).is_none() {
+    let page = phone_page_open(state, engine);
+    // A desktop's library is a screen the phone visits, so it keeps its own back rather than
+    // borrowing the pages' `Close`: a leading control names the library the phone was in.
+    let mut shelf = phone_shelf_open(state);
+    let mut standing_down = page || shelf;
+    // The desktop's library owns its own back even when a cell kept keyboard focus from a tap:
+    // it has no field whose caret a back could belong to instead.
+    if standing_down && state.shortcut_editor.is_none() && !state.palette_open && (shelf || ui.memory(|memory| memory.focused()).is_none())
+    {
         // The page stands the shell down, so `canvas`'s keyboard pass never runs this frame. A back
         // key still closes the page that is up, in `dismiss_top_window`'s order; the key is consumed
         // so the viewer behind a closed Info sheet does not also answer it, and the shell is measured
@@ -2153,11 +2232,20 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
             input.key_pressed(Key::Escape) && !input.modifiers.command && input.consume_key(Modifiers::NONE, Key::Escape)
         });
         if system || key {
-            let _ = dismiss_top_window(state);
-            page = phone_page_open(state, engine);
+            if phone_shelf_open(state) {
+                // And a back that closes a page on top of the shelf leaves the shelf up, so the
+                // visitor returns to the desktop's rows rather than to the phone's grid.
+                state.phone_shelf = false;
+            } else {
+                let _ = dismiss_top_window(state);
+            }
+            // The same frame puts the shell back: the page or shelf that was closed is gone, and
+            // a phone that blanked until the next frame would look like the app had quit.
+            shelf = phone_shelf_open(state);
+            standing_down = phone_page_open(state, engine) || shelf;
         }
     }
-    if !(photo || review) && !page {
+    if !(photo || review) && !standing_down {
         top_bar(ui, state, &t, engine, &mut actions);
         bottom_bar(ui, state, &t, engine, &mut actions);
         if state.left_open {
@@ -2177,7 +2265,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // On a phone an open dock is the screen, so the canvas is not painted behind it: a grid squeezed into the
     // sliver beside a sheet is a grid nobody can read, and the sheet is one glyph away from being put away.
     // The photograph is the one canvas that paints whatever a dock's flag says — it is the screen.
-    if !page && (photo || review || !(state.narrow && (state.left_open || state.right_open))) {
+    if !standing_down && (photo || review || !(state.narrow && (state.left_open || state.right_open))) {
         canvas(ui, state, &t, engine, thumbs, &mut actions);
     }
     notice_toast(ui.ctx(), state, &t);
@@ -2331,6 +2419,12 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.phone_stats {
         phone_stats_page(ui, state, t, engine);
     }
+    // The paired desktop's library is its own screen rather than a page behind a Close: it names
+    // the phone's library as the way back, so a visitor always knows whose photographs are on the
+    // glass. The host reads the first page when `SendBrowse` opens it.
+    if state.phone_shelf {
+        phone_shelf_page(ui, state, t, actions);
+    }
     // The selection's overflow is a page over the grid, never over a photograph: the run it acts on
     // is the grid's, and the viewer opens with the mode already put away.
     if state.phone_selection_page.is_some() {
@@ -2401,6 +2495,13 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
 /// so a page is modal in the accessibility tree as well as on the glass. Three pages are painted only
 /// while the engine still holds what they describe; `dialogs` clears the stale flag instead, and the
 /// shell must not blink away for that one frame.
+/// Whether the desktop's library is the screen. It is a phone surface and the host must still
+/// hold the pairing: forgetting the desktop while its rows are up returns the phone to its own
+/// library rather than leaving a dead screen behind.
+fn phone_shelf_open(state: &UiState) -> bool {
+    state.narrow && state.phone_shelf && state.send.paired
+}
+
 fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
     if !state.narrow {
         return false;
@@ -4186,6 +4287,32 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
                 ui.close();
             }
         }
+        // The paired desktop's library is not a `View`: it has no local catalog to filter, and the
+        // phone has not paired with one on every launch. It is offered only while a token is held,
+        // so an unpaired phone never shows a door that opens onto nothing.
+        if state.send.paired {
+            ui.add_space(4.0);
+            ui.separator();
+            let row = ui.add(
+                Button::image_and_text(
+                    crate::icons::image(crate::icons::Icon::Library, 13.0),
+                    RichText::new(tl!("Desktop library")).size(12.0),
+                )
+                .image_tint_follows_text_color(true)
+                .min_size(vec2(width.max(170.0) - 8.0, 40.0))
+                .fill(if state.phone_shelf { t.selection } else { Color32::TRANSPARENT })
+                .stroke(Stroke::NONE),
+            );
+            a11y::label_widget(ui, &row, egui::Role::Button, tl!("Desktop library"), state.phone_shelf);
+            if row.clicked() {
+                // The screen opens on the tap; the action asks the host to read the first page,
+                // because only the host holds the pairing's wire. The screen paints "Loading…"
+                // until that answer arrives.
+                state.phone_shelf = true;
+                actions.push(Action::SendBrowse);
+                ui.close();
+            }
+        }
         // The library is a page at a time, so the end of what the phone holds is a request, not a
         // dead end. A page in flight replaces the page rows with the one that stops it; a library
         // that changed while the app was open offers its newest page again *above* the older one, so
@@ -5537,7 +5664,45 @@ impl UiState {
     pub fn photo_field(&self) -> bool {
         photo_mode(self) || review_mode(self)
     }
+
+    /// Keep a decoded desktop thumbnail. The map is bounded, so a long browse through a large
+    /// library drops the oldest picture rather than every picture it has ever shown.
+    pub fn remember_remote_thumb(&mut self, id: u64, texture: egui::TextureHandle) {
+        if self.remote_thumbs.map.insert(id, texture).is_none() {
+            self.remote_thumbs.order.push_back(id);
+        }
+        while self.remote_thumbs.order.len() > REMOTE_THUMB_LIMIT {
+            if let Some(oldest) = self.remote_thumbs.order.pop_front() {
+                self.remote_thumbs.map.remove(&oldest);
+            }
+        }
+    }
+
+    /// The texture for one desktop photograph, if its thumbnail has arrived and is still cached.
+    #[must_use]
+    pub fn remote_thumb(&self, id: u64) -> Option<&egui::TextureHandle> {
+        self.remote_thumbs.map.get(&id)
+    }
 }
+
+/// The decoded desktop thumbnails and their arrival order. A newtype only so [`UiState`] can keep
+/// its `Debug` derive: a texture handle has nothing worth printing, and a browse's pictures are
+/// state rather than something a log line should try to spell.
+#[derive(Clone, Default)]
+struct RemoteTextures {
+    map: HashMap<u64, egui::TextureHandle>,
+    order: VecDeque<u64>,
+}
+
+impl std::fmt::Debug for RemoteTextures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteTextures").field("held", &self.map.len()).finish()
+    }
+}
+
+/// How many desktop thumbnails the phone keeps decoded at once. The link bounds the bytes it
+/// carries separately; this bounds the textures a browse leaves behind.
+pub const REMOTE_THUMB_LIMIT: usize = 64;
 
 /// How long the phone viewer's strips stay before they hide themselves. The old app's chrome did
 /// not time out; the owner's paragraph in decision 6 does, so this is the product's addition.
@@ -16407,6 +16572,162 @@ impl PhoneMediaType {
 /// keyword chips — the local half the phone can open today. People & Places waits on the face groups
 /// the engine does not have (M0's audit). The page is reached from `More` because the bar keeps four
 /// destinations, and it stands the shell down like every other phone page.
+///
+/// The paired desktop's library on the phone (M8's remote browse): the screen the page read into
+/// rows makes possible. It is deliberately not the local grid — no sidebar, no local filter strip,
+/// no selection run — because the rows are the desktop's and there is no local file behind them.
+/// The header says whose library is on the glass, so the way back is never in doubt, and a read in
+/// flight or a refusal is a sentence rather than an empty library.
+fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow || !state.phone_shelf {
+        return;
+    }
+    let page = ui.max_rect();
+    let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+    page_ui.painter().rect_filled(page, 0.0, t.bg);
+    let header = Rect::from_min_size(page.min, vec2(page.width(), PHONE_PAGE_HEADER));
+    page_ui.painter().line_segment(
+        [pos2(header.left(), header.bottom()), pos2(header.right(), header.bottom())],
+        Stroke::new(1.0, t.border),
+    );
+    // The leading control is the phone's own library, the way the local grid's leading control is
+    // the library it belongs to. It is a back, not a Close: the desktop's rows are a place the
+    // phone visits, not a dialog it dismisses.
+    let back = page_ui.allocate_rect(
+        Rect::from_min_max(
+            pos2(header.left() + 8.0, header.center().y - 22.0),
+            pos2(header.right() - 12.0, header.center().y + 22.0),
+        ),
+        Sense::click(),
+    );
+    let back = back.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let glyph = Rect::from_center_size(pos2(back.rect.left() + 12.0, back.rect.center().y), Vec2::splat(16.0));
+    crate::icons::paint(&page_ui, crate::icons::Icon::Chevron, glyph, t.text_muted);
+    page_ui.painter().text(
+        pos2(back.rect.left() + 28.0, back.rect.center().y),
+        Align2::LEFT_CENTER,
+        tl!("This phone’s library"),
+        t.font(15.0),
+        t.text,
+    );
+    crate::a11y::label_widget(&page_ui, &back, egui::Role::Button, tl!("This phone’s library"), false);
+    if back.clicked() {
+        state.phone_shelf = false;
+    }
+    let body = Rect::from_min_max(pos2(page.left(), header.bottom() + 1.0), page.max);
+    let mut body_ui = page_ui.new_child(egui::UiBuilder::new().max_rect(body));
+    egui::ScrollArea::vertical()
+        .id_salt("phone_shelf")
+        .auto_shrink([false, false])
+        .show(&mut body_ui, |ui| {
+            egui::Frame::NONE.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.label(RichText::new(tl!("Desktop library")).size(17.0).strong());
+                let send = state.send.clone();
+                ui.label(
+                    RichText::new(crate::i18n::fmt(
+                        "Paired with {host}:{port}",
+                        &[("host", &send.host), ("port", &send.port.to_string())],
+                    ))
+                    .size(11.0)
+                    .color(t.text_muted),
+                );
+                ui.add_space(8.0);
+                // The host feeds the page through the send surface, the one boundary the phone
+                // already refreshes every frame; nothing else fills it.
+                let held = state.send.remote.clone();
+                if held.is_none() {
+                    let line = ui.label(RichText::new(tl!("Loading desktop photos…")).size(12.0).color(t.text_muted));
+                    crate::a11y::announce(ui, &line, tl!("Loading desktop photos…"));
+                }
+                let remote = held.unwrap_or_default();
+                // The page's position is its first row's, one-based the way the viewer counts: a
+                // sentence that said "24 of 412" for a window starting at five would misname the
+                // first row a finger can tap.
+                if !remote.rows.is_empty() {
+                    let position = (remote.offset + 1).to_string();
+                    let total = remote.total.to_string();
+                    ui.label(
+                        RichText::new(crate::i18n::fmt(
+                            "{position} of {total}",
+                            &[("position", &position), ("total", &total)],
+                        ))
+                        .size(12.0)
+                        .color(t.text_muted),
+                    );
+                }
+                if remote.reading {
+                    let line = ui.label(RichText::new(tl!("Reading the desktop’s library…")).size(12.0).color(t.text_muted));
+                    crate::a11y::announce(ui, &line, tl!("Reading the desktop’s library…"));
+                }
+                if let Some(error) = &remote.error {
+                    let sentence = crate::i18n::fmt("The desktop’s library could not be read: {error}", &[("error", error)]);
+                    let line = ui.label(RichText::new(&sentence).size(12.0).color(t.reject));
+                    crate::a11y::announce(ui, &line, &sentence);
+                }
+                if remote.rows.is_empty() && !remote.reading && remote.error.is_none() {
+                    hint(ui, t, tl!("This desktop’s library is empty."));
+                    return;
+                }
+                ui.add_space(8.0);
+                let cell = ((ui.available_width() - 10.0) / 2.0).max(80.0);
+                egui::Grid::new("phone_shelf_grid")
+                    .num_columns(2)
+                    .spacing(vec2(10.0, 12.0))
+                    .show(ui, |ui| {
+                        for (index, row) in remote.rows.iter().enumerate() {
+                            let (picture, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            ui.painter().rect_filled(picture, t.corner(), t.card);
+                            // A cached thumbnail is painted whole inside the cell; until it
+                            // arrives the host is asked for it once, and the cell names the row
+                            // so a person can still tell which photograph it is.
+                            if let Some(texture) = state.remote_thumb(row.id).cloned() {
+                                ui.painter().image(
+                                    texture.id(),
+                                    picture,
+                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                actions.push(Action::SendThumbnail(row.id));
+                                let initial = row.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                                ui.painter()
+                                    .text(picture.center(), Align2::CENTER_CENTER, initial, t.font(28.0), t.text_faint);
+                            }
+                            // The name is painted over the picture's lower edge instead of below
+                            // it: a caption that took its own row would halve the cells a phone
+                            // can show at once, and the name is still what the cell is called.
+                            let caption = Rect::from_min_max(pos2(picture.left(), picture.bottom() - 22.0), picture.right_bottom());
+                            ui.painter().rect_filled(caption, t.corner(), Color32::from_black_alpha(150));
+                            ui.painter().text(
+                                pos2(caption.left() + 6.0, caption.center().y),
+                                Align2::LEFT_CENTER,
+                                row.name.as_str(),
+                                t.font(10.5),
+                                Color32::WHITE,
+                            );
+                            crate::a11y::label_widget(ui, &response, egui::Role::Button, &row.name, false);
+                            if response.clicked() {
+                                actions.push(Action::OpenRemotePhoto(row.id));
+                            }
+                            if index % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                if remote.may_read_more {
+                    ui.add_space(10.0);
+                    let more =
+                        ui.add(Button::new(RichText::new(tl!("Load more photos")).size(12.0)).min_size(vec2(ui.available_width(), 44.0)));
+                    crate::a11y::label_widget(ui, &more, egui::Role::Button, tl!("Load more photos"), false);
+                    if more.clicked() {
+                        actions.push(Action::SendBrowseMore);
+                    }
+                }
+            });
+        });
+}
+
 fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
     if !state.narrow {
         return;
@@ -22867,6 +23188,256 @@ mod tests {
             actions.contains(&Action::ReloadPhotoLibrary),
             "the row asks the host for the newest page instead of reading it itself: {actions:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The paired desktop's library is a screen the phone can open (M8's remote browse), and the
+    /// rung after a page that reads into rows is the screen a person sees: the four destinations go
+    /// with the tab bar, the leading control says whose library is on the glass rather than
+    /// pretending it is the phone's, and every row is a cell a finger can open — carrying the same
+    /// position and count the grid prints.
+    /// The far left of More opens the desktop's library; the local destination it shares a
+    /// row with is still the phone's own, so nothing about pairing turns the phone into a remote.
+    #[test]
+    fn pairing_offers_the_desktops_library_without_taking_over_the_phones_own() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-offer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        let warm = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new()).0;
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&warm, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+
+        // An unpaired phone has nothing to read, so it does not offer one.
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let (alone, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            label_at(&alone, "Desktop library").is_none(),
+            "a phone with no desktop offers no library it cannot read"
+        );
+
+        state.send.paired = true;
+        state.send.host = "192.168.1.20".to_string();
+        state.send.port = 8787;
+        let (paired, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            label_at(&paired, "Desktop library").is_some(),
+            "a paired phone offers the desktop's library beside its own rows: {:?}",
+            spoken_labels(&paired)
+        );
+        assert!(
+            label_at(&paired, "Library").is_some(),
+            "the phone's own Library is still a row of its own"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The screen asks for the thumbnails of the cells it paints, and its texture cache is a
+    /// window on the page rather than a copy of it: a long browse keeps the newest sixty-four.
+    #[test]
+    fn the_desktops_screen_asks_for_its_cells_and_holds_no_more_than_its_limit() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let mut engine = Engine::new();
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-thumb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            remote: Some(crate::RemoteBrowse {
+                rows: (1..=6)
+                    .map(|id| crate::RemoteRow {
+                        id,
+                        name: format!("IMG_{id:04}.jpg"),
+                        width: 6000,
+                        height: 4000,
+                        rating: 0,
+                        flag: String::new(),
+                    })
+                    .collect(),
+                total: 6,
+                offset: 0,
+                reading: false,
+                may_read_more: false,
+                error: None,
+            }),
+            ..SendSurface::default()
+        };
+        state.phone_shelf = true;
+        let (_, actions) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let asked: Vec<u64> = actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::SendThumbnail(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert!(!asked.is_empty(), "the screen asks the host for the cells it paints: {actions:?}");
+        assert!(
+            asked.iter().all(|id| (1..=6).contains(id)),
+            "only the rows on this page are asked for: {asked:?}"
+        );
+
+        // Sixty-four textures fit in the window; the sixty-fifth is the one that falls out.
+        let image = egui::ColorImage::filled([2, 2], egui::Color32::WHITE);
+        for id in 1..=(REMOTE_THUMB_LIMIT as u64 + 1) {
+            let texture = ctx.load_texture(format!("remote-{id}"), image.clone(), egui::TextureOptions::LINEAR);
+            state.remember_remote_thumb(id, texture);
+            assert!(state.remote_thumb(id).is_some(), "the cell just painted has its picture");
+        }
+        assert!(
+            state.remote_thumb(1).is_none(),
+            "the first cell of a long browse is released, not kept for the life of the app"
+        );
+        assert!(
+            state.remote_thumb(REMOTE_THUMB_LIMIT as u64 + 1).is_some(),
+            "the window keeps the newest cells"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_paired_desktops_library_is_a_screen_with_its_own_rows() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-browse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let thumbs = Thumbnails::new(dir.join("cache"));
+        let mut thumbs = thumbs;
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        let mut send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            ..SendSurface::default()
+        };
+        let row = |id: u64, name: &str, rating: u8| crate::RemoteRow {
+            id,
+            name: name.to_string(),
+            width: 6000,
+            height: 4000,
+            rating,
+            flag: "pick".to_string(),
+        };
+        send.remote = Some(crate::RemoteBrowse {
+            rows: vec![row(7, "DSC_0042.jpg", 4), row(8, "DSC_0043.jpg", 0), row(9, "DSC_0044.jpg", 5)],
+            total: 412,
+            offset: 0,
+            reading: true,
+            may_read_more: false,
+            error: None,
+        });
+        state.send = send;
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+
+        let (bar, actions) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::SendBrowse | Action::SendBrowseMore)),
+            "the phone's own library neither reads the desktop nor asks for another of its pages: {actions:?}"
+        );
+        assert!(!state.phone_shelf, "a paired phone still opens on its own library");
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&bar, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let entry = label_at(&menu, "Desktop library")
+            .expect("a paired phone offers the desktop's library from More")
+            .center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, entry);
+
+        for word in ["Library", "For You", "Albums"] {
+            assert!(
+                word_rects(&page, word).iter().all(|rect| rect.center().y < bar_top),
+                "the remote library is not a destination of the local one, so the bar's {word:?} tab stands down while it is up"
+            );
+        }
+        assert!(
+            label_at(&page, "All Photos").is_none(),
+            "the local library's own header has no business over a desktop's photographs"
+        );
+        assert!(
+            says(&page, "This phone’s library"),
+            "the leading control names the screen a back returns to: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(says(&page, "1 of 412"), "the count is the page's own: {:?}", spoken_labels(&page));
+        assert!(
+            says(&page, "Reading the desktop’s library…"),
+            "a read in flight is said out loud rather than painted as an empty desktop: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            label_at(&page, "Load more photos").is_none(),
+            "a page with no next one offers nothing"
+        );
+
+        // The paired desktop stops answering: the refusal is a sentence, not an empty library.
+        if let Some(remote) = state.send.remote.as_mut() {
+            remote.reading = false;
+            remote.offset = 32;
+            remote.may_read_more = true;
+            remote.error = Some("the desktop stopped answering".to_string());
+        }
+        let (refused, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&refused, "The desktop’s library could not be read: the desktop stopped answering"),
+            "a refusal says what happened: {:?}",
+            spoken_labels(&refused)
+        );
+
+        // A finger on a cell opens it, in the desktop's library's own coordinates.
+        if let Some(remote) = state.send.remote.as_mut() {
+            remote.error = None;
+        }
+        let (cells, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&cells, "DSC_0042.jpg");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        assert!(
+            actions.contains(&Action::OpenRemotePhoto(7)),
+            "a cell opens the remote photograph: {actions:?}"
+        );
+
+        // Back is the leading control, and it returns the phone to its own library.
+        state.system_back = true;
+        let (back, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            !says(&back, "This phone’s library"),
+            "the system back leaves the desktop's library: shelf={} labels={:?}",
+            state.phone_shelf,
+            spoken_labels(&back)
+        );
+        assert!(
+            spoken_labels(&back).iter().any(|label| label.contains("All Photos")),
+            "the local library is the screen it returns to: {:?}",
+            spoken_labels(&back)
+        );
+        state.system_back = false;
+        assert!(state.send.remote.is_some(), "the page it read is kept for the next visit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2341,8 +2341,16 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     A paired phone can now read the desktop's catalogue a page at a time — `library.page` through the
     allow-list under the token's `read` scope, the rows a grid needs with the whole filtered total beside
     them, one worker thread and one read at a time, an answer for another offset refused, and a refusal
-    carried as a sentence instead of an empty library — though no phone screen paints those rows or asks
-    for their thumbnails yet (2026-12-02; `MOBILE_PLAN.md`, M8).
+    carried as a sentence instead of an empty library. `More` now opens that page as a screen of its own:
+    its header names the phone's own library as the way back and the paired desktop and its host:port as
+    the source, its two-column cells carry the desktop's filenames and either a decoded thumbnail or a
+    letter placeholder, its count and reading/refusal/empty sentences say what is happening, and `Load
+    more photos` asks for the next page. Thumbnails travel over `GET /thumb/<id>/<edge>` at a 320-point
+    edge, one worker at a time; the link's byte cache and the shell's texture window are both bounded at
+    64 FIFO rows (the request queue at 128), a failure is forgotten per row, and back closes only the
+    screen, keeping the page and restoring the local bar in the same frame. A remote cell's tap is still
+    a notice rather than the viewer, and the page is reached from `More` rather than chosen as the bar's
+    source (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

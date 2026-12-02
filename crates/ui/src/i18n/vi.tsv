@@ -1245,3 +1245,10 @@
 	Favorited	Yêu thích
 	Start swiping to build review stats.	Bắt đầu vuốt để tạo thống kê đánh giá.
 	{reviewed} of {total} items	{reviewed} trong {total} mục
+	Desktop library	Thư viện máy tính
+	This phone’s library	Thư viện điện thoại này
+	Reading the desktop’s library…	Đang đọc thư viện máy tính…
+	The desktop’s library could not be read: {error}	Không đọc được thư viện máy tính: {error}
+	This desktop’s library is empty.	Thư viện của máy tính này trống.
+	Loading desktop photos…	Đang tải ảnh từ máy tính…
+	Opening the desktop’s photos on this phone is not ready yet	Tính năng mở ảnh từ máy tính trên điện thoại này chưa sẵn sàng

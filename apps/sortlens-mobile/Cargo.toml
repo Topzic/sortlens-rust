@@ -22,6 +22,9 @@ sortlens-cull = { workspace = true }
 sortlens-ui = { workspace = true }
 # The link to a paired desktop speaks the suite's one protocol (SL-J02), never a second one.
 sortlens-remote = { workspace = true }
+# A remote photograph's thumbnail arrives as the desktop's JPEG bytes; the suite's one decoder
+# turns them into the pixels egui uploads, so the phone never grows a second image pipeline.
+sortlens-thumbs = { workspace = true }
 # The choices the shell offers, kept in the suite's own settings document (the phone's only
 # configuration folder is the app's data directory, so the store is opened there explicitly).
 craft-settings = { workspace = true }

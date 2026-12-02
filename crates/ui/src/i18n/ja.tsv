@@ -1246,3 +1246,10 @@
 	Favorited	お気に入り
 	Start swiping to build review stats.	スワイプしてレビューの統計を作りましょう。
 	{reviewed} of {total} items	{total} 件中 {reviewed} 件
+	Desktop library	デスクトップのライブラリ
+	This phone’s library	この iPhone のライブラリ
+	Reading the desktop’s library…	デスクトップのライブラリを読み込み中…
+	The desktop’s library could not be read: {error}	デスクトップのライブラリを読み込めませんでした: {error}
+	This desktop’s library is empty.	このデスクトップのライブラリは空です。
+	Loading desktop photos…	デスクトップの写真を読み込み中…
+	Opening the desktop’s photos on this phone is not ready yet	デスクトップの写真をこの iPhone で開く機能はまだ準備中です

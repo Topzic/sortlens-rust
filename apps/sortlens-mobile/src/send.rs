@@ -11,6 +11,7 @@
 //! path ([remove_from_phone]), which re-checks each file before touching it and sends it to the
 //! phone's trash; a file whose bytes moved since it was indexed is refused rather than destroyed.
 
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -21,7 +22,7 @@ use sortlens_remote::client::{Client, RemotePage, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
-use sortlens_ui::{SendAttempt, SendCandidate, SendSurface, i18n};
+use sortlens_ui::{RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
@@ -68,6 +69,34 @@ struct Shelf {
     offset: usize,
     answer: Arc<Mutex<Option<Result<RemotePage, String>>>>,
 }
+
+/// How many rows one page of the desktop's library asks for. A phone grid shows about a dozen
+/// at once, so a window this size fills a screen and then keeps a scroll's worth in reserve.
+pub const REMOTE_PAGE_LIMIT: usize = 24;
+
+/// The edge the phone asks the desktop's thumbnail route for: a 2-column grid on a 402-point
+/// screen is about 180 points per cell, so 320 is the next step the server's own ladder serves
+/// without carrying a full-size frame over the wire.
+pub const REMOTE_THUMB_EDGE: u32 = 320;
+
+/// How many thumbnails the link keeps, in bytes or in count. The shell keeps a matching bounded
+/// set of decoded textures; this bound is what stops a browse from holding a whole library's
+/// pictures in the phone's memory as it pages.
+pub const REMOTE_THUMB_CACHE: usize = 64;
+
+/// One thumbnail read in flight: the id it asked for and the worker's answer slot. It rides the
+/// same paired wire as the page and the send queue, one at a time, so a browse cannot open a
+/// connection per cell.
+struct Atlas {
+    /// The photograph the worker is fetching.
+    id: PhotoId,
+    /// The bytes it answered, or the sentence the link paints. The id travels inside the error too,
+    /// so a failure is forgotten for that row only rather than for the whole page.
+    answer: Answer,
+}
+
+/// What one thumbnail worker answered: its row and its bytes, or its row and the sentence.
+type Answer = Arc<Mutex<Option<Result<(PhotoId, Vec<u8>), (PhotoId, String)>>>>;
 
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
@@ -116,6 +145,17 @@ pub struct DesktopLink {
     page_error: Option<String>,
     /// A page has been asked for and answered at least once.
     page_read: bool,
+    /// The desktop thumbnails the phone holds, oldest first. Bounded by [`REMOTE_THUMB_CACHE`]:
+    /// the screen decodes them into egui textures of its own and asks the link only for the rows it
+    /// is about to paint.
+    thumbs: VecDeque<(PhotoId, Vec<u8>)>,
+    /// The ids the screen has asked for that are not in `thumbs` yet, in the order it asked.
+    thumb_wanted: VecDeque<PhotoId>,
+    /// Ids the desktop refused, so a broken row is not asked for on every frame. A fresh page or a
+    /// new pairing clears it; the row keeps its name either way.
+    thumb_failed: HashSet<PhotoId>,
+    /// The one thumbnail read in flight.
+    atlas: Option<Atlas>,
     /// A scan has finished, so the section may say that nothing answered.
     discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
@@ -144,6 +184,10 @@ impl DesktopLink {
             page: None,
             page_error: None,
             page_read: false,
+            thumbs: VecDeque::new(),
+            thumb_wanted: VecDeque::new(),
+            thumb_failed: HashSet::new(),
+            atlas: None,
             discovery_ran: false,
             check_last: None,
             last: None,
@@ -423,12 +467,34 @@ impl DesktopLink {
             other => other,
         };
         match &answer {
-            Ok(page) => {
+            Ok(page) if page.offset == 0 => {
                 self.page = Some(page.clone());
                 self.page_error = None;
+                self.thumb_failed.clear();
+            }
+            Ok(page) => {
+                // A later page is appended to the rows the phone already holds, so `Load more
+                // photos` grows the screen instead of replacing what a person was looking at.
+                // Only a window that starts where the held rows end may append; anything else is
+                // treated as a fresh page rather than splicing an unrelated window into the grid.
+                let appended = self
+                    .page
+                    .as_ref()
+                    .is_some_and(|held| page.offset == held.offset + held.photos.len());
+                if appended {
+                    let mut held = self.page.take().unwrap_or_else(|| page.clone());
+                    held.photos.extend(page.photos.iter().cloned());
+                    held.total = page.total;
+                    self.page = Some(held);
+                } else {
+                    self.page = Some(page.clone());
+                }
+                self.page_error = None;
+                self.thumb_failed.clear();
             }
             Err(reason) => {
-                self.page = None;
+                // The rows already on the glass stay: a failed next page is a sentence over the
+                // library, not an empty desktop. Only a refusal with nothing held leaves no page.
                 self.page_error = Some(reason.clone());
             }
         }
@@ -445,6 +511,13 @@ impl DesktopLink {
     #[must_use]
     pub fn page_error(&self) -> Option<&str> {
         self.page_error.as_deref()
+    }
+
+    /// Whether a token is held, so a read is this desktop's to answer. The surface's `paired` is
+    /// the same fact for the shell; this is what the host asks before starting a read.
+    #[must_use]
+    pub fn token_held(&self) -> bool {
+        self.token.is_some()
     }
 
     /// A page read is in flight.
@@ -477,11 +550,9 @@ impl DesktopLink {
         self.discovering = None;
         self.found.clear();
         // The page the old desktop answered describes that desktop's library. Forgetting the
-        // token forgets what it read: a later pairing must not paint a stranger's rows.
-        self.shelf = None;
-        self.page = None;
-        self.page_error = None;
-        self.page_read = false;
+        // token forgets what it read — and the pictures it carried back with it: a later pairing
+        // must not paint a stranger's rows.
+        self.clear_shelf();
         self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
@@ -548,7 +619,148 @@ impl DesktopLink {
                 })
                 .collect(),
             discovery_ran: self.discovery_ran,
+            remote: self.remote(),
         }
+    }
+
+    /// The paired desktop's library as the browse screen paints it: the rows the last page made,
+    /// the position they start at, and whether a next page is the desktop's to give. `None` while
+    /// no page has ever landed, which is the screen's own "reading" before its first answer.
+    #[must_use]
+    pub fn remote(&self) -> Option<RemoteBrowse> {
+        let page = self.page.as_ref()?;
+        Some(RemoteBrowse {
+            rows: page
+                .photos
+                .iter()
+                .map(|photo| RemoteRow {
+                    id: photo.id.value(),
+                    name: photo.name.clone(),
+                    width: photo.width,
+                    height: photo.height,
+                    rating: photo.rating,
+                    flag: photo.flag.clone(),
+                })
+                .collect(),
+            total: page.total,
+            offset: page.offset,
+            reading: self.shelf.is_some(),
+            // A short window is the end of the desktop's library: it answered with fewer rows
+            // than asked for, so there is nothing after it to ask for.
+            may_read_more: page.next_offset().is_some() && page.photos.len() == REMOTE_PAGE_LIMIT,
+            error: self.page_error.clone(),
+        })
+    }
+
+    /// Ask the desktop for one photograph's thumbnail, once per row. The screen calls this for
+    /// every painted cell that has no picture yet; the request is ignored when it is already held,
+    /// already in flight, or already refused, so a frame loop cannot become a request loop.
+    pub fn want_thumbnail(&mut self, id: PhotoId) {
+        if self.token.is_none()
+            || self.thumbs.iter().any(|(held, _)| *held == id)
+            || self.thumb_failed.contains(&id)
+            || self.thumb_wanted.contains(&id)
+            || self.atlas.as_ref().is_some_and(|atlas| atlas.id == id)
+        {
+            return;
+        }
+        // The queue is bounded too: a person who scrolls far faster than the wire answers leaves
+        // a backlog, not a list that grows with every page they pass.
+        if self.thumb_wanted.len() >= REMOTE_THUMB_CACHE * 2 {
+            self.thumb_wanted.pop_front();
+        }
+        self.thumb_wanted.push_back(id);
+        self.start_next_thumbnail();
+    }
+
+    /// Start the oldest wanted thumbnail if nothing is in flight. One at a time on the paired
+    /// wire: the desktop serves the phone, and a cell that arrives a moment later is better than
+    /// a screen that opened twenty connections at once.
+    fn start_next_thumbnail(&mut self) {
+        if self.atlas.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else { return };
+        let Some(id) = self.thumb_wanted.pop_front() else { return };
+        if self.thumbs.iter().any(|(held, _)| *held == id) {
+            self.start_next_thumbnail();
+            return;
+        }
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Answer = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-thumb".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let result = client
+                .thumbnail(id, REMOTE_THUMB_EDGE)
+                .map(|bytes| (id, bytes))
+                .map_err(|error| (id, error.to_string()));
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err((id, error.to_string())));
+        }
+        self.atlas = Some(Atlas { id, answer });
+    }
+
+    /// Take a landed thumbnail, if this frame had one, and start the next wanted one. The cache is
+    /// bounded: the oldest picture goes before a new one is kept, so a browse cannot grow the
+    /// phone's memory with the desktop's whole library.
+    pub fn poll_thumbnail(&mut self) -> Option<(PhotoId, Vec<u8>)> {
+        let atlas = self.atlas.as_ref()?;
+        let answer = atlas.answer.lock().ok()?.take()?;
+        self.atlas = None;
+        let landed = match answer {
+            Ok((id, bytes)) => {
+                self.thumbs.push_back((id, bytes));
+                while self.thumbs.len() > REMOTE_THUMB_CACHE {
+                    self.thumbs.pop_front();
+                }
+                Some(id)
+            }
+            Err((id, _reason)) => {
+                // A refused row is remembered as refused so the screen does not ask again for a
+                // picture the desktop will not give. The cell keeps its name.
+                self.thumb_failed.insert(id);
+                None
+            }
+        };
+        self.start_next_thumbnail();
+        let id = landed?;
+        self.thumbs
+            .iter()
+            .find(|(held, _)| *held == id)
+            .map(|(held, bytes)| (*held, bytes.clone()))
+    }
+
+    /// One held thumbnail's bytes, for a host that keeps its own decoded copy.
+    #[must_use]
+    pub fn thumbnail(&self, id: PhotoId) -> Option<&[u8]> {
+        self.thumbs.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// How many thumbnails the link holds, for the test that the cache is bounded.
+    #[must_use]
+    pub fn thumbs_held(&self) -> usize {
+        self.thumbs.len()
+    }
+
+    /// Drop the page and its pictures. Called when the phone leaves the desktop's library, so a
+    /// browse does not keep a stranger's rows alive in memory after the person has gone back.
+    pub fn clear_shelf(&mut self) {
+        self.shelf = None;
+        self.page = None;
+        self.page_error = None;
+        self.page_read = false;
+        self.thumbs.clear();
+        self.thumb_wanted.clear();
+        self.thumb_failed.clear();
+        self.atlas = None;
     }
 
     /// The finished run's result, once. The host carries [`SendOutcome::to_remove`] out through
@@ -1455,5 +1667,65 @@ mod tests {
         assert!(link.page().is_none(), "no rows are invented");
         assert_eq!(link.page_error(), Some(error.as_str()));
         assert!(!link.reading_page(), "the read is over");
+    }
+
+    /// Thumbnails ride the paired wire one at a time and the link's cache is bounded: a browse
+    /// through a large desktop library drops the oldest picture rather than growing without end.
+    #[test]
+    fn the_phones_desktop_thumbnails_are_bounded() {
+        use std::io::{Read as _, Write as _};
+        let wanted = REMOTE_THUMB_CACHE + 2;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the thumb port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            for _ in 0..wanted {
+                let (mut stream, _) = listener.accept().expect("a thumb client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let id = path.split('/').nth(2).and_then(|id| id.parse::<u64>().ok()).unwrap_or(0);
+                // The wire's thumbnail route hands back PNG bytes untouched, so the fake desktop
+                // answers with a PNG signature and a body that names the row it belongs to.
+                let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
+                body.extend_from_slice(format!("id-{id}").as_bytes());
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(&body).expect("the answer body");
+            }
+        });
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-thumbs", DEVICE);
+        for round in 0..wanted {
+            let id = PhotoId(round as u64);
+            link.want_thumbnail(id);
+            let mut got = None;
+            for _ in 0..20_000 {
+                if let Some((answered, bytes)) = link.poll_thumbnail() {
+                    assert_eq!(answered, id, "the answer is the row that asked");
+                    got = Some(bytes);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
+            expected.extend_from_slice(format!("id-{round}").as_bytes());
+            assert_eq!(got, Some(expected));
+        }
+        server.join().expect("the fake desktop finishes");
+        assert_eq!(link.thumbs_held(), REMOTE_THUMB_CACHE, "the cache drops the oldest");
+        assert!(link.thumbnail(PhotoId(0)).is_none(), "the first picture went first");
+        assert!(link.thumbnail(PhotoId(wanted as u64 - 1)).is_some(), "the newest is still here");
+        // Asking again for a held picture starts no worker: the answer is already on the phone.
+        link.want_thumbnail(PhotoId(wanted as u64 - 1));
+        assert!(link.poll_thumbnail().is_none(), "a held row asks the desktop for nothing");
     }
 }

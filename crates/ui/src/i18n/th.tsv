@@ -1247,3 +1247,10 @@
 	Favorited	ชื่นชอบ
 	Start swiping to build review stats.	เริ่มปัดเพื่อสร้างสถิติการตรวจสอบ
 	{reviewed} of {total} items	{reviewed} จาก {total} รายการ
+	Desktop library	คลังของเดสก์ท็อป
+	This phone’s library	คลังของโทรศัพท์เครื่องนี้
+	Reading the desktop’s library…	กำลังอ่านคลังของเดสก์ท็อป…
+	The desktop’s library could not be read: {error}	อ่านคลังของเดสก์ท็อปไม่ได้: {error}
+	This desktop’s library is empty.	คลังของเดสก์ท็อปนี้ว่างเปล่า
+	Loading desktop photos…	กำลังโหลดภาพจากเดสก์ท็อป…
+	Opening the desktop’s photos on this phone is not ready yet	การเปิดภาพจากเดสก์ท็อปบนโทรศัพท์นี้ยังไม่พร้อม

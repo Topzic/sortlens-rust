@@ -1245,3 +1245,10 @@
 	Favorited	즐겨찾기
 	Start swiping to build review stats.	스와이프하여 검토 통계를 만들어 보세요.
 	{reviewed} of {total} items	{total}개 중 {reviewed}개
+	Desktop library	데스크톱 보관함
+	This phone’s library	이 휴대폰 보관함
+	Reading the desktop’s library…	데스크톱 보관함을 읽는 중…
+	The desktop’s library could not be read: {error}	데스크톱 보관함을 읽을 수 없습니다: {error}
+	This desktop’s library is empty.	이 데스크톱 보관함은 비어 있습니다.
+	Loading desktop photos…	데스크톱 사진을 불러오는 중…
+	Opening the desktop’s photos on this phone is not ready yet	데스크톱 사진을 이 휴대폰에서 여는 기능은 아직 준비 중입니다

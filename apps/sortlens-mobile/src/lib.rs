@@ -784,6 +784,30 @@ impl App {
                 self.link.cancel();
                 self.ui.notice(i18n::tr("Stopping the send…"));
             }
+            Action::SendBrowse => {
+                // Opening the screen reads the desktop's first page; the screen says so while it
+                // waits, and a refusal is a sentence on it rather than an empty desktop.
+                if self.link.token_held() {
+                    self.link.read_page(0, send::REMOTE_PAGE_LIMIT);
+                    self.ui.phone_shelf = true;
+                } else {
+                    self.ui.phone_shelf = false;
+                }
+            }
+            Action::SendBrowseMore => {
+                let next = self.link.page().and_then(|page| page.next_offset());
+                if let (Some(offset), true) = (next, self.ui.phone_shelf) {
+                    self.link.read_page(offset, send::REMOTE_PAGE_LIMIT);
+                }
+            }
+            Action::SendThumbnail(id) => self.link.want_thumbnail(sortlens_core::PhotoId(id)),
+            Action::OpenRemotePhoto(_) => {
+                // A remote photograph has no local file to open: the viewer reads the phone's own
+                // library, and a cell from the desktop is not in it. Saying so is better than a
+                // screen that opens onto nothing.
+                self.ui
+                    .notice(i18n::tr("Opening the desktop’s photos on this phone is not ready yet"));
+            }
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -959,12 +983,31 @@ impl App {
             }
             ctx.request_repaint();
         }
+        // The desktop page lands on the frame after it was asked for; the screen reads its rows
+        // from the surface below. A refusal is kept on the link and said on the screen.
+        while self.link.poll_page().is_some() {
+            ctx.request_repaint();
+        }
+        // Thumbnails arrive one at a time on the paired wire. Each is decoded by the suite's own
+        // decoder and handed to the shell's bounded texture map; a cell the person never scrolls
+        // to is never asked for, because the screen asks as it paints.
+        while let Some((id, bytes)) = self.link.poll_thumbnail() {
+            if let Ok(thumb) = sortlens_thumbs::decode_image(&bytes, send::REMOTE_THUMB_EDGE) {
+                let image = egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
+                let texture = ctx.load_texture(format!("remote-{}", id.value()), image, egui::TextureOptions::LINEAR);
+                self.ui.remember_remote_thumb(id.value(), texture);
+            }
+            ctx.request_repaint();
+        }
         self.ui.send = self.link.surface();
         if self.ui.send.sending {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.ui.send.discovering {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.ui.phone_shelf && (self.link.reading_page() || self.link.page().is_none()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
     }
 }

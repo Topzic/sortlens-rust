@@ -1246,3 +1246,10 @@
 	Favorited	المفضّلة
 	Start swiping to build review stats.	ابدأ بالسحب لبناء إحصاءات المراجعة.
 	{reviewed} of {total} items	{reviewed} من {total} عنصر
+	Desktop library	مكتبة سطح المكتب
+	This phone’s library	مكتبة هذا الهاتف
+	Reading the desktop’s library…	جارٍ قراءة مكتبة سطح المكتب…
+	The desktop’s library could not be read: {error}	تعذّرت قراءة مكتبة سطح المكتب: {error}
+	This desktop’s library is empty.	مكتبة سطح المكتب هذه فارغة.
+	Loading desktop photos…	جارٍ تحميل صور سطح المكتب…
+	Opening the desktop’s photos on this phone is not ready yet	فتح صور سطح المكتب على هذا الهاتف غير جاهز بعد

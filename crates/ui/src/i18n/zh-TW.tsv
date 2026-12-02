@@ -1245,3 +1245,10 @@
 	Favorited	收藏
 	Start swiping to build review stats.	開始滑動以建立檢視統計。
 	{reviewed} of {total} items	{total} 個中的 {reviewed} 個
+	Desktop library	桌機圖庫
+	This phone’s library	此手機的圖庫
+	Reading the desktop’s library…	正在讀取桌機圖庫…
+	The desktop’s library could not be read: {error}	無法讀取桌機圖庫：{error}
+	This desktop’s library is empty.	此桌機的圖庫是空的。
+	Loading desktop photos…	正在載入桌機照片…
+	Opening the desktop’s photos on this phone is not ready yet	在此手機上開啟桌機照片的功能尚未準備好
