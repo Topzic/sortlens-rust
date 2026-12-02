@@ -2707,6 +2707,36 @@ loading sentence; tapping `Library` leaves the shelf and shows `All Photos`; a h
 system back leaves it; forgetting the pairing removes the tab), with the earlier shelf and viewer tests
 updated to the bar staying up. `cargo test -p sortlens-ui --lib` passes (380).
 
+**Progress (2026-12-02, M8's remote query and layout).** The desktop's shelf now reads with the phone's
+own question. `Client::page_filtered` sends `library.page` with the grid's `Filter` and `Sort` beside
+`offset`/`limit`; `Client::page` is the unfiltered wrapper the loopback harness still uses. `UiState::remote_filter`
+is the portable half of `UiState::filter` — text, rating/label/flag, tags and tag mode, kind, edited,
+recency and missing/include-missing — while the phone's `root`, `folder`, `collection` and `ids` are cleared,
+because they name this phone's catalog, would filter every row away on the desktop, and would tell it how
+this phone orders its files. `DesktopLink::read_page` carries the query, remembers it with the page, and drops
+the held rows when a read asks a different question; `page_matches` lets the host return to a held page
+without a second read but re-read after a filter or a sort change. The shelf's fixed two-column `egui::Grid`
+is gone: `remote_shelf_plan` chooses the phone's square ladder (`phone_cell`, so the pinch's column count and
+the density apply) or the grid's own justified packing (`justified_rows` over `RemoteRow::aspect`), and
+`remote_shelf_grid` paints either with the same cell (thumbnail or initial, name over the lower edge,
+`OpenRemotePhoto` on tap, `SendThumbnail` while unpainted). Proven by
+`a_page_carries_the_phones_filter_and_sort` (the client sends the filter and `sort=rating` and returns the
+desktop's total), `the_phone_reads_a_page_of_the_desktops_library` (the link sends `filter.text`/`min_rating`
+and `sort=rating`, `page_matches` holds only for the answered query, and a new query drops the old rows),
+`a_paired_device_reads_the_library_a_page_at_a_time` (the real server answers a five-star filter with one row
+only after that rating is written), `the_desktops_page_carries_the_grids_filter_without_the_phones_places`
+(text/rating/kind/tags/edited travel; root/folder/collection do not), `the_desktops_rows_take_the_grids_layout`
+(square honours three columns; justified rows fit 402 points) and
+`the_desktops_screen_paints_the_grids_column_ladder` (three captions share a row; the fourth starts below).
+Gates this tick: `cargo test -p sortlens-ui --lib` (383), `cargo test -p sortlens-mobile --lib` (92),
+`cargo test -p sortlens-remote --lib` (55 passed, plus one discovery test that failed once in the parallel
+run and passed alone: this host has two local addresses and both hear the loopback beacon),
+`cargo test -p sortlens-server --test client` (7), `cargo clippy` for the three touched crates with
+`-D warnings`, and `cargo fmt --all -- --check`. Not run: `cargo xtask mobile` (no Android NDK on this
+tick's PATH) and `cargo xtask screenshots` (the known font-gap baseline). No device or simulator was used:
+the shelf is covered by the shell's frame harness. Still open: the on-device discovery/viewer pass, DNS/NAT
+behaviour on a second network, and background sending plus Android's Keystore bridge.
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -2834,10 +2864,12 @@ chosen, and the system back or a local destination leaving the rows and returnin
 library. Coming back to a held page asks the host for nothing, so the rows the person left are the rows
 they return to, and the page's first unanswered frame says it is being read instead of calling the
 desktop empty. `More`'s `Desktop library` row opens the same source. What M8 still lacks is the DNS/NAT
-behaviour and the on-device pass. Next: carry the phone's `Filter`/`Sort` onto `library.page` so the
-desktop's rows and count follow the grid's own query (the client still sends only `offset`/`limit`), and
-give the source the grid's layout instead of the fixed two-column page; the on-device discovery and
-viewer pass follows when a person and an unlocked paired phone are available, otherwise DNS/NAT
+behaviour and the on-device pass. **The grid's query and layout reached the source on 2026-12-02** (the
+newest M8 progress above): `library.page` now carries the portable half of the grid's `Filter` and its
+`Sort` (never the phone's root, folder, collection or ids), a held page is re-read when the question
+changes, and the shelf packs by the phone's square ladder or the grid's justified rows instead of a fixed
+two columns. Next: the on-device discovery and
+viewer pass when a person and an unlocked paired phone are available, otherwise DNS/NAT
 behaviour for a desktop reached from a second network; background sending and Android's Keystore bridge
 follow only after their host decisions — there is no Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both

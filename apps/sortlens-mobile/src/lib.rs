@@ -788,7 +788,14 @@ impl App {
                 // Opening the screen reads the desktop's first page; the screen says so while it
                 // waits, and a refusal is a sentence on it rather than an empty desktop.
                 if self.link.token_held() {
-                    self.link.read_page(0, send::REMOTE_PAGE_LIMIT);
+                    // The page the desktop answers is the grid's question: the phone's filter and
+                    // sort travel with the read (never the phone's own root or folder), and a page
+                    // already holding that question is not read a second time.
+                    let filter = self.ui.remote_filter();
+                    let sort = self.ui.sort;
+                    if !self.link.page_matches(&filter, sort) {
+                        self.link.read_page(0, send::REMOTE_PAGE_LIMIT, &filter, sort);
+                    }
                     self.ui.phone_shelf = true;
                 } else {
                     self.ui.phone_shelf = false;
@@ -797,7 +804,11 @@ impl App {
             Action::SendBrowseMore => {
                 let next = self.link.page().and_then(|page| page.next_offset());
                 if let (Some(offset), true) = (next, self.ui.phone_shelf) {
-                    self.link.read_page(offset, send::REMOTE_PAGE_LIMIT);
+                    // The next page is the same question: appending rows from another filter
+                    // would splice two libraries into one screen.
+                    let filter = self.ui.remote_filter();
+                    let sort = self.ui.sort;
+                    self.link.read_page(offset, send::REMOTE_PAGE_LIMIT, &filter, sort);
                 }
             }
             Action::SendThumbnail(id) => self.link.want_thumbnail(sortlens_core::PhotoId(id)),

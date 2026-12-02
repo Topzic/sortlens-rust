@@ -475,8 +475,34 @@ impl<T: Transport> Client<T> {
     /// One page of the desktop's library (M8's paged remote library): `library.page` under
     /// the paired token's `read` scope. The limit is bounded here as well as on the server, so
     /// a phone that asks for everything still reads a page it can paint.
+    ///
+    /// This is the unfiltered page the loopback harness walks. The phone's own shelf asks with
+    /// [`Self::page_filtered`], so a grid narrowed to four stars reads the desktop's four-star
+    /// library rather than its whole one.
     pub fn page(&mut self, offset: usize, limit: usize) -> Result<RemotePage, ClientError> {
-        page_from_result(&self.call("library.page", &json!({ "offset": offset, "limit": limit.clamp(1, MAX_PAGE) }))?)
+        self.page_filtered(offset, limit, &sortlens_catalog::Filter::default(), sortlens_catalog::Sort::Natural)
+    }
+
+    /// One page of the desktop's library as the phone's grid is asking for it: the filter and the
+    /// sort ride with `library.page` in the desktop's own vocabulary, so the rows, the total and
+    /// the order are the narrowed library's (M8's remote browse). A filter the phone's catalog
+    /// cannot answer — a local root, a folder, a collection id — is the caller's to leave out;
+    /// this call sends what it is given.
+    pub fn page_filtered(
+        &mut self,
+        offset: usize,
+        limit: usize,
+        filter: &sortlens_catalog::Filter,
+        sort: sortlens_catalog::Sort,
+    ) -> Result<RemotePage, ClientError> {
+        let filter = serde_json::to_value(filter).map_err(|error| ClientError::Connection(error.to_string()))?;
+        let params = json!({
+            "offset": offset,
+            "limit": limit.clamp(1, MAX_PAGE),
+            "sort": sort.id(),
+            "filter": filter,
+        });
+        page_from_result(&self.call("library.page", &params)?)
     }
 
     /// One photograph's thumbnail as PNG bytes: `GET /thumb/<id>/<edge>` under the paired
@@ -900,6 +926,46 @@ mod tests {
         assert_eq!(page.photos[1].name, "IMG_0009.heic");
         assert_eq!(page.photos[1].flag, "none", "a missing flag is no mark, not a refusal");
         assert_eq!(page.next_offset(), Some(4), "the window's end, not the offset plus one");
+    }
+
+    /// The phone's own question rides with `library.page`: a grid filtered to four stars and
+    /// sorted by rating asks the desktop for that page, not for the whole library. The count the
+    /// shelf prints is then the desktop's filtered total, so a filter cannot look applied and be
+    /// ignored (M8's remote browse).
+    #[test]
+    fn a_page_carries_the_phones_filter_and_sort() {
+        let answer = json!({
+        "ok": true,
+        "result": {
+        "total": 1,
+        "offset": 0,
+        "sort": "rating",
+        "photos": [{ "id": 7, "name": "beach.jpg", "width": 6000, "height": 4000 }]
+        }
+        });
+        let mut client = Client::new(Scripted::with(vec![ok_json(answer)]));
+        client.token = Some("tok-page".to_string());
+        let filter = sortlens_catalog::Filter {
+            text: "beach".to_string(),
+            min_rating: 4,
+            tags: vec!["summer".to_string()],
+            kind: Some(sortlens_core::MediaKind::Image),
+            ..sortlens_catalog::Filter::default()
+        };
+        let page = client
+            .page_filtered(24, 10, &filter, sortlens_catalog::Sort::Rating)
+            .expect("the page reads");
+        assert_eq!(page.total, 1, "the desktop's filtered total, not the phone's");
+        let (method, path, _headers, body) = &client.transport.requests[0];
+        assert_eq!((method.as_str(), path.as_str()), ("POST", "/api"));
+        let call: Value = serde_json::from_slice(body).expect("the call body is JSON");
+        assert_eq!(call["method"], "library.page");
+        assert_eq!(call["params"]["offset"], 24);
+        assert_eq!(call["params"]["limit"], 10);
+        assert_eq!(call["params"]["filter"]["text"], "beach");
+        assert_eq!(call["params"]["filter"]["min_rating"], 4);
+        assert_eq!(call["params"]["filter"]["kind"], "image");
+        assert_eq!(call["params"]["sort"], "rating");
     }
 
     /// A photograph the answer cannot identify refuses the page: a phone that dropped the row

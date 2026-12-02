@@ -2358,7 +2358,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
  rather than standing it down, that tab stays chosen while its rows are up, the phone's own
  destinations leave the desktop's page (one tap and the held page is back without a second read),
  and the page's first unanswered frame says the library is being read instead of calling it empty.
- The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
+ The desktop's shelf now asks with the grid's own question (2026-12-02): `library.page` carries the
+ portable half of the phone's filter and its sort — never the phone's root, folder, collection or ids —
+ so the rows and the `{position} of {total}` count are the desktop's filtered library, a held page is
+ re-read when the question changes, and the shelf packs by the phone's square column ladder or the
+ grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

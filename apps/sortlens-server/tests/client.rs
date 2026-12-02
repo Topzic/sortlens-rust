@@ -200,6 +200,24 @@ fn a_paired_device_reads_the_library_a_page_at_a_time() {
     assert_ne!(first.photos[0].id, second.photos[0].id, "two windows, two photographs");
     assert_eq!(second.next_offset(), None, "the last page names no next");
 
+    // The phone's question is the question: a search and a rating floor reach the desktop's
+    // own filter, so the count and the rows are that narrower library (M8's remote browse).
+    let narrowed = sortlens_engine::Filter {
+        min_rating: 5,
+        ..sortlens_engine::Filter::default()
+    };
+    let starred = device
+        .page_filtered(0, 10, &narrowed, sortlens_engine::Sort::Rating)
+        .expect("a filtered page");
+    assert_eq!(starred.total, 0, "nothing in the fixture is five stars yet");
+    device.call("photo.rate", &json!({ "ids": [1], "stars": 5 })).expect("rate 1");
+    let starred = device
+        .page_filtered(0, 10, &narrowed, sortlens_engine::Sort::Rating)
+        .expect("a filtered page");
+    assert_eq!(starred.total, 1, "the desktop filters, not the phone");
+    assert_eq!(starred.photos.len(), 1);
+    assert!(starred.photos[0].rating >= 5, "every row meets the floor: {starred:?}");
+
     // A window past the end is an empty page with the true total, not a refusal: a scroll that
     // outran a shrinking library must not read as an error.
     let past = device.page(99, 10).expect("a page past the end answers");

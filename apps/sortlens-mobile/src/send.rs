@@ -67,6 +67,11 @@ struct Discover {
 struct Shelf {
     /// The offset the request asked to start at, so the answer can be checked against it.
     offset: usize,
+    /// The question this page answers, recorded on the answer so the link knows which rows it
+    /// holds: a read with a different filter must not append to these.
+    filter: sortlens_engine::Filter,
+    /// The order the desktop answered in, for the same reason.
+    sort: sortlens_engine::Sort,
     answer: Arc<Mutex<Option<Result<RemotePage, String>>>>,
 }
 
@@ -156,6 +161,9 @@ pub struct DesktopLink {
     found: Vec<Found>,
     /// The read of the desktop's library in flight, if there is one.
     shelf: Option<Shelf>,
+    /// The query the page held above answers. Opening the desktop again after a filter or a
+    /// sort change reads the new question instead of painting rows from the old one.
+    page_query: Option<(sortlens_engine::Filter, sortlens_engine::Sort)>,
     /// The page of the desktop's library the last read landed: what the phone's browse screen
     /// will paint, and the proof it holds a page rather than a promise.
     page: Option<RemotePage>,
@@ -203,6 +211,7 @@ impl DesktopLink {
             found: Vec::new(),
             shelf: None,
             page: None,
+            page_query: None,
             page_error: None,
             page_read: false,
             thumbs: VecDeque::new(),
@@ -449,7 +458,10 @@ impl DesktopLink {
     /// own `library.page` answers it, so the phone reads the same library the desktop's grid
     /// paints. The read runs on its own thread and is polled, like every other worker here, and
     /// one read at a time keeps a screen that asks every frame from queueing threads.
-    pub fn read_page(&mut self, offset: usize, limit: usize) {
+    ///
+    /// The filter and the sort are the grid's question, so a phone narrowed to four stars reads
+    /// the desktop's four-star library and the count it prints is that library's (M8).
+    pub fn read_page(&mut self, offset: usize, limit: usize, filter: &sortlens_engine::Filter, sort: sortlens_engine::Sort) {
         if self.shelf.is_some() {
             return;
         }
@@ -458,11 +470,20 @@ impl DesktopLink {
         };
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
+        // A different question is a different library: the held rows belong to the old query and
+        // must not stay under a count that now describes another one. A later page of the same
+        // question keeps them, because that is what `Load more photos` grows.
+        if self.page_query.as_ref() != Some(&(filter.clone(), sort)) {
+            self.page = None;
+            self.page_error = None;
+            self.thumb_failed.clear();
+        }
+        let asked = filter.clone();
         let answer: Arc<Mutex<Option<Result<RemotePage, String>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-page".into()).spawn(move || {
             let mut client = Client::paired(token, Wire::new(addr, pin));
-            let result = client.page(offset, limit).map_err(|error| error.to_string());
+            let result = client.page_filtered(offset, limit, &asked, sort).map_err(|error| error.to_string());
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -472,7 +493,12 @@ impl DesktopLink {
         {
             *slot = Some(Err(error.to_string()));
         }
-        self.shelf = Some(Shelf { offset, answer });
+        self.shelf = Some(Shelf {
+            offset,
+            filter: filter.clone(),
+            sort,
+            answer,
+        });
     }
 
     /// Take the page the last read produced, if it landed this frame. The offset the answer
@@ -482,6 +508,7 @@ impl DesktopLink {
         let shelf = self.shelf.as_ref()?;
         let answer = shelf.answer.lock().ok()?.take()?;
         let asked = shelf.offset;
+        let query = (shelf.filter.clone(), shelf.sort);
         self.shelf = None;
         self.page_read = true;
         let answer = match answer {
@@ -520,7 +547,20 @@ impl DesktopLink {
                 self.page_error = Some(reason.clone());
             }
         }
+        if answer.is_ok() {
+            self.page_query = Some(query);
+        }
         Some(answer)
+    }
+
+    /// Whether the held page answers this filter and this sort. The host opens the desktop again
+    /// after any query change and reads only when the answer on the glass belongs to another
+    /// question; the same question keeps the page a person already scrolled.
+    #[must_use]
+    pub fn page_matches(&self, filter: &sortlens_engine::Filter, sort: sortlens_engine::Sort) -> bool {
+        self.page_query
+            .as_ref()
+            .is_some_and(|(held, order)| held == filter && *order == sort)
     }
 
     /// The page of the desktop's library the last read landed, if any.
@@ -827,6 +867,7 @@ impl DesktopLink {
         self.page = None;
         self.page_error = None;
         self.page_read = false;
+        self.page_query = None;
         self.thumbs.clear();
         self.thumb_wanted.clear();
         self.thumb_failed.clear();
@@ -1688,7 +1729,12 @@ mod tests {
         });
         let (addr, request, server) = fake_api_server(answer);
         let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-browse", DEVICE);
-        link.read_page(0, 2);
+        let filter = sortlens_engine::Filter {
+            text: "beach".to_string(),
+            min_rating: 3,
+            ..sortlens_engine::Filter::default()
+        };
+        link.read_page(0, 2, &filter, sortlens_engine::Sort::Rating);
         let mut answer = None;
         for _ in 0..20_000 {
             if let Some(result) = link.poll_page() {
@@ -1712,6 +1758,13 @@ mod tests {
         assert_eq!(request["method"], "library.page", "the catalogue's own command, not a second API");
         assert_eq!(request["params"]["limit"], 2);
         assert_eq!(request["params"]["offset"], 0);
+        assert_eq!(request["params"]["filter"]["text"], "beach", "the grid search reaches the desktop");
+        assert_eq!(request["params"]["filter"]["min_rating"], 3);
+        assert_eq!(request["params"]["sort"], "rating", "the grid order is the page order");
+        assert!(link.page_matches(&filter, sortlens_engine::Sort::Rating));
+        assert!(!link.page_matches(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural));
+        link.read_page(0, 2, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
+        assert!(link.page().is_none(), "a new question drops the rows of the old one");
     }
 
     /// A desktop that refuses the page leaves the phone a reason and no rows: a failed browse
@@ -1723,7 +1776,7 @@ mod tests {
             "error": "the token lacks the read scope"
         }));
         let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-weak", DEVICE);
-        link.read_page(0, 12);
+        link.read_page(0, 12, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
         let mut answer = None;
         for _ in 0..20_000 {
             if let Some(result) = link.poll_page() {

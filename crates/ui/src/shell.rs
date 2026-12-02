@@ -520,6 +520,18 @@ pub struct RemoteRow {
     pub flag: String,
 }
 
+impl RemoteRow {
+    /// Width over height, which is what the justified packing reads. A row whose scan has not
+    /// read its size has no shape yet, so it packs as a square rather than as a division by zero.
+    #[must_use]
+    pub fn aspect(&self) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            1.0
+        } else {
+            self.width as f32 / self.height as f32
+        }
+    }
+}
 /// The paired desktop's library as the browse screen paints it (M8): the rows the phone holds and
 /// what it knows about them, fed by the host every frame. A page in flight, a refusal and a next
 /// page are three separate facts, because a screen that painted them as one would say "empty"
@@ -1958,6 +1970,20 @@ impl UiState {
         }
     }
 
+    /// The filter the paired desktop can answer: the grid's own speaking dimensions, without
+    /// the phone's places. A root, a folder, a collection id and local photo ids name this
+    /// phone's catalog; the desktop has none of them, so sending one would filter every row
+    /// away and tell a stranger how this phone orders its files (M8's remote browse). The
+    /// recency window is already resolved against this phone's clock by [`Self::filter`].
+    pub fn remote_filter(&self) -> Filter {
+        Filter {
+            root: None,
+            folder: None,
+            collection: None,
+            ids: None,
+            ..self.filter()
+        }
+    }
     /// Jump to one of the saved sources, replacing whatever narrowed the view before.
     ///
     /// A source is not a filter dimension: picking one clears the other dimensions so "Picks" always means
@@ -16845,52 +16871,9 @@ fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut 
                     return;
                 }
                 ui.add_space(8.0);
-                let cell = ((ui.available_width() - 10.0) / 2.0).max(80.0);
-                egui::Grid::new("phone_shelf_grid")
-                    .num_columns(2)
-                    .spacing(vec2(10.0, 12.0))
-                    .show(ui, |ui| {
-                        for (index, row) in remote.rows.iter().enumerate() {
-                            let (picture, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
-                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            ui.painter().rect_filled(picture, t.corner(), t.card);
-                            // A cached thumbnail is painted whole inside the cell; until it
-                            // arrives the host is asked for it once, and the cell names the row
-                            // so a person can still tell which photograph it is.
-                            if let Some(texture) = state.remote_thumb(row.id).cloned() {
-                                ui.painter().image(
-                                    texture.id(),
-                                    picture,
-                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                actions.push(Action::SendThumbnail(row.id));
-                                let initial = row.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                                ui.painter()
-                                    .text(picture.center(), Align2::CENTER_CENTER, initial, t.font(28.0), t.text_faint);
-                            }
-                            // The name is painted over the picture's lower edge instead of below
-                            // it: a caption that took its own row would halve the cells a phone
-                            // can show at once, and the name is still what the cell is called.
-                            let caption = Rect::from_min_max(pos2(picture.left(), picture.bottom() - 22.0), picture.right_bottom());
-                            ui.painter().rect_filled(caption, t.corner(), Color32::from_black_alpha(150));
-                            ui.painter().text(
-                                pos2(caption.left() + 6.0, caption.center().y),
-                                Align2::LEFT_CENTER,
-                                row.name.as_str(),
-                                t.font(10.5),
-                                Color32::WHITE,
-                            );
-                            crate::a11y::label_widget(ui, &response, egui::Role::Button, &row.name, false);
-                            if response.clicked() {
-                                actions.push(Action::OpenRemotePhoto(row.id));
-                            }
-                            if index % 2 == 1 {
-                                ui.end_row();
-                            }
-                        }
-                    });
+                let gap = 10.0;
+                let plan = remote_shelf_plan(state, &remote.rows, ui.available_width(), gap);
+                remote_shelf_grid(ui, state, t, &remote.rows, &plan, gap, actions);
                 if remote.may_read_more {
                     ui.add_space(10.0);
                     let more =
@@ -16901,6 +16884,142 @@ fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut 
                     }
                 }
             });
+        });
+}
+
+/// The desktop's rows as the shelf lays them out: the phone's own column ladder in the square
+/// layout, and the justified packing in the layout the grid defaults to. A plan is computed
+/// from the rows' shapes and the width, so the shelf is the grid's sibling rather than a second
+/// grid with a fixed two-column page (M8's remote browse).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RemoteShelfPlan {
+    /// Square columns; zero for a justified plan.
+    columns: usize,
+    /// Square cell edge in points; zero for a justified plan.
+    cell: f32,
+    /// Justified rows, as their range in the rows and their height.
+    rows: Vec<(std::ops::Range<usize>, f32)>,
+    /// The height the plan needs, so a page of tall rows is not clipped.
+    height: f32,
+}
+
+fn remote_shelf_plan(state: &UiState, rows: &[RemoteRow], width: f32, gap: f32) -> RemoteShelfPlan {
+    if rows.is_empty() {
+        return RemoteShelfPlan::default();
+    }
+    let target = state.density.min_cell();
+    match state.grid_mode {
+        GridMode::Square => {
+            let (columns, cell) = phone_cell(state, width, gap, target);
+            let count = rows.len().div_ceil(columns.max(1));
+            RemoteShelfPlan {
+                columns,
+                cell,
+                rows: Vec::new(),
+                height: count as f32 * (cell + gap) - gap,
+            }
+        }
+        GridMode::Justified => {
+            let aspects: Vec<f32> = rows.iter().map(RemoteRow::aspect).collect();
+            let packed = justified_rows(&aspects, width, gap, target);
+            let mut height = 0.0;
+            for (_, cell) in &packed {
+                height += cell + gap;
+            }
+            RemoteShelfPlan {
+                columns: 0,
+                cell: 0.0,
+                rows: packed,
+                height: (height - gap).max(0.0),
+            }
+        }
+    }
+}
+
+/// Paint one desktop row into its cell: the picture (or its initial while the host fetches it)
+/// and the name over the lower edge. The caption rides over the picture rather than under it, so
+/// a page of tall rows still shows the number of photographs a local grid does.
+fn remote_shelf_picture(ui: &Ui, state: &UiState, t: &Tokens, row: &RemoteRow, picture: Rect, actions: &mut Vec<Action>) {
+    ui.painter().rect_filled(picture, t.corner(), t.card);
+    if let Some(texture) = state.remote_thumb(row.id).cloned() {
+        ui.painter().image(
+            texture.id(),
+            picture,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        actions.push(Action::SendThumbnail(row.id));
+        let initial = row.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        ui.painter()
+            .text(picture.center(), Align2::CENTER_CENTER, initial, t.font(28.0), t.text_faint);
+    }
+    let caption = Rect::from_min_max(pos2(picture.left(), picture.bottom() - 22.0), picture.right_bottom());
+    ui.painter().rect_filled(caption, t.corner(), Color32::from_black_alpha(150));
+    ui.painter().text(
+        pos2(caption.left() + 6.0, caption.center().y),
+        Align2::LEFT_CENTER,
+        row.name.as_str(),
+        t.font(10.5),
+        Color32::WHITE,
+    );
+}
+
+/// The shelf's rows in the grid's own layout. A square plan is the column ladder egui places; a
+/// justified plan is painted row by row at the widths the aspects ask for (M8's remote browse).
+fn remote_shelf_grid(
+    ui: &mut Ui,
+    state: &UiState,
+    t: &Tokens,
+    rows: &[RemoteRow],
+    plan: &RemoteShelfPlan,
+    gap: f32,
+    actions: &mut Vec<Action>,
+) {
+    if plan.columns == 0 {
+        let left = ui.max_rect().left();
+        let right = ui.max_rect().right();
+        let mut top = ui.cursor().top();
+        for (range, height) in &plan.rows {
+            let mut x = left;
+            for index in range.clone() {
+                let width = (height * rows[index].aspect()).min((right - x).max(0.0));
+                let rect = Rect::from_min_size(pos2(x, top), vec2(width, *height));
+                let response = ui
+                    .allocate_rect(rect, Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                remote_shelf_picture(ui, state, t, &rows[index], rect, actions);
+                crate::a11y::label_widget(ui, &response, egui::Role::Button, &rows[index].name, false);
+                if response.clicked() {
+                    actions.push(Action::OpenRemotePhoto(rows[index].id));
+                }
+                x += width + gap;
+            }
+            top += height + gap;
+        }
+        if top > ui.cursor().top() {
+            let end = Rect::from_min_max(pos2(left, top - gap), pos2(right, top - gap));
+            ui.advance_cursor_after_rect(end);
+        }
+        return;
+    }
+    let (columns, cell) = (plan.columns.max(1), plan.cell);
+    egui::Grid::new("phone_shelf_grid")
+        .num_columns(columns)
+        .spacing(vec2(gap, gap))
+        .show(ui, |ui| {
+            for (index, row) in rows.iter().enumerate() {
+                let (picture, response) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                remote_shelf_picture(ui, state, t, row, picture, actions);
+                crate::a11y::label_widget(ui, &response, egui::Role::Button, &row.name, false);
+                if response.clicked() {
+                    actions.push(Action::OpenRemotePhoto(row.id));
+                }
+                if index % columns == columns - 1 {
+                    ui.end_row();
+                }
+            }
         });
 }
 
@@ -23656,6 +23775,137 @@ mod tests {
         assert!(
             tab(&alone, "Desktop").is_none(),
             "an unpaired phone does not keep a tab onto a desktop it cannot read"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The desktop's page follows the grid's question, but never the phone's own place: a root
+    /// path, a folder and a collection id name a catalog the desktop does not have, so sending
+    /// them would filter every row away and tell the desktop how this phone orders its files
+    /// (M8's remote browse).
+    #[test]
+    fn the_desktops_page_carries_the_grids_filter_without_the_phones_places() {
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.narrow = true;
+        state.search = "beach".to_string();
+        state.min_rating = 4;
+        state.kind_filter = Some(sortlens_core::MediaKind::Raw);
+        state.tag_filters = vec!["summer".to_string()];
+        state.edited_filter = Some(true);
+        state.root = Some("/phone/library".to_string());
+        state.folder = "2026/trip/".to_string();
+        state.collection_filter = Some(sortlens_core::CollectionId(7));
+        let filter = state.remote_filter();
+        assert_eq!(filter.text, "beach", "the search field is the desktop's text too");
+        assert_eq!(filter.min_rating, 4);
+        assert_eq!(filter.kind, Some(sortlens_core::MediaKind::Raw));
+        assert_eq!(filter.tags, vec!["summer".to_string()]);
+        assert_eq!(filter.edited, Some(true));
+        assert!(filter.root.is_none(), "the phone's root is not the desktop's: {filter:?}");
+        assert!(
+            filter.folder.is_none(),
+            "the phone's folder is not a folder on the desktop: {filter:?}"
+        );
+        assert!(
+            filter.collection.is_none(),
+            "a local collection id means nothing on the desktop: {filter:?}"
+        );
+    }
+
+    /// The desktop's rows take the grid's own layout: the pinch's column ladder in the square
+    /// layout and the justified packing's aspect-height rows otherwise. The shelf is a source of
+    /// the phone's grid, not a screen with a fixed two-column page of its own (M8's remote browse).
+    #[test]
+    fn the_desktops_rows_take_the_grids_layout() {
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.phone_columns = Some(3);
+        state.grid_mode = GridMode::Square;
+        let rows: Vec<crate::RemoteRow> = (0..6)
+            .map(|step| crate::RemoteRow {
+                id: step + 1,
+                name: format!("P{step}.jpg"),
+                width: 6000,
+                height: 4000,
+                rating: 0,
+                flag: String::new(),
+            })
+            .collect();
+        let plan = remote_shelf_plan(&state, &rows, 402.0, 10.0);
+        assert_eq!(plan.columns, 3, "the pinch's three across is the shelf's three across");
+        assert!(plan.rows.is_empty(), "the square layout packs no justified rows");
+
+        state.grid_mode = GridMode::Justified;
+        state.phone_columns = None;
+        let plan = remote_shelf_plan(&state, &rows, 402.0, 10.0);
+        assert_eq!(plan.columns, 0, "a justified plan has no square column count");
+        assert!(plan.rows.len() > 1, "six 3:2 photographs make several rows at this width: {plan:?}");
+        for (range, height) in &plan.rows {
+            let painted: f32 =
+                range.clone().map(|index| height * rows[index].aspect()).sum::<f32>() + 10.0 * range.len().saturating_sub(1) as f32;
+            assert!(painted <= 403.0, "a justified row fits the width: {painted} of 402");
+        }
+    }
+
+    /// The shelf paints by that plan: three across under a three-step pinch, and the fourth row
+    /// starts below the first three rather than after two cells the fixed page used to draw.
+    #[test]
+    fn the_desktops_screen_paints_the_grids_column_ladder() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.phone_columns = Some(3);
+        state.grid_mode = GridMode::Square;
+        state.send.paired = true;
+        state.send.host = "192.168.1.20".to_string();
+        state.send.port = 8787;
+        state.send.remote = Some(crate::RemoteBrowse {
+            rows: (0..4)
+                .map(|step| crate::RemoteRow {
+                    id: step + 1,
+                    name: format!("P{step}.jpg"),
+                    width: 6000,
+                    height: 4000,
+                    rating: 0,
+                    flag: String::new(),
+                })
+                .collect(),
+            total: 4,
+            offset: 0,
+            reading: false,
+            may_read_more: false,
+            error: None,
+        });
+        state.phone_shelf = true;
+        let (screen, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let captions: Vec<Rect> = (0..4)
+            .map(|step| {
+                *word_rects(&screen, &format!("P{step}.jpg"))
+                    .first()
+                    .expect("the caption is painted")
+            })
+            .collect();
+        let first_row = captions[0].center().y;
+        assert!(
+            (captions[1].center().y - first_row).abs() < 1.5,
+            "the second cell shares the first row"
+        );
+        assert!(
+            (captions[2].center().y - first_row).abs() < 1.5,
+            "the third cell shares the first row"
+        );
+        assert!(
+            captions[3].center().y > captions[0].bottom(),
+            "the fourth starts the next row: {captions:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
