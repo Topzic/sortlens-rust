@@ -223,13 +223,18 @@ impl App {
         let token = vault.get(secret::TOKEN_KEY).unwrap_or_default();
         let pin = sortlens_remote::tls::Pin::parse(&vault.get(secret::PIN_KEY).unwrap_or_default()).ok();
         let desktop = store.get().desktop.clone();
+        // The installation id is not a credential, but it is what lets a re-pair revoke this
+        // phone's previous server token; a file from an older build mints it once, here.
+        let install = prefs::ensure_install(&mut store);
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
             engine,
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
-            link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device).with_pin(pin),
+            link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device)
+                .with_pin(pin)
+                .with_install(install),
             data_dir,
             importing: false,
             awaiting_access: false,

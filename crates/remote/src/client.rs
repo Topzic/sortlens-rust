@@ -107,11 +107,23 @@ pub struct Pairing {
 /// `POST /pair`: trade a pairing code for a scoped token.
 #[must_use]
 pub fn pair_request(code: &str, device: &str) -> Request {
+    pair_request_with_install(code, device, "")
+}
+
+/// `POST /pair` from an app installation. A non-empty `install` tells the server which
+/// installation is pairing, so it can revoke the token that installation used before; an empty
+/// one keeps the plain request, and the field is omitted rather than sent as a blank string.
+#[must_use]
+pub fn pair_request_with_install(code: &str, device: &str, install: &str) -> Request {
+    let mut body = json!({ "code": code, "device": device });
+    if !install.is_empty() {
+        body["install"] = json!(install);
+    }
     Request {
         method: "POST".to_string(),
         path: "/pair".to_string(),
         headers: vec![("Content-Type".to_string(), "application/json".to_string())],
-        body: json!({ "code": code, "device": device }).to_string().into_bytes(),
+        body: body.to_string().into_bytes(),
     }
 }
 
@@ -428,7 +440,13 @@ impl<T: Transport> Client<T> {
     /// Trade a pairing code for a scoped token. The code is a human carrier, never stored by
     /// the client; the token is, because every later call carries it.
     pub fn pair(&mut self, code: &str, device: &str) -> Result<(), ClientError> {
-        let pairing = pair_answer(self.send(pair_request(code, device))?)?;
+        self.pair_with_install(code, device, "")
+    }
+
+    /// Pair from an app installation. The same call as [`Client::pair`], with the installation id
+    /// the server uses to replace this installation's previous token.
+    pub fn pair_with_install(&mut self, code: &str, device: &str, install: &str) -> Result<(), ClientError> {
+        let pairing = pair_answer(self.send(pair_request_with_install(code, device, install))?)?;
         self.token = Some(pairing.token);
         self.device = pairing.device;
         Ok(())
@@ -801,6 +819,33 @@ mod tests {
         assert!(error.to_string().contains("wrong code"), "{error}");
         let error = pair_answer(ok_json(json!({ "ok": true })).expect("response")).expect_err("no token");
         assert!(error.to_string().contains("no token"), "{error}");
+    }
+
+    /// An installation's pairing request names the installation; a plain one keeps the older
+    /// shape, so a caller that has no id is not sending an empty one.
+    #[test]
+    fn an_installation_pairing_request_carries_its_id_only_when_there_is_one() {
+        let install = "0123456789abcdef".repeat(2);
+        let request = pair_request_with_install("369369", "phone", &install);
+        let body: Value = serde_json::from_slice(&request.body).expect("JSON body");
+        assert_eq!(body["install"], install);
+        let plain = pair_request("369369", "phone");
+        let body: Value = serde_json::from_slice(&plain.body).expect("JSON body");
+        assert!(body.get("install").is_none(), "a caller with no installation sends no field");
+    }
+
+    /// The client's installation-aware pairing sends the id and keeps the answer's token.
+    #[test]
+    fn pairing_with_an_installation_sends_it_and_keeps_the_token() {
+        let mut client = Client::new(Scripted::with(vec![ok_json(json!({
+            "ok": true, "token": "tok-2", "device": "phone"
+        }))]));
+        let install = "fedcba9876543210".repeat(2);
+        client.pair_with_install("123456", "phone", &install).expect("pair");
+        assert_eq!(client.token(), Some("tok-2"));
+        let (_, _, _, body) = &client.transport.requests[0];
+        let body: Value = serde_json::from_slice(body).expect("JSON body");
+        assert_eq!(body["install"], install);
     }
 
     /// The `/api` wire: the token rides on the request, the result is what the answer

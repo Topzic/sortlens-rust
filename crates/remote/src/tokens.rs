@@ -118,6 +118,11 @@ pub struct DeviceToken {
     pub token: String,
     /// The device name the pairing caller chose, for the owner to recognise a row.
     pub device: String,
+    /// A random, non-secret id for the app installation that paired. Pairing again from the
+    /// same installation revokes the token this field used to point at. Empty on a row written
+    /// before the field existed and on a caller that does not state one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install: String,
     /// What this device may do.
     pub permissions: Permissions,
     /// Unix seconds when the token was issued.
@@ -188,11 +193,35 @@ impl TokenStore {
     /// Issue a token. `token` comes from the server's entropy mix; the store only records it.
     /// A token that already exists is re-issued with the new scopes and device name.
     pub fn issue(&mut self, token: String, device: &str, permissions: Permissions, created_unix: u64) -> Result<DeviceToken> {
+        self.issue_for_install(token, device, "", permissions, created_unix)
+    }
+
+    /// Issue a token for an app installation. Pairing again from the same installation drops the
+    /// row that installation used before, so a re-pair replaces a phone's credential instead of
+    /// leaving an orphan that stays valid until the owner finds it. Rows for other installations
+    /// are untouched.
+    pub fn issue_for_install(
+        &mut self,
+        token: String,
+        device: &str,
+        install: &str,
+        permissions: Permissions,
+        created_unix: u64,
+    ) -> Result<DeviceToken> {
         if token.is_empty() || !token.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
             return Err(CoreError::Invalid("a device token is lowercase hex".into()));
         }
+        if !install.is_empty() && !install_id_is_valid(install) {
+            return Err(CoreError::Invalid("an installation id is 32 to 64 lowercase hex characters".into()));
+        }
+        if !install.is_empty() {
+            // Keep a row only when it is already this exact token; every other row from the same
+            // installation is the stale credential this pairing replaces.
+            self.tokens.retain(|row| row.install != install || row.token == token);
+        }
         if let Some(existing) = self.tokens.iter_mut().find(|row| row.token == token) {
             existing.device = device.to_string();
+            existing.install = install.to_string();
             existing.permissions = permissions;
             let issued = existing.clone();
             self.save()?;
@@ -201,6 +230,7 @@ impl TokenStore {
         let issued = DeviceToken {
             token: token.clone(),
             device: device.to_string(),
+            install: install.to_string(),
             permissions,
             created_unix,
         };
@@ -244,6 +274,14 @@ impl TokenStore {
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
     }
+}
+
+/// Whether `install` is a well-formed installation id: 32 to 64 lowercase hex characters, the
+/// shape `generate_install_id` mints. The id is not a credential, but a bounded alphabet keeps a
+/// hand-written or truncated value from silently failing to match its earlier row.
+#[must_use]
+pub fn install_id_is_valid(install: &str) -> bool {
+    (32..=64).contains(&install.len()) && install.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 #[cfg(test)]
@@ -328,6 +366,90 @@ mod tests {
             store.issue("ABCD".repeat(8), "phone", Permissions::all(), 1).is_err(),
             "uppercase is not our token form"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pairing again from the same installation replaces its credential; another installation's
+    /// row is untouched, and the revocation is on disk before the answer is sent.
+    #[test]
+    fn re_pairing_an_installation_revokes_its_previous_token_and_keeps_others() {
+        let dir = std::env::temp_dir().join(format!("sortlens-tokens-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote-tokens.json");
+        let install = "0123456789abcdef".repeat(2);
+        let other_install = "fedcba9876543210".repeat(2);
+        let first = "1111".repeat(8);
+        let second = "2222".repeat(8);
+        let tablet = "3333".repeat(8);
+        {
+            let mut store = TokenStore::load(&path).unwrap();
+            store
+                .issue_for_install(first.clone(), "phone", &install, Permissions::all(), 100)
+                .unwrap();
+            let issued = store
+                .issue_for_install(second.clone(), "phone", &install, Permissions::all(), 200)
+                .unwrap();
+            assert_eq!(issued.install, install, "the row remembers its installation");
+            assert!(store.find(&first).is_none(), "the stale credential is gone");
+            assert!(store.find(&second).is_some());
+            assert_eq!(store.len(), 1, "one phone keeps one row, not one per pairing");
+            store
+                .issue_for_install(tablet.clone(), "tablet", &other_install, Permissions::all(), 300)
+                .unwrap();
+            assert_eq!(store.len(), 2, "another installation is not revoked");
+            assert!(store.find(&second).is_some());
+        }
+        let reloaded = TokenStore::load(&path).unwrap();
+        assert!(reloaded.find(&first).is_none(), "the replacement was saved, not only remembered");
+        assert!(reloaded.find(&second).is_some());
+        assert!(reloaded.find(&tablet).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A token file written before the installation field existed still loads; the missing field
+    /// is empty, and the store can save the file back without inventing an installation.
+    #[test]
+    fn a_token_file_from_before_installations_still_loads() {
+        let dir = std::env::temp_dir().join(format!("sortlens-tokens-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote-tokens.json");
+        let token = "ab".repeat(32);
+        let text = format!(
+            r#"{{"schema":1,"tokens":[{{"token":"{token}","device":"phone","permissions":{{"read":true,"upload":false,"annotate":false,"cull":false}},"created_unix":5}}]}}"#
+        );
+        std::fs::write(&path, text).unwrap();
+        let store = TokenStore::load(&path).unwrap();
+        let row = store.find(&token).expect("the legacy row is paired");
+        assert!(row.install.is_empty(), "a file from before the field has no installation");
+        store.save().unwrap();
+        let reloaded = TokenStore::load(&path).unwrap();
+        assert!(reloaded.find(&token).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The installation id is a bounded alphabet, so a truncated or pasted value is refused
+    /// instead of quietly never matching the row it belongs to.
+    #[test]
+    fn a_malformed_installation_id_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sortlens-tokens-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = TokenStore::load(dir.join("remote-tokens.json")).unwrap();
+        let token = "cd".repeat(32);
+        assert!(
+            store
+                .issue_for_install(token.clone(), "phone", "not-an-installation-id", Permissions::all(), 1)
+                .is_err()
+        );
+        assert!(
+            store
+                .issue_for_install(token, "phone", &"A".repeat(32), Permissions::all(), 1)
+                .is_err(),
+            "uppercase is not the id form"
+        );
+        assert!(store.is_empty(), "a refused pairing writes no row");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

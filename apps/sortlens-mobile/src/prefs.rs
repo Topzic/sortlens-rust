@@ -30,6 +30,11 @@ pub struct PhonePrefs {
     pub library: Library,
     /// The link to a paired desktop, if there is one.
     pub desktop: DesktopPrefs,
+    /// A random, non-secret id for this app installation. The phone sends it when it pairs, so
+    /// pairing again revokes the token this installation held before. Empty in a file from an
+    /// older build and filled on the next launch; it names an installation, never a person.
+    #[serde(default)]
+    pub install: String,
     /// What the search screen remembers between launches.
     pub search: Search,
 }
@@ -177,6 +182,31 @@ impl PhonePrefs {
             .columns
             .and_then(|columns| sortlens_ui::phone_grid_step(usize::from(columns)));
     }
+}
+
+/// The installation id this phone pairs with, minted once and kept in the settings document.
+///
+/// It is not a credential: the bearer token stays in the platform vault. The id lets the server
+/// recognise a re-pairing from the same installation and drop the token that installation used
+/// before, so a reinstall does not leave an orphaned credential alive. A host whose random
+/// source fails gets an empty id and keeps the older pairing behaviour rather than refusing to
+/// open.
+pub(crate) fn ensure_install(store: &mut SettingsStore<PhonePrefs>) -> String {
+    let existing = store.get().install.clone();
+    if !existing.is_empty() {
+        return existing;
+    }
+    let Ok(entropy) = sortlens_remote::pairing::os_entropy() else {
+        return String::new();
+    };
+    let install = sortlens_remote::pairing::generate_install_id(&entropy);
+    store.update(|prefs| prefs.install = install.clone());
+    // A pairing that sends an id the document did not keep would revoke nothing on the next
+    // launch; an unwritable document keeps the older, id-less behaviour instead.
+    if store.flush().is_err() {
+        return String::new();
+    }
+    install
 }
 
 /// Keep the phone's recent searches in the settings file, the way [`PhonePrefs::apply`] reads
@@ -528,5 +558,23 @@ mod tests {
             applied(&reopened).recent_searches.is_empty(),
             "and a relaunch opens on the empty page"
         );
+    }
+
+    /// The installation id is minted once, is on the documented alphabet, is kept in the
+    /// settings document rather than the vault, and survives a relaunch so a re-pair matches.
+    #[test]
+    fn the_installation_id_is_minted_once_and_survives_a_relaunch() {
+        let fixture = Fixture::new("phone-settings-install");
+        let (mut store, _) = open(fixture.root());
+        let first = ensure_install(&mut store);
+        assert_eq!(first.len(), 32, "128 bits, the width generate_install_id documents");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_eq!(store.get().install, first, "the document holds the id");
+
+        let (mut reopened, report) = open(fixture.root());
+        assert!(!report.has_problems());
+        assert_eq!(ensure_install(&mut reopened), first, "a relaunch keeps the installation");
+        let text = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
+        assert!(text.contains(&first), "the non-secret id is allowed in the settings file");
     }
 }

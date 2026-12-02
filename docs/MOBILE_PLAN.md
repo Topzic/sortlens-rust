@@ -2438,6 +2438,42 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     Next: the on-device pairing pass, then the Keystore bridge, and then M8's remaining threat-model items
     (revocation tests, discovery, deployment limits) before any claim of secure access from an untrusted
     network; plain HTTP stays the default and LAN binding stays unsafe Internet access.
+  - **Progress (2026-12-01, M8's re-pairing revocation): pairing again from the same installation replaces its old token instead of leaving an orphan.**
+    The previous entries' "revocation after re-pairing" item, taken as the unblocked M8 slice: both physical
+    iPhones report `unavailable`, so the on-device pass still needs a person at a phone, and Android's
+    Keystore bridge is a separate platform slice; this item was independent of both. `crates/remote/src/pairing.rs`
+    mints `generate_install_id` — 128 bits of OS entropy as 32 lowercase hex, documented as an installation
+    label rather than a credential. `DeviceToken` gains an optional `install` (`default` on load and omitted
+    when empty on save, so a schema-1 token file from the previous build still opens).
+    `TokenStore::issue_for_install` drops every row for that installation except the exact token being
+    re-issued and saves once, so the revocation is on disk before the pairing answer; `issue` keeps its old
+    signature for callers that have no installation. `apps/sortlens-server/src/api.rs`'s `/pair` reads and
+    validates `install` (400 for anything but 32–64 lowercase hex), passes it to the store, and still accepts
+    an older caller that sends no field. `crates/remote/src/client.rs` adds `pair_request_with_install` and
+    `Client::pair_with_install`, omitting the field when empty. The phone keeps the id as a top-level,
+    non-secret `PhonePrefs::install`; `prefs::ensure_install` mints it once and flushes the document,
+    `DesktopLink::with_install` carries it, and every pairing now sends it.
+    Tests: red first — the server test failed against the old `/pair` because the first token still answered
+    after the second pairing. `a_re_paired_installation_loses_its_old_token` pairs the same installation twice
+    against a real server and proves the old token is 401 `unknown token` on both `/api` and `/thumb`, the
+    new token reads, a second installation keeps its row, a malformed id is 400, and `remote-tokens.json`
+    holds one row per installation with no old token. `re_pairing_an_installation_revokes_its_previous_token_and_keeps_others`,
+    `a_token_file_from_before_installations_still_loads`, `a_malformed_installation_id_is_refused`,
+    `an_installation_pairing_request_carries_its_id_only_when_there_is_one`,
+    `pairing_with_an_installation_sends_it_and_keeps_the_token`, `the_pairing_material_is_drawn_from_the_operating_system`
+    (the id's 32-hex shape), `the_installation_id_is_minted_once_and_survives_a_relaunch`, and
+    `a_pairing_request_carries_the_installation_id` (the phone's actual wire body through a capturing fake
+    server) cover the rest. Gates: the red-then-green `cargo test -p sortlens-remote -p sortlens-mobile
+    -p sortlens-server` (87 phone, 46 remote, 5 server unit, 6 client, 6 loopback and 5 TLS tests),
+    `cargo fmt --all -- --check`, `cargo clippy -p sortlens-mobile --all-targets -- -D warnings`, the full
+    `cargo xtask ci` (workspace clippy with `-D warnings`, workspace tests, and the layering, roots, assets,
+    fonts, version, attribution, a11y, docs, templates and workflows checks) and `cargo xtask mobile`
+    (Android and iOS checks) all exit 0.
+    **Still open:** the on-device pass over a `--tls` desktop, Android's Keystore bridge, server discovery,
+    deployment limits, and the login and People screens, which follow those items. Next: Android's Keystore
+    bridge, then server discovery and deployment limits, unless a person and an unlocked paired phone become
+    available for the on-device pass first.
+
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2534,12 +2570,16 @@ now draw from the operating system's CSPRNG, a failing source refuses to pair, a
 longer stops at the first wrong digit. **M8's transport and server identity landed 2026-12-01** (the
 newest M8 progress above): a `--tls` server mints one P-256 identity beside the library, prints its
 SHA-256, and serves TLS 1.3, and the shared client refuses any certificate but the pinned one before a
-request is written; plain HTTP remains the default. **The phone's half of M8 landed 2026-12-01** (the newest
-M8 progress above): the pairing form takes the printed fingerprint, the platform vault stores it beside the
+request is written; plain HTTP remains the default. **The phone's half of M8 landed 2026-12-01** (an M8
+progress above): the pairing form takes the printed fingerprint, the platform vault stores it beside the
 token, and `DesktopLink` is TLS-only once it holds one, for pairing, the connection test and every upload.
-The remote client, login and People screens wait on M8's remaining threat-model items (server discovery,
-revocation after re-pairing, deployment limits) and on the on-device pass, not on the storage or the wire.
-Next: the on-device pairing pass, then Android's Keystore bridge, then those M8 items.
+**M8's re-pairing revocation landed 2026-12-01** (the newest M8 progress above): the phone pairs with a
+random installation id, and the server drops that installation's previous token before it answers, so
+pairing again replaces the old credential instead of leaving it valid; other installations keep their
+rows. The remote client, login and People screens wait on M8's remaining threat-model items (server
+discovery, deployment limits) and on the on-device pass, not on the storage, the wire or revocation.
+Next: Android's Keystore bridge, then server discovery and deployment limits, unless a person and an
+unlocked paired phone become available for the on-device pass first.
 Still owed inside M4/M6/M7 is the on-device pass. The paired iPhone 15 is now reported
 `available (paired)` by `xcrun devicectl`, so the earlier blocker is gone; the pass still needs a
 person at the phone, and no tick has taken it. `cargo xtask mobile android` also passed once

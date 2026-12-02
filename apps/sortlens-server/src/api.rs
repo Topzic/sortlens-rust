@@ -135,6 +135,13 @@ impl Server {
         };
         let code = args.get("code").and_then(Value::as_str).unwrap_or("");
         let device = args.get("device").and_then(Value::as_str).unwrap_or("device");
+        // A phone states the installation it is pairing from, so a re-pair can replace that
+        // installation's previous credential instead of leaving it valid. Older callers send
+        // no field and keep the plain behaviour.
+        let install = args.get("install").and_then(Value::as_str).unwrap_or("").trim();
+        if !install.is_empty() && !sortlens_remote::tokens::install_id_is_valid(install) {
+            return bad_request("an installation id is 32 to 64 lowercase hex characters".to_string());
+        }
         // Draw the token's material before redeeming, so a host without a working random
         // source refuses to pair without spending the code.
         let entropy = match sortlens_remote::pairing::os_entropy() {
@@ -161,7 +168,7 @@ impl Server {
         // The token draws 256 bits from the operating system's CSPRNG; the code itself is
         // only a human carrier and is never part of the token.
         let token = sortlens_remote::pairing::generate_token(&entropy);
-        match self.tokens.issue(token.clone(), device, self.grants, now_unix) {
+        match self.tokens.issue_for_install(token.clone(), device, install, self.grants, now_unix) {
             Ok(issued) => Response::json(
                 200,
                 json!({

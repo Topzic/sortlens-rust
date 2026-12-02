@@ -177,6 +177,70 @@ fn a_device_pairs_holds_the_library_in_memory_and_annotates() {
     assert_eq!(reopened.photo(sortlens_core::PhotoId(1)).expect("photo").rating, 5);
 }
 
+/// The snapshot string opened as the engine the phone holds, for a count assertion.
+fn held_total(snapshot: &str) -> usize {
+    Engine::open_memory(Some(snapshot))
+        .expect("the snapshot opens")
+        .page(&Filter::default(), Sort::Natural, 0, 10)
+        .total
+}
+
+/// Pairing again from the same installation replaces its credential: the old token is refused
+/// on every route, the new one works, another installation keeps its own row, and the token file
+/// holds no stale credential.
+#[test]
+fn a_re_paired_installation_loses_its_old_token() {
+    let library = Library::build("client-repair");
+    let server = Server::spawn(&library, &["--code", "864209"]);
+    let install = "0123456789abcdef".repeat(2);
+    let other_install = "fedcba9876543210".repeat(2);
+
+    let mut phone = server.device();
+    phone.pair_with_install(&server.code, "phone", &install).expect("first pairing");
+    let old_token = phone.token().expect("the first token").to_string();
+    assert_eq!(held_total(&phone.snapshot().expect("the first token reads")), 2);
+
+    // The same installation pairs again; the server hands back a different credential.
+    let mut again = server.device();
+    again.pair_with_install(&server.code, "phone", &install).expect("a re-pairing");
+    let new_token = again.token().expect("the new token").to_string();
+    assert_ne!(old_token, new_token, "a re-pairing mints a fresh credential");
+
+    // The old credential is dead on the routes, not just ignored by /api.
+    let mut stale = Client::paired(old_token.clone(), TcpTransport::new(&server.addr));
+    let error = stale.snapshot().expect_err("the old token is refused");
+    assert!(error.to_string().contains("401"), "the refusal names the status: {error}");
+    assert!(error.to_string().contains("unknown token"), "the refusal names the reason: {error}");
+    let error = stale
+        .thumbnail(sortlens_core::PhotoId(1), 64)
+        .expect_err("the old token cannot read pixels either");
+    assert!(error.to_string().contains("401"), "{error}");
+
+    // The new credential holds the library, and a different installation is a separate row.
+    assert_eq!(held_total(&again.snapshot().expect("the new token reads")), 2);
+    let mut tablet = server.device();
+    tablet
+        .pair_with_install(&server.code, "tablet", &other_install)
+        .expect("another installation pairs");
+    assert_eq!(held_total(&again.snapshot().expect("the phone survives the tablet")), 2);
+    assert_eq!(held_total(&tablet.snapshot().expect("the tablet reads")), 2);
+
+    // A malformed installation id is refused as a bad request and pairs nothing.
+    let mut invalid = server.device();
+    let error = invalid
+        .pair_with_install(&server.code, "phone", "not-an-installation-id")
+        .expect_err("a bad installation id is refused");
+    assert!(error.to_string().contains("400"), "the refusal names the status: {error}");
+    assert!(invalid.token().is_none(), "a refused pairing stores no token");
+
+    // The store on disk has one row per installation, and the orphan is gone.
+    let text = std::fs::read_to_string(library.library.join("remote-tokens.json")).expect("the token file");
+    assert!(!text.contains(&old_token), "the replaced token was removed from disk");
+    assert!(text.contains(&new_token), "the new token is on disk");
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the token file is JSON");
+    assert_eq!(file["tokens"].as_array().expect("rows").len(), 2, "one row per installation");
+}
+
 /// The snapshot is scoped: a token without `read` cannot hold the library.
 #[test]
 fn a_token_without_read_cannot_pull_the_snapshot() {

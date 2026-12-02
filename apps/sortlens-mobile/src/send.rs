@@ -71,6 +71,9 @@ pub struct DesktopLink {
     port: u16,
     token: Option<String>,
     device: String,
+    /// A random, non-secret id for this app installation, sent with a pairing so the server can
+    /// revoke the token an earlier pairing from the same installation left behind.
+    install: String,
     /// The desktop's pinned certificate fingerprint: with one, every request is TLS and a
     /// different certificate is refused mid-handshake. Without one the link is the plain HTTP
     /// wire an unpaired desktop serves.
@@ -96,6 +99,7 @@ impl DesktopLink {
             port,
             token: (!token.is_empty()).then(|| token.to_owned()),
             device: device.to_owned(),
+            install: String::new(),
             pin: None,
             queue: None,
             pairing: None,
@@ -111,6 +115,20 @@ impl DesktopLink {
     pub fn with_pin(mut self, pin: Option<Pin>) -> Self {
         self.pin = pin;
         self
+    }
+
+    /// Give the link this installation's id, so a pairing can replace the token an earlier
+    /// pairing from the same installation left on the server.
+    #[must_use]
+    pub fn with_install(mut self, install: impl Into<String>) -> Self {
+        self.install = install.into();
+        self
+    }
+
+    /// The installation id this link pairs with, for the settings document and tests.
+    #[must_use]
+    pub fn install(&self) -> &str {
+        &self.install
     }
 
     /// The fingerprint the link trusts, for the vault to keep beside the token.
@@ -138,9 +156,10 @@ impl DesktopLink {
         let address = host.to_owned();
         let worker_host = address.clone();
         let code = code.to_owned();
+        let install = self.install.clone();
         let spawned = std::thread::Builder::new().name("sortlens-pair".into()).spawn(move || {
             let mut client = Client::new(Wire::new(format!("{worker_host}:{port}"), pin));
-            let result = match client.pair(&code, DEVICE) {
+            let result = match client.pair_with_install(&code, DEVICE, &install) {
                 Ok(()) => Ok((
                     client.token().unwrap_or_default().to_owned(),
                     client.device().unwrap_or(DEVICE).to_owned(),
@@ -698,6 +717,75 @@ mod tests {
         assert!(link.surface().paired);
         assert!(!link.pairing(), "the answer ends the attempt");
         assert!(link.poll_pair().is_none(), "the answer is read once");
+    }
+
+    /// A server that pairs one client and keeps the request body, so a test can read what the
+    /// phone actually sent.
+    fn fake_pair_server_capturing_body() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the pairing port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = captured.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a pairing client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let length = String::from_utf8_lossy(&head)
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("Content-Length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the request body");
+            if let Ok(mut slot) = shared.lock() {
+                *slot = body;
+            }
+            let answer = "{\"ok\":true,\"token\":\"tok-install\",\"device\":\"phone\"}";
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            stream.write_all(response.as_bytes()).expect("the answer");
+        });
+        (addr, captured, handle)
+    }
+
+    /// Pairing from the phone names its installation on the wire, so the server can replace the
+    /// token an earlier pairing from this installation left behind.
+    #[test]
+    fn a_pairing_request_carries_the_installation_id() {
+        let install = "0123456789abcdef".repeat(2);
+        let (addr, body, server) = fake_pair_server_capturing_body();
+        let mut link = DesktopLink::open("", 0, "", "").with_install(install.clone());
+        assert_eq!(link.install(), install, "the link keeps the id it was opened with");
+        link.pair(&addr.ip().to_string(), addr.port(), "448821", None);
+        let mut answer = None;
+        for _ in 0..20_000 {
+            if let Some(result) = link.poll_pair() {
+                answer = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        answer.expect("the pairing answers").expect("the fake server pairs it");
+        server.join().expect("the fake server finishes");
+        let body = body.lock().expect("the captured body").clone();
+        let request: serde_json::Value = serde_json::from_slice(&body).expect("a JSON pairing body");
+        assert_eq!(request["install"], install, "the phone tells the server which installation it is");
+        assert_eq!(request["device"], DEVICE);
     }
 
     /// The link's config is what a settings document needs to reopen the pairing, and Forget

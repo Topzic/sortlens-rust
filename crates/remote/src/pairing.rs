@@ -149,6 +149,21 @@ pub fn generate_token(entropy: &[u8]) -> String {
     sortlens_ai::sha256::to_hex(&sortlens_ai::sha256::digest(entropy))
 }
 
+/// A random, non-secret id for one app installation: 32 lowercase hex characters (128 bits) from
+/// the OS draw. A phone sends it when it pairs, so pairing again revokes the token that
+/// installation held before; it identifies an installation, never a person or a library.
+#[must_use]
+pub fn generate_install_id(entropy: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = sortlens_ai::sha256::digest(entropy);
+    let mut id = String::with_capacity(32);
+    for byte in &digest[..16] {
+        id.push(HEX[usize::from(byte >> 4)] as char);
+        id.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    id
+}
+
 /// Validate a server-pinned pairing code argument.
 pub fn validate_pinned(code: &str) -> Result<()> {
     if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
@@ -208,6 +223,10 @@ mod tests {
             generate_token(&second),
             "two draws must not mint the same bearer token"
         );
+        let install = generate_install_id(&first);
+        assert_eq!(install.len(), 32, "an installation id is 128 bits, not a bearer token");
+        assert!(install.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(generate_install_id(&first), generate_install_id(&second));
     }
 
     #[test]
