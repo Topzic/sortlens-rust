@@ -2338,6 +2338,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     received count, paints "Waiting for the desktop — attempt n of m…" in Settings → Send to desktop with Stop
     still offered, and ends the run with one reason only when the retries are spent; a server identity that is
     not the pinned certificate is refused at once and never retried (2026-12-01; `MOBILE_PLAN.md`, M8).
+    A paired phone can now read the desktop's catalogue a page at a time — `library.page` through the
+    allow-list under the token's `read` scope, the rows a grid needs with the whole filtered total beside
+    them, one worker thread and one read at a time, an answer for another offset refused, and a refusal
+    carried as a sentence instead of an empty library — though no phone screen paints those rows or asks
+    for their thumbnails yet (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

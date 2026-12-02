@@ -177,6 +177,35 @@ fn a_device_pairs_holds_the_library_in_memory_and_annotates() {
     assert_eq!(reopened.photo(sortlens_core::PhotoId(1)).expect("photo").rating, 5);
 }
 
+/// The phone reads the desktop's library a page at a time over the real server: the total is
+/// the whole filtered library, each page names its own offset, and the last page names no next
+/// (M8's paged remote library).
+#[test]
+fn a_paired_device_reads_the_library_a_page_at_a_time() {
+    let library = Library::build("client-page");
+    let server = Server::spawn(&library, &["--code", "135790"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+
+    let first = device.page(0, 1).expect("the first page");
+    assert_eq!(first.total, 2, "the total is the whole library, not the window");
+    assert_eq!(first.offset, 0);
+    assert_eq!(first.photos.len(), 1);
+    assert!(!first.photos[0].name.is_empty(), "a cell a screen can label");
+
+    let next = first.next_offset().expect("the library holds a second page");
+    let second = device.page(next, 1).expect("the second page");
+    assert_eq!(second.offset, next);
+    assert_eq!(second.photos.len(), 1);
+    assert_ne!(first.photos[0].id, second.photos[0].id, "two windows, two photographs");
+    assert_eq!(second.next_offset(), None, "the last page names no next");
+
+    // A window past the end is an empty page with the true total, not a refusal: a scroll that
+    // outran a shrinking library must not read as an error.
+    let past = device.page(99, 10).expect("a page past the end answers");
+    assert_eq!((past.total, past.photos.len()), (2, 0));
+}
+
 /// The snapshot string opened as the engine the phone holds, for a count assertion.
 fn held_total(snapshot: &str) -> usize {
     Engine::open_memory(Some(snapshot))

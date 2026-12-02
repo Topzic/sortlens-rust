@@ -2594,6 +2594,27 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     port and `sha256:…`, nothing paired and nothing stored); `the_send_section_finds_a_desktop_and_fills_the_form_from_it`
     (the shell: the button hands `Action::SendDiscover`, the looking sentence, the row fills address, port and
     digest, no `SendPair`, and the no-answer sentence).
+   - **Progress (2026-12-02, M8's remote paging): the phone reads the paired desktop's library a page at a time.**
+     The previous entry's next step, and M8's "paged remote library": every phone call so far was pairing,
+     a health test or an upload, so a paired phone still could not read a single row of the library it was
+     paired with. `crates/remote/src/client.rs` gained `RemotePhoto`/`RemotePage`, `page_from_result` (a
+     result with no total, no offset, no photographs, or a photograph with no id is a typed refusal, because
+     a phone that dropped a row would print a count its grid does not have), `page_answer`, `Client::page`,
+     and `MAX_PAGE = 512`: the engine's `library.page` clamps no limit, so the client that carries a page over
+     a network is the one that bounds it. The rows are the wire's own catalogue rows (id, name, width, height,
+     size, rating, flag) and the call is the allow-listed `library.page` under the token's `read` scope, not a
+     second API. `apps/sortlens-mobile/src/send.rs` gained `Shelf`, `DesktopLink::read_page`/`poll_page`/
+     `page`/`page_error`/`reading_page`/`page_read`: the read runs on its own thread over the wire the pairing
+     made (address, token, pinned certificate), one read at a time, and an answer whose offset is not the one
+     asked for is refused rather than allowed to move under a finger. `forget` clears the page with the token,
+     so a later pairing cannot paint the old desktop's rows. Tests: `a_page_of_the_desktop_library_reads_into_rows_a_phone_can_paint`,
+     `a_page_with_an_unreadable_photograph_is_refused`, `a_paired_device_reads_the_library_a_page_at_a_time`
+     (`apps/sortlens-server/tests/client.rs`: the real server, one row a page, the next offset walked, a window
+     past the end empty with the true total), `the_phone_reads_a_page_of_the_desktops_library` (the link's
+     worker against a stub desktop: `library.page` on the wire, 2 of 412 held) and
+     `a_refused_page_is_a_sentence_not_an_empty_library`. No screen paints the page yet: the phone's browse
+     surface and its thumbnails are the next rung, and they are the last thing between M8's wire and a remote
+     library a person can see.
   - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2706,11 +2727,18 @@ never a credential. **M8's reconnect landed 2026-12-01** (the newest M8 progress
 its desktop waits (four more tries, 500 ms doubling to 8 s), retries the same photograph under the same transfer
 id so the upload resumes from the server's received count, paints which attempt it is waiting for, and only then
 ends the run with one reason; a certificate that is not the pinned one is still refused at once, never retried.
-The remote client, login and People screens now wait only on M8's DNS/NAT behaviour and on the on-device pass,
-not on the storage, the wire, revocation, deployment, discovery or reconnect.
-Next: the on-device discovery pass when a person and an unlocked paired phone are available, otherwise DNS/NAT
-behaviour for a desktop reached from a second network; background sending and Android's Keystore bridge follow
-only after their host decisions — there is no Java/Kotlin layer in this repo to land a JNI bridge in.
+**M8's remote paging landed 2026-12-02** (the newest M8 progress above): a paired phone now reads the desktop's
+catalogue a page at a time — `library.page` under the token's `read` scope, the rows a grid needs, the whole
+filtered total beside them, one worker thread and one read at a time — and a refusal is a sentence rather than an
+empty library. What is still missing from M8 is the *screen*: nothing paints those rows yet, and their boxes
+travel over `GET /thumb/<id>/<edge>`, which no phone surface asks for today. The remote client, login and People
+screens now wait only on M8's DNS/NAT behaviour, that browse surface and the on-device pass,
+not on the storage, the wire, revocation, deployment, discovery, reconnect or paging.
+Next: the page's screen and its bounded thumbnail cache — a remote browse surface that says which source it is
+reading and lets one be chosen (M8's "explicit user-controlled source selection") — then the on-device discovery
+pass when a person and an unlocked paired phone are available, otherwise DNS/NAT behaviour for a desktop reached
+from a second network; background sending and Android's Keystore bridge follow only after their host decisions —
+there is no Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

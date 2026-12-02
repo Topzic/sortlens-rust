@@ -12,6 +12,10 @@ use std::fmt;
 
 use crate::tls::TlsTransport;
 
+/// The most photographs one `library.page` call may carry. The engine holds no ceiling of its
+/// own, so the client that carries a page over a network is the one that bounds it (M8).
+pub const MAX_PAGE: usize = 512;
+
 /// Why a client call failed.
 #[derive(Debug)]
 pub enum ClientError {
@@ -468,6 +472,13 @@ impl<T: Transport> Client<T> {
         snapshot_from_result(&self.call("library.snapshot", &json!({}))?)
     }
 
+    /// One page of the desktop's library (M8's paged remote library): `library.page` under
+    /// the paired token's `read` scope. The limit is bounded here as well as on the server, so
+    /// a phone that asks for everything still reads a page it can paint.
+    pub fn page(&mut self, offset: usize, limit: usize) -> Result<RemotePage, ClientError> {
+        page_from_result(&self.call("library.page", &json!({ "offset": offset, "limit": limit.clamp(1, MAX_PAGE) }))?)
+    }
+
     /// One photograph's thumbnail as PNG bytes: `GET /thumb/<id>/<edge>` under the paired
     /// token's `read` scope. The server bounds the edge; a refusal here names its range.
     /// The bytes are what an egui `Image` decodes, and nothing on the wire is a second format.
@@ -695,6 +706,94 @@ pub(crate) fn upload_headers(item: &UploadItem, id: &str, sha: Option<&str>, tok
     headers
 }
 
+/// One photograph as the server's catalogue lists it (M8's remote library).
+///
+/// Deliberately narrower than the catalog's whole `Photo`: the wire carries what a phone's grid
+/// and viewer paint — the id it asks the thumbnail route with, the name, the pixels, the file's
+/// size and the review state — and none of the machine's paths a remote device has no use for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePhoto {
+    /// The id a thumbnail request names.
+    pub id: sortlens_core::PhotoId,
+    /// The file's name, for the cell's label and the screen reader.
+    pub name: String,
+    /// Pixel width, zero until the desktop's scan read the file's metadata.
+    pub width: u32,
+    /// Pixel height, zero until the desktop's scan read the file's metadata.
+    pub height: u32,
+    /// Size in bytes.
+    pub size: u64,
+    /// Stars, 0–5.
+    pub rating: u8,
+    /// The pick or reject mark, as the wire spells it (`"none"`, `"pick"`, `"reject"`).
+    pub flag: String,
+}
+
+/// One page of the desktop's library: the photographs in this window and how many the whole
+/// filtered library holds, so the phone can say `3 of 412` without walking every page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePage {
+    /// The photographs in this window, in the server's order.
+    pub photos: Vec<RemotePhoto>,
+    /// How many photographs match the same filter in total.
+    pub total: usize,
+    /// The offset this window starts at.
+    pub offset: usize,
+}
+
+impl RemotePage {
+    /// Offset of the next page, if the library holds one.
+    #[must_use]
+    pub fn next_offset(&self) -> Option<usize> {
+        let end = self.offset + self.photos.len();
+        (end < self.total && !self.photos.is_empty()).then_some(end)
+    }
+}
+
+/// Interpret the answer to a `library.page` call.
+pub fn page_answer(response: Response) -> Result<RemotePage, ClientError> {
+    page_from_result(&call_answer(response)?)
+}
+
+/// Read a `library.page` result into a page. A photograph the answer cannot read is a refusal
+/// of the whole page rather than a cell that silently vanishes: a phone that dropped a row would
+/// print a count the grid does not have.
+pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
+    let refused = |message: &str| ClientError::Server {
+        status: 200,
+        message: message.to_string(),
+    };
+    let read_u64 = |photo: &Value, key: &str| photo.get(key).and_then(Value::as_u64);
+    let total = read_u64(result, "total").ok_or_else(|| refused("the page answer carried no total"))? as usize;
+    let offset = read_u64(result, "offset").ok_or_else(|| refused("the page answer carried no offset"))? as usize;
+    let photos = result
+        .get("photos")
+        .and_then(Value::as_array)
+        .ok_or_else(|| refused("the page answer carried no photographs"))?;
+    let mut rows = Vec::with_capacity(photos.len());
+    for photo in photos {
+        let id = read_u64(photo, "id").ok_or_else(|| refused("a photograph in the page carried no id"))?;
+        let name = photo.get("name").and_then(Value::as_str).unwrap_or_default();
+        let size = read_u64(photo, "size").unwrap_or(0);
+        let rating = u8::try_from(read_u64(photo, "rating").unwrap_or(0).min(5)).unwrap_or(0);
+        let flag = photo.get("flag").and_then(Value::as_str).unwrap_or("none").to_string();
+        rows.push(RemotePhoto {
+            id: sortlens_core::PhotoId(id),
+            name: name.to_string(),
+            width: u32::try_from(read_u64(photo, "width").unwrap_or(0)).unwrap_or(0),
+            height: u32::try_from(read_u64(photo, "height").unwrap_or(0)).unwrap_or(0),
+            size,
+            rating,
+            flag,
+        });
+    }
+    Ok(RemotePage {
+        photos: rows,
+        total,
+        offset,
+    })
+}
+
 /// The server's error shape, as a typed failure.
 fn server_error(status: u16, body: &Value) -> ClientError {
     ClientError::Server {
@@ -759,6 +858,64 @@ mod tests {
         assert_eq!(chunk_ranges(4_000, 4_000), vec![(0, 3_999)]);
         // A one-byte file is one range, never empty and never start-end reversed.
         assert_eq!(chunk_ranges(1, 512), vec![(0, 0)]);
+    }
+
+    /// A page of the desktop's library reads into rows a phone can paint, and a row it cannot
+    /// read refuses the page rather than vanishing from a count (M8's remote library).
+    #[test]
+    fn a_page_of_the_desktop_library_reads_into_rows_a_phone_can_paint() {
+        let answer = json!({
+            "ok": true,
+            "result": {
+                "total": 412,
+                "offset": 2,
+                "sort": "natural",
+                "photos": [
+                    {
+                        "id": 7,
+                        "name": "IMG_0007.jpg",
+                        "width": 4032,
+                        "height": 3024,
+                        "size": 4_800_000,
+                        "rating": 3,
+                        "flag": "pick"
+                    },
+                    { "id": 9, "name": "IMG_0009.heic" }
+                ]
+            }
+        });
+        let response = Response {
+            status: 200,
+            body: answer.to_string().into_bytes(),
+        };
+        let page = page_answer(response).expect("the page reads");
+        assert_eq!(page.total, 412, "the whole filtered library, not the window");
+        assert_eq!(page.offset, 2);
+        assert_eq!(page.photos.len(), 2);
+        assert_eq!(page.photos[0].id, sortlens_core::PhotoId(7));
+        assert_eq!(page.photos[0].name, "IMG_0007.jpg");
+        assert_eq!((page.photos[0].width, page.photos[0].height), (4032, 3024));
+        assert_eq!(page.photos[0].rating, 3);
+        assert_eq!(page.photos[0].flag, "pick");
+        assert_eq!(page.photos[1].name, "IMG_0009.heic");
+        assert_eq!(page.photos[1].flag, "none", "a missing flag is no mark, not a refusal");
+        assert_eq!(page.next_offset(), Some(4), "the window's end, not the offset plus one");
+    }
+
+    /// A photograph the answer cannot identify refuses the page: a phone that dropped the row
+    /// would print a count the grid does not have.
+    #[test]
+    fn a_page_with_an_unreadable_photograph_is_refused() {
+        let answer = json!({
+            "ok": true,
+            "result": { "total": 2, "offset": 0, "photos": [{ "id": 7, "name": "a.jpg" }, { "name": "b.jpg" }] }
+        });
+        let response = Response {
+            status: 200,
+            body: answer.to_string().into_bytes(),
+        };
+        let error = page_answer(response).expect_err("no id, no page");
+        assert!(error.to_string().contains("no id"), "the refusal names the missing field: {error}");
     }
 
     /// A `409` is an instruction, not a failure: it names where the server's copy ends.

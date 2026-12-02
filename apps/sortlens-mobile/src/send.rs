@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use sortlens_core::PhotoId;
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, Wire};
+use sortlens_remote::client::{Client, RemotePage, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
@@ -59,6 +59,16 @@ struct Discover {
     answer: Arc<Mutex<Option<Vec<Found>>>>,
 }
 
+/// One read of the paired desktop's library in flight (M8's remote library): the page it asked
+/// for and the worker's answer slot. The read is the phone's first remote browse, and it takes
+/// the wire the pairing made — the same address, token and pinned certificate — so a browse
+/// cannot be a second, unpinned connection.
+struct Shelf {
+    /// The offset the request asked to start at, so the answer can be checked against it.
+    offset: usize,
+    answer: Arc<Mutex<Option<Result<RemotePage, String>>>>,
+}
+
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
 /// [`Pin::parse`] stays the authority the wire uses, so a value that passes here cannot fail
@@ -96,6 +106,16 @@ pub struct DesktopLink {
     discovering: Option<Discover>,
     /// The desktops the last scan heard, in the order they answered.
     found: Vec<Found>,
+    /// The read of the desktop's library in flight, if there is one.
+    shelf: Option<Shelf>,
+    /// The page of the desktop's library the last read landed: what the phone's browse screen
+    /// will paint, and the proof it holds a page rather than a promise.
+    page: Option<RemotePage>,
+    /// Why the last read failed, as one sentence. A refusal is a state the screen says out loud,
+    /// never an empty page that reads as "the desktop holds nothing".
+    page_error: Option<String>,
+    /// A page has been asked for and answered at least once.
+    page_read: bool,
     /// A scan has finished, so the section may say that nothing answered.
     discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
@@ -120,6 +140,10 @@ impl DesktopLink {
             check: None,
             discovering: None,
             found: Vec::new(),
+            shelf: None,
+            page: None,
+            page_error: None,
+            page_read: false,
             discovery_ran: false,
             check_last: None,
             last: None,
@@ -352,6 +376,90 @@ impl DesktopLink {
         self.discovering.is_some()
     }
 
+    /// Read one page of the paired desktop's library (M8's remote library, the paging rung).
+    ///
+    /// This is the first call that is not about pairing or sending: the wire is the one the
+    /// pairing made — the token, the address and the pinned certificate — and the catalogue's
+    /// own `library.page` answers it, so the phone reads the same library the desktop's grid
+    /// paints. The read runs on its own thread and is polled, like every other worker here, and
+    /// one read at a time keeps a screen that asks every frame from queueing threads.
+    pub fn read_page(&mut self, offset: usize, limit: usize) {
+        if self.shelf.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<RemotePage, String>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-page".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let result = client.page(offset, limit).map_err(|error| error.to_string());
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.shelf = Some(Shelf { offset, answer });
+    }
+
+    /// Take the page the last read produced, if it landed this frame. The offset the answer
+    /// carries is checked against the one asked for: a desktop that answers a different window
+    /// is a refusal, not a page that quietly moves under a finger.
+    pub fn poll_page(&mut self) -> Option<Result<RemotePage, String>> {
+        let shelf = self.shelf.as_ref()?;
+        let answer = shelf.answer.lock().ok()?.take()?;
+        let asked = shelf.offset;
+        self.shelf = None;
+        self.page_read = true;
+        let answer = match answer {
+            Ok(page) if page.offset != asked => Err(format!("the desktop answered offset {} for a request at {asked}", page.offset)),
+            other => other,
+        };
+        match &answer {
+            Ok(page) => {
+                self.page = Some(page.clone());
+                self.page_error = None;
+            }
+            Err(reason) => {
+                self.page = None;
+                self.page_error = Some(reason.clone());
+            }
+        }
+        Some(answer)
+    }
+
+    /// The page of the desktop's library the last read landed, if any.
+    #[must_use]
+    pub fn page(&self) -> Option<&RemotePage> {
+        self.page.as_ref()
+    }
+
+    /// Why the last read failed, as one sentence. `None` until a read has failed.
+    #[must_use]
+    pub fn page_error(&self) -> Option<&str> {
+        self.page_error.as_deref()
+    }
+
+    /// A page read is in flight.
+    #[must_use]
+    pub fn reading_page(&self) -> bool {
+        self.shelf.is_some()
+    }
+
+    /// A page has been asked for and answered at least once, so a screen may report an empty
+    /// answer instead of staying quiet before anyone asked.
+    #[must_use]
+    pub fn page_read(&self) -> bool {
+        self.page_read
+    }
+
     /// The desktops the last scan heard.
     #[must_use]
     pub fn found(&self) -> &[Found] {
@@ -368,6 +476,12 @@ impl DesktopLink {
         self.check = None;
         self.discovering = None;
         self.found.clear();
+        // The page the old desktop answered describes that desktop's library. Forgetting the
+        // token forgets what it read: a later pairing must not paint a stranger's rows.
+        self.shelf = None;
+        self.page = None;
+        self.page_error = None;
+        self.page_read = false;
         self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
@@ -1225,5 +1339,121 @@ mod tests {
             removal.coda
         );
         engine.close().expect("library closes");
+    }
+
+    /// A server that answers one `POST /api` with `body` and keeps the request, so a test can
+    /// read both what the phone asked and what it made of the answer.
+    fn fake_api_server(
+        body: serde_json::Value,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the api port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = captured.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let length = String::from_utf8_lossy(&head)
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("Content-Length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let mut request = vec![0u8; length];
+            stream.read_exact(&mut request).expect("the request body");
+            if let Ok(mut slot) = shared.lock() {
+                *slot = request;
+            }
+            let answer = body.to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            stream.write_all(response.as_bytes()).expect("the answer");
+        });
+        (addr, captured, handle)
+    }
+
+    /// The phone reads a page of the paired desktop's library over the wire the pairing made,
+    /// and a refusal is a sentence rather than an empty page (M8's remote library).
+    #[test]
+    fn the_phone_reads_a_page_of_the_desktops_library() {
+        let answer = serde_json::json!({
+            "ok": true,
+            "result": {
+                "total": 412,
+                "offset": 0,
+                "sort": "natural",
+                "photos": [
+                    { "id": 1, "name": "IMG_0001.jpg", "width": 4032, "height": 3024, "size": 4_800_000 },
+                    { "id": 2, "name": "IMG_0002.heic" }
+                ]
+            }
+        });
+        let (addr, request, server) = fake_api_server(answer);
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-browse", DEVICE);
+        link.read_page(0, 2);
+        let mut answer = None;
+        for _ in 0..20_000 {
+            if let Some(result) = link.poll_page() {
+                answer = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        answer.expect("the page answers").expect("the fake desktop serves it");
+        server.join().expect("the fake server finishes");
+        let page = link.page().expect("the page is held");
+        assert_eq!(page.total, 412, "the whole library, so the screen can say 2 of 412");
+        assert_eq!(page.photos.len(), 2);
+        assert_eq!(page.photos[0].name, "IMG_0001.jpg");
+        assert_eq!(page.photos[1].name, "IMG_0002.heic", "a sparse row is still a row");
+        assert!(link.page_error().is_none());
+        assert!(link.page_read(), "the screen may say the read happened");
+
+        let request = request.lock().expect("the captured request").clone();
+        let request: serde_json::Value = serde_json::from_slice(&request).expect("a JSON body");
+        assert_eq!(request["method"], "library.page", "the catalogue's own command, not a second API");
+        assert_eq!(request["params"]["limit"], 2);
+        assert_eq!(request["params"]["offset"], 0);
+    }
+
+    /// A desktop that refuses the page leaves the phone a reason and no rows: a failed browse
+    /// must not paint as an empty library.
+    #[test]
+    fn a_refused_page_is_a_sentence_not_an_empty_library() {
+        let (addr, _request, server) = fake_api_server(serde_json::json!({
+            "ok": false,
+            "error": "the token lacks the read scope"
+        }));
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-weak", DEVICE);
+        link.read_page(0, 12);
+        let mut answer = None;
+        for _ in 0..20_000 {
+            if let Some(result) = link.poll_page() {
+                answer = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let error = answer.expect("the read answers").expect_err("a refusal is not a page");
+        server.join().expect("the fake server finishes");
+        assert!(error.contains("read scope"), "the desktop's own reason travels: {error}");
+        assert!(link.page().is_none(), "no rows are invented");
+        assert_eq!(link.page_error(), Some(error.as_str()));
+        assert!(!link.reading_page(), "the read is over");
     }
 }
