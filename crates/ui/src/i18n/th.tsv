@@ -56,6 +56,7 @@
 	Use {name}	ใช้ {name}
 	No desktop answered. Type its address, or start it with `--announce`.	ไม่มีเดสก์ท็อปตอบกลับ พิมพ์ที่อยู่ หรือเริ่มเดสก์ท็อปด้วย `--announce`
 	No desktop could be heard: {reason}	ไม่สามารถรับฟังเดสก์ท็อปได้: {reason}
+	Desktop	เดสก์ท็อป
 	Desktop address	ที่อยู่เดสก์ท็อป
 	Port	พอร์ต
 	Fingerprint	ลายนิ้วมือ

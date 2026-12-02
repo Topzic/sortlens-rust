@@ -56,6 +56,7 @@
 	Use {name}	استخدام {name}
 	No desktop answered. Type its address, or start it with `--announce`.	لم يستجب أي جهاز سطح مكتب. اكتب عنوانه، أو شغّله باستخدام `--announce`.
 	No desktop could be heard: {reason}	تعذّر سماع أي جهاز سطح مكتب: {reason}
+	Desktop	سطح المكتب
 	Desktop address	عنوان سطح المكتب
 	Port	المنفذ
 	Fingerprint	بصمة الجهاز

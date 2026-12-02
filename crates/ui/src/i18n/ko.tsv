@@ -56,6 +56,7 @@
 	Use {name}	{name} 사용
 	No desktop answered. Type its address, or start it with `--announce`.	응답한 데스크톱이 없습니다. 주소를 입력하거나 `--announce`로 시작하세요.
 	No desktop could be heard: {reason}	데스크톱을 들을 수 없습니다: {reason}
+	Desktop	데스크톱
 	Desktop address	데스크톱 주소
 	Port	포트
 	Fingerprint	지문

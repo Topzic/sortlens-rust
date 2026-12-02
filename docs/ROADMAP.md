@@ -2353,9 +2353,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     worker at a time), the local viewer's black field and glass back, and a strip naming the file,
     `Paired with <host>:<port>` and its place in the whole filtered library (`22 of 412`). A refusal is a
     sentence that leaves the viewer up, a late answer for a row already left is dropped rather than painted
-    on the next, and back returns to the shelf page kept underneath. The page is still reached from `More`
-    rather than chosen as the bar's source, and the on-device pass remains open (2026-12-02;
-    `MOBILE_PLAN.md`, M8).
+    on the next, and back returns to the shelf page kept underneath. The desktop is now one of the bar's own sources (2026-12-02): a paired phone grows a
+ `Desktop` tab beside `Library`/`For You`/`Albums`/`Search`, the desktop screen keeps the bar up
+ rather than standing it down, that tab stays chosen while its rows are up, the phone's own
+ destinations leave the desktop's page (one tap and the held page is back without a second read),
+ and the page's first unanswered frame says the library is being read instead of calling it empty.
+ The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

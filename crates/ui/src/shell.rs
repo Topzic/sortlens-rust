@@ -2128,6 +2128,31 @@ fn a_pass_is_running(engine: &Engine) -> bool {
         || engine.suggestions_for_all_pending()
 }
 
+/// The frame behind the canvas: the bars, and on a phone the panels a sheet opens. The desktop's
+/// source keeps the bar and puts the side panels away: the shelf is the screen, and the bar is
+/// still the way between sources.
+fn frame_chrome(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>, panels: bool) {
+    if panels {
+        top_bar(ui, state, t, engine, actions);
+    }
+    bottom_bar(ui, state, t, engine, actions);
+    if panels {
+        if state.left_open {
+            left_panel(ui, state, t, engine, actions);
+        }
+        // The strip is the far-right edge and the panel body sits inside it — on a desktop. On a phone the
+        // strip stands down while the inspector is put away: 30 points of a 390-point screen is a tenth of
+        // the grid, spent on a tool the bar's own inspector glyph offers, and a rail beside no panel is
+        // decoration. While the sheet is open the rail keeps its post, because then it is the tab switcher.
+        if !state.narrow || state.right_open {
+            right_tools(ui, state, t);
+        }
+        if state.right_open {
+            right_panel(ui, state, t, engine);
+        }
+    }
+}
+
 /// Draw the whole window.
 ///
 /// Returns host actions; the caller applies them and, for a theme change, persists the choice.
@@ -2317,23 +2342,14 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
             standing_down = phone_page_open(state, engine) || shelf || state.phone_remote_photo.is_some();
         }
     }
-    if !(photo || review) && !standing_down {
-        top_bar(ui, state, &t, engine, &mut actions);
-        bottom_bar(ui, state, &t, engine, &mut actions);
-        if state.left_open {
-            left_panel(ui, state, &t, engine, &mut actions);
-        }
-        // The strip is the far-right edge and the panel body sits inside it — on a desktop. On a phone the
-        // strip stands down while the inspector is put away: 30 points of a 390-point screen is a tenth of
-        // the grid, spent on a tool the bar's own inspector glyph offers, and a rail beside no panel is
-        // decoration. While the sheet is open the rail keeps its post, because then it is the tab switcher.
-        if !state.narrow || state.right_open {
-            right_tools(ui, state, &t);
-        }
-        if state.right_open {
-            right_panel(ui, state, &t, engine);
-        }
+    // The desktop's rows are a source of the bar rather than a page that hides it (M8): while the
+    // shelf is up the bar stays, so the phone's own library and the paired desktop sit side by
+    // side. A desktop photograph still owns the whole screen, so the bar stands down under it.
+    let desk = shelf && state.phone_remote_photo.is_none();
+    if !(photo || review) && (desk || !standing_down) {
+        frame_chrome(ui, state, &t, engine, &mut actions, !desk);
     }
+
     // On a phone an open dock is the screen, so the canvas is not painted behind it: a grid squeezed into the
     // sliver beside a sheet is a grid nobody can read, and the sheet is one glyph away from being put away.
     // The photograph is the one canvas that paints whatever a dock's flag says — it is the screen.
@@ -3974,6 +3990,9 @@ fn view_menu(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
 /// so the row carries them beside the views instead of hiding them behind `More`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PhoneTab {
+    /// The paired desktop's library as a source of its own (M8's remote browse): present only
+    /// while a token is held, so the bar never offers a desktop it cannot read.
+    Desktop,
     View(View),
     Albums,
     Search,
@@ -3986,6 +4005,7 @@ impl PhoneTab {
             Self::View(view) => view_word(view),
             Self::Albums => tl!("Albums"),
             Self::Search => tl!("Search"),
+            Self::Desktop => tl!("Desktop"),
         }
     }
 
@@ -3995,6 +4015,8 @@ impl PhoneTab {
             Self::View(view) => view.icon(),
             Self::Albums => crate::icons::Icon::Layers,
             Self::Search => crate::icons::Icon::Search,
+            // The desktop is a library beside this phone's, so it takes the same stack of layers.
+            Self::Desktop => crate::icons::Icon::Layers,
         }
     }
 
@@ -4004,9 +4026,10 @@ impl PhoneTab {
     /// painted as chosen as well.
     fn selected(self, state: &UiState) -> bool {
         match self {
-            Self::View(view) => state.view == view && !state.phone_search,
+            Self::View(view) => state.view == view && !state.phone_search && !state.phone_shelf,
             Self::Albums => state.phone_albums,
             Self::Search => state.phone_search,
+            Self::Desktop => state.phone_shelf,
         }
     }
 }
@@ -4041,14 +4064,20 @@ fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, 
                 phone_selection_row(ui, t, state);
                 return;
             }
-            let columns = PHONE_TABS.len() + 1;
+            // A paired phone carries the desktop as a fifth destination: the source is the bar's,
+            // not a row an owner has to find under `More`. An unpaired phone has no fifth column.
+            let mut destinations: Vec<PhoneTab> = PHONE_TABS.to_vec();
+            if state.send.paired {
+                destinations.push(PhoneTab::Desktop);
+            }
+            let columns = destinations.len() + 1;
             let width = (ui.available_width() / columns as f32).floor();
             ui.horizontal(|ui| {
                 // Flush against each other: a row of tabs is one control, and gaps between its columns
                 // would spend the width a tab needs on the seams between them.
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for tab in PHONE_TABS {
-                    phone_tab(ui, t, state, engine, tab, width);
+                for tab in destinations {
+                    phone_tab(ui, t, state, engine, tab, width, actions);
                 }
                 phone_more(ui, t, state, engine, width, actions);
             });
@@ -4231,7 +4260,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
 }
 
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
-fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32) {
+fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32, actions: &mut Vec<Action>) {
     let selected = tab.selected(state);
     let (rect, response) = ui.allocate_exact_size(vec2(width, PHONE_TAB_H), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -4253,7 +4282,7 @@ fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
     );
     a11y::label_widget(ui, &response, egui::Role::Button, tab.label(), selected);
     if response.clicked() {
-        open_phone_tab(state, engine, tab);
+        open_phone_tab(state, engine, tab, actions);
     }
 }
 
@@ -4261,7 +4290,12 @@ fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
 ///
 /// The handoff's tabs replace one another rather than stacking, so a tap on a view closes the search
 /// screen it may be over, and a tap on Search closes the Albums page first.
-fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab) {
+fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab, actions: &mut Vec<Action>) {
+    // A local destination is this phone's library again, so it puts the desktop's rows away with
+    // the same tap that chooses where to stand.
+    if tab != PhoneTab::Desktop {
+        state.phone_shelf = false;
+    }
     match tab {
         PhoneTab::View(view) => {
             state.phone_search = false;
@@ -4278,6 +4312,17 @@ fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab) {
             state.phone_albums = false;
             state.phone_search = true;
             state.focus_search = true;
+        }
+        PhoneTab::Desktop => {
+            state.phone_search = false;
+            state.focus_search = false;
+            state.phone_albums = false;
+            state.phone_shelf = true;
+            // A page already held is the page the person left; re-reading it would move the rows
+            // under the finger that came back. A first visit, or a refusal, asks the host for it.
+            if state.send.remote.is_none() {
+                actions.push(Action::SendBrowse);
+            }
         }
     }
 }
@@ -16760,6 +16805,9 @@ fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut 
                 // The host feeds the page through the send surface, the one boundary the phone
                 // already refreshes every frame; nothing else fills it.
                 let held = state.send.remote.clone();
+                // A first read is in flight, not a desktop that holds nothing: the two
+                // sentences are different facts and only one of them may be painted.
+                let waiting = held.is_none();
                 if held.is_none() {
                     let line = ui.label(RichText::new(tl!("Loading desktop photos…")).size(12.0).color(t.text_muted));
                     crate::a11y::announce(ui, &line, tl!("Loading desktop photos…"));
@@ -16790,6 +16838,9 @@ fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut 
                     crate::a11y::announce(ui, &line, &sentence);
                 }
                 if remote.rows.is_empty() && !remote.reading && remote.error.is_none() {
+                    if waiting {
+                        return;
+                    }
                     hint(ui, t, tl!("This desktop’s library is empty."));
                     return;
                 }
@@ -23467,13 +23518,144 @@ mod tests {
         state.send.port = 8787;
         let (paired, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert!(
-            label_at(&paired, "Desktop library").is_some(),
+            label_at(&paired, "Desktop").is_some(),
             "a paired phone offers the desktop's library beside its own rows: {:?}",
             spoken_labels(&paired)
         );
         assert!(
             label_at(&paired, "Library").is_some(),
             "the phone's own Library is still a row of its own"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The paired desktop is a source of the phone's bar, not only a row under `More` (M8): the
+    /// bar gains a `Desktop` destination while a token is held, choosing it opens the desktop's
+    /// rows with the bar still up, and any local destination returns to this phone's own library.
+    /// An unpaired phone never shows a door onto nothing.
+    #[test]
+    fn the_paired_desktop_is_one_of_the_phone_bars_sources() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let tab = |output: &egui::FullOutput, word: &str| {
+            word_rects(output, word)
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .map(|rect| rect.center())
+        };
+        let (unpaired, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            tab(&unpaired, "Desktop").is_none(),
+            "a phone with no desktop offers no source it cannot read"
+        );
+
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            ..SendSurface::default()
+        };
+        let click_tab = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, label: &str| {
+            let (frame, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let at = tab(&frame, label).unwrap_or_else(|| panic!("{label} is a tab: {:?}", spoken_labels(&frame)));
+            phone_click(&ctx, state, engine, thumbs, at)
+        };
+        let (frame, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let desktop =
+            tab(&frame, "Desktop").unwrap_or_else(|| panic!("a paired phone carries the desktop as a source: {:?}", spoken_labels(&frame)));
+        assert!(
+            tab(&frame, "Library").is_some(),
+            "the phone's own library is still the default source"
+        );
+        let (unread, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, desktop);
+        assert!(
+            actions.contains(&Action::SendBrowse),
+            "choosing the source reads its first page: {actions:?}"
+        );
+        assert!(state.phone_shelf, "the desktop's rows are the screen");
+        assert!(
+            says(&unread, "This phone\u{2019}s library"),
+            "the desktop screen still names the way back: {:?}",
+            spoken_labels(&unread)
+        );
+        assert!(
+            says(&unread, "Loading desktop photos\u{2026}"),
+            "a read the host has not answered is a sentence: {:?}",
+            spoken_labels(&unread)
+        );
+        assert!(
+            tab(&unread, "Library").is_some() && tab(&unread, "Desktop").is_some(),
+            "the bar stays up under the desktop's rows, so the two sources sit side by side: {:?}",
+            spoken_labels(&unread)
+        );
+        assert!(
+            label_at(&unread, "All Photos").is_none(),
+            "the phone's own grid header is not over the desktop's rows"
+        );
+
+        // The host answers with the desktop's first page.
+        state.send.remote = Some(crate::RemoteBrowse {
+            rows: vec![crate::RemoteRow {
+                id: 7,
+                name: "DSC_0042.jpg".to_string(),
+                width: 6000,
+                height: 4000,
+                rating: 0,
+                flag: String::new(),
+            }],
+            total: 412,
+            offset: 0,
+            reading: false,
+            may_read_more: true,
+            error: None,
+        });
+        let (screen, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&screen, "1 of 412"),
+            "its count is the desktop's own: {:?}",
+            spoken_labels(&screen)
+        );
+
+        // The source is the bar's, so the bar is also the way back to this phone's library.
+        let (back, _) = click_tab(&mut state, &mut engine, &mut thumbs, "Library");
+        assert!(!state.phone_shelf, "choosing the phone's library leaves the desktop's rows");
+        assert!(
+            spoken_labels(&back).iter().any(|label| label.contains("All Photos")),
+            "the phone's own grid is the screen it returns to: {:?}",
+            spoken_labels(&back)
+        );
+
+        // The page the phone already holds is the page it returns to rather than a read that would
+        // move the rows under the finger.
+        let (_, actions) = click_tab(&mut state, &mut engine, &mut thumbs, "Desktop");
+        assert!(state.phone_shelf, "the desktop is the screen again");
+        assert!(
+            !actions.contains(&Action::SendBrowse),
+            "a held page is not read a second time: {actions:?}"
+        );
+
+        // The system back from the desktop's rows returns to this phone's library as well.
+        state.system_back = true;
+        let (from_back, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(!state.phone_shelf, "a back from the desktop's rows leaves them");
+        assert!(tab(&from_back, "Library").is_some(), "and the phone's bar is where it was");
+
+        // A pairing that is forgotten takes the source with it.
+        state.send.paired = false;
+        let (alone, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            tab(&alone, "Desktop").is_none(),
+            "an unpaired phone does not keep a tab onto a desktop it cannot read"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -23605,10 +23787,10 @@ mod tests {
             .center();
         let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, entry);
 
-        for word in ["Library", "For You", "Albums"] {
+        for word in ["Library", "For You", "Albums", "Desktop"] {
             assert!(
-                word_rects(&page, word).iter().all(|rect| rect.center().y < bar_top),
-                "the remote library is not a destination of the local one, so the bar's {word:?} tab stands down while it is up"
+                word_rects(&page, word).iter().any(|rect| rect.center().y >= bar_top),
+                "the desktop's rows are a source of the bar, so its {word:?} tab stays up beside them"
             );
         }
         assert!(

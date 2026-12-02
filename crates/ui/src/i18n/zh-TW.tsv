@@ -56,6 +56,7 @@
 	Use {name}	使用 {name}
 	No desktop answered. Type its address, or start it with `--announce`.	沒有電腦回應。請輸入其位址，或以 `--announce` 啟動。
 	No desktop could be heard: {reason}	無法接收任何電腦: {reason}
+	Desktop	桌面
 	Desktop address	電腦位址
 	Port	連接埠
 	Fingerprint	指紋

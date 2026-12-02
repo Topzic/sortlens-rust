@@ -2693,6 +2693,20 @@ rather than chosen as the bar's source, and the on-device pass still needs a per
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
+**Progress (2026-12-02, M8's remote source).** The paired desktop became a source of the phone's bar
+rather than a row under `More` (Decision 6, M8). `PhoneTab::Desktop` is offered only while `send.paired`,
+so an unpaired phone shows four destinations and no door onto nothing; the bar's column count follows the
+list, and the desktop screen now keeps the bar up instead of standing the shell down. `frame_chrome` takes
+the side panels out of the standing frame for the shelf, while the shelf itself keeps its own header (the
+`This phone's library` back) and its body. Choosing a local tab clears `phone_shelf`; choosing the desktop
+tab sets it and asks for a page only when none is held, so returning to a kept page does not move the rows.
+The shelf's first unanswered frame now paints only `Loading desktop photos…` and no longer the empty
+sentence, which it used to paint beside it. Proven by `the_paired_desktop_is_one_of_the_phone_bars_sources`
+(unpaired has no tab; the paired tab pushes `SendBrowse`; the frame speaks `This phone's library` and the
+loading sentence; tapping `Library` leaves the shelf and shows `All Photos`; a held page is not re-read; the
+system back leaves it; forgetting the pairing removes the tab), with the earlier shelf and viewer tests
+updated to the bar staying up. `cargo test -p sortlens-ui --lib` passes (380).
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -2813,13 +2827,19 @@ sentences, `Load more photos` is a page request, and back keeps the page for the
 landed 2026-12-02**: a cell's tap opens the phone's black field onto a bounded 1024-edge preview read over the
 same pinned wire, the strip names the file, `Paired with <host>:<port>` and `{position} of {total}` against the
 desktop's whole filtered library, a refusal is a sentence that does not close the photograph, and back returns to
-the shelf page kept underneath. What M8 still lacks is the source as a choice the bar keeps (the desktop still
-lives under `More`), the DNS/NAT behaviour, and the on-device pass. Next: make the paired desktop one of the bar's
-sources, so the grid and its count name the desktop without a page under `More`, and keep the phone's own library
-as the default; the on-device discovery and viewer pass follows when a person and an unlocked paired phone are
-available, otherwise DNS/NAT behaviour for a desktop reached from a second network; background sending and
-Android's Keystore bridge follow only after their host decisions — there is no Java/Kotlin layer in this repo to
-land a JNI bridge in.
+the shelf page kept underneath. **M8's remote source landed 2026-12-02**: the paired desktop is one of the phone bar's sources. A
+paired phone grows a `Desktop` tab (absent, not disabled, when no token is held) beside `Library`,
+`For You`, `Albums` and `Search`; choosing it opens the shelf with the bar still up, its own tab painted
+chosen, and the system back or a local destination leaving the rows and returning to the phone's own
+library. Coming back to a held page asks the host for nothing, so the rows the person left are the rows
+they return to, and the page's first unanswered frame says it is being read instead of calling the
+desktop empty. `More`'s `Desktop library` row opens the same source. What M8 still lacks is the DNS/NAT
+behaviour and the on-device pass. Next: carry the phone's `Filter`/`Sort` onto `library.page` so the
+desktop's rows and count follow the grid's own query (the client still sends only `offset`/`limit`), and
+give the source the grid's layout instead of the fixed two-column page; the on-device discovery and
+viewer pass follows when a person and an unlocked paired phone are available, otherwise DNS/NAT
+behaviour for a desktop reached from a second network; background sending and Android's Keystore bridge
+follow only after their host decisions — there is no Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

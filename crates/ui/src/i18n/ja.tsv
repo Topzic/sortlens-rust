@@ -56,6 +56,7 @@
 	Use {name}	{name} を使う
 	No desktop answered. Type its address, or start it with `--announce`.	デスクトップが応答しません。アドレスを入力するか、`--announce` を付けて起動してください。
 	No desktop could be heard: {reason}	デスクトップを受信できませんでした: {reason}
+	Desktop	デスクトップ
 	Desktop address	デスクトップのアドレス
 	Port	ポート
 	Fingerprint	フィンガープリント
