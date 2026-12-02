@@ -1117,6 +1117,7 @@
 	Type the address the desktop's Sync & devices screen shows, and the code it prints.	Nhập địa chỉ mà màn hình Đồng bộ & thiết bị của máy tính hiển thị, và mã mà nó in ra.
 	Paired with {host}:{port}	Đã ghép nối với {host}:{port}
 	Sending {name} — {done} of {total} finished	Đang gửi {name} — xong {done} trên {total}
+	Waiting for the desktop — attempt {next} of {total}…	Đang chờ máy tính để bàn — lần thử {next}/{total}…
 	Sending… {done} of {total} finished	Đang gửi… xong {done} trên {total}
 	Remove sends a verified photo to this phone's trash once the desktop holds the bytes; Keep leaves it where it is. A file the catalog no longer matches is refused, not deleted.	Xoá sẽ đưa một ảnh đã xác minh vào thùng rác của điện thoại này khi máy tính đã giữ các byte; Giữ sẽ để nguyên. Tệp mà danh mục không còn khớp sẽ bị từ chối, không bị xoá.
 	Similar Photos	Ảnh tương tự

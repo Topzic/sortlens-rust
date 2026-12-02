@@ -1117,6 +1117,7 @@
 	Type the address the desktop's Sync & devices screen shows, and the code it prints.	輸入桌面「同步與裝置」畫面顯示的位址，以及它列印出的代碼。
 	Paired with {host}:{port}	已與 {host}:{port} 配對
 	Sending {name} — {done} of {total} finished	正在傳送 {name} — 已完成 {done}/{total}
+	Waiting for the desktop — attempt {next} of {total}…	正在等待桌面 — 第 {next} 次嘗試，共 {total} 次…
 	Sending… {done} of {total} finished	正在傳送… 已完成 {done}/{total}
 	Remove sends a verified photo to this phone's trash once the desktop holds the bytes; Keep leaves it where it is. A file the catalog no longer matches is refused, not deleted.	「移除」會在桌面取得位元組後，把已驗證的相片移到這支手機的垃圾桶；「保留」則不動它。目錄已不再相符的檔案會被拒絕，不會被刪除。
 	Similar Photos	相似照片

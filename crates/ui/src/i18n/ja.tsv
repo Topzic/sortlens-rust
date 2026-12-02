@@ -1118,6 +1118,7 @@
 	Type the address the desktop's Sync & devices screen shows, and the code it prints.	デスクトップの「同期とデバイス」画面に表示されるアドレスと、印刷されたコードを入力します。
 	Paired with {host}:{port}	{host}:{port} とペアリング済み
 	Sending {name} — {done} of {total} finished	{name} を送信中 — {total} 件中 {done} 件完了
+	Waiting for the desktop — attempt {next} of {total}…	デスクトップの応答を待っています — {total} 回中 {next} 回目の試行…
 	Sending… {done} of {total} finished	送信中… {total} 件中 {done} 件完了
 	Remove sends a verified photo to this phone's trash once the desktop holds the bytes; Keep leaves it where it is. A file the catalog no longer matches is refused, not deleted.	「削除」は、デスクトップがバイト列を保持した時点で検証済みの写真をこのスマートフォンのゴミ箱へ移します。「保持」はそのまま残します。カタログと一致しなくなったファイルは拒否され、削除されません。
 	Similar Photos	似ている写真

@@ -2516,6 +2516,58 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     the printed line says what it costs. Next: the on-device discovery pass if a person and an unlocked paired
     phone become available, otherwise reconnect behaviour for an interrupted send; the Android Keystore bridge
     still waits on an Android host project.
+  - **Progress (2026-12-01, M8's reconnect): a send run that loses its desktop waits, resumes, and says which attempt it is on.**
+    The previous entry's next step, and the remaining reconnect item inside M8. Until this slice anything but
+    a landed upload ended a run: `send_one` returned `true` on the first `ClientError::Connection` and the
+    worker stopped, so a phone that walked out of Wi-Fi range, or a Mac that slept between two photographs,
+    failed that photograph *and every one after it* after each one's own connect timeout, and the person had
+    to select the rest again. The resumable upload was already able to continue from the server's received
+    count (`Content-Range`, `409 received`); nothing called it a second time. `crates/remote/src/send.rs` now
+    carries a `Reconnect { attempts, delay_ms, cap_ms }` policy (default four more tries, 500 ms doubling to
+    an 8 s cap, `wait()` bounded by the cap) and `SendQueue::spawn_reconnecting`; `spawn_on` is that with the
+    default, so every existing caller keeps the new behaviour and nothing had to change at the call site. A
+    refused connection re-enters `Client::upload` with the *same* `UploadItem`, hence the same transfer id, so
+    the retry sends only the bytes the server did not receive; waits between tries are published on
+    `SendReport::waiting` (`Attempt { next, total }`, counting the first try as 1) and cleared when the try
+    starts. Two failures are deliberately not waited on: the run's opening `GET /health` (an address that
+    never answered should say so at once, not hold a person at "Sending…"), and any `ClientError::Identity`
+    refusal — a certificate that is not the pinned one is *not* a `Connection` error and still is not retried,
+    so a phone is never talked into trusting a different identity by repeating the handshake. When the
+    retries are spent the run still ends with one reason and records nothing as removable: only an ack puts an
+    id into `to_remove`, so a re-read after a resume cannot drop a file the server never confirmed.
+    `crates/ui/src/shell.rs` gained `SendSurface::waiting: Option<SendAttempt>` and the sentence
+    "Waiting for the desktop — attempt {next} of {total}…" under the progress line, with Stop beside it (a
+    wait is not a lock); a catalogue row in all six languages (the routed-key and the painted-literal audits
+    read it). `apps/sortlens-mobile/src/send.rs` maps the report's `waiting` onto the surface. Tests, red
+    first (with the retry removed, `a_desktop_that_stops_answering_is_waited_for_and_the_run_finishes` reported
+    `sent: 1` and the same "could not reach the server" the old run ended on): `a_desktop_that_stops_answering_is_waited_for_and_the_run_finishes`
+    (in-process TCP server drops one request, the run publishes attempt 2 of 4, all three land, and the
+    server's staging holds exactly the files' bytes — a 600 KiB photograph, larger than one chunk, is not
+    appended twice), `a_refusal_the_server_meant_is_not_retried` (a 422 is one failure, the run moves on and
+    never waits), `a_desktop_that_never_comes_back_ends_the_run_with_one_reason` (one landing, one failure, one
+    reason, exactly three attempts and nothing after them), `a_reconnect_policy_backs_off_and_stops_at_its_cap`
+    (100/200/400/500/500/500 ms, totals, `attempts: 0` keeps the old stop), and the fake server now answers
+    `409` for a chunk that does not start where its file ends, so a resume that appended twice would fail the
+    byte count rather than pass quietly. In the shell, `the_send_section_pairs_sends_and_forgets` paints and
+    then taps Stop while the wait is up, and the audit test `every_word_the_widgets_paint_is_a_catalogue_row` red
+    on `{"ar: Waiting", …}` before the TSV landed; `an_unpaired_link_queues_nothing` asserts an unpaired link
+    never says a run is waiting.
+    Gates: `cargo test -p sortlens-remote -p sortlens-ui -p sortlens-mobile` (53 + 375 + 88, all green) and
+    `cargo xtask ci` (fmt, clippy `--workspace --all-targets -D warnings`, `cargo test --workspace` — 58
+    green suites, then layers, roots, assets, version, attribution, a11y, docs, templates, workflows), plus
+    `cargo xtask snapshot` (5 goldens unchanged) and `cargo xtask mobile ios` / `mobile android` type-checks
+    of the phone host against the new `send.rs` and shell (both finished with no warning), and `cargo xtask ios sim`,
+    which built the host bundle and launched it on the `iPhone 17` simulator: its Library paints the six
+    photos with the dock, the filter strip and the "Indexed 6 photos" toast, so the simulator build is healthy.
+    Simulator only — both physical iPhones still report `unavailable`, so none of this replaces the
+    on-device pass and nothing here claims one. Not re-run this tick: `cargo xtask screenshots`, because this
+    machine's rasteriser already differs from the baselines in 24 of 31 scenes, and no committed scene paints a
+    waiting run (the sentence needs `SendSurface::waiting`, which only a live queue sets).
+    **Still open:** the on-device discovery pass and the on-device pass over an interrupted send (both need a
+    person and an unlocked paired phone); DNS/NAT behaviour (a desktop reached from a second network by name
+    rather than a typed address); background sending (iOS suspends the process, so a run resumed *after a
+    suspension* is still a fresh queue); Android's Keystore bridge (needs an Android host project); and the
+    remote client, login and People screens, which wait on those.
   - **Progress (2026-12-01, M8's discovery): a desktop announces itself, and the pairing form lists what it heard and fills itself from one tap.**
     The previous entry's next step, and the plan's last transport item before the client: an address was still
     typed. `crates/remote/src/discovery.rs` is the wire — one UDP datagram on port 51827, `SORTLENS/1`, the served
@@ -2650,11 +2702,15 @@ prints one `deployment` line naming what it exposes, so a phone never reads a LA
 **M8's discovery landed 2026-12-01** (the newest M8 progress above): a `--announce` desktop sends one UDP
 beacon on port 51827 carrying its name, served port and pinned digest, and the pairing form lists what it heard
 and fills the address, port and fingerprint from one tap; the beacon carries no token, path or file name and is
-never a credential. The remote client, login and People screens wait on M8's remaining threat-model item
-(DNS/NAT/reconnect) and on the on-device pass, not on the storage, the wire, revocation, deployment or discovery.
-Next: the on-device discovery pass when a person and an unlocked paired phone are available, otherwise reconnect
-behaviour for an interrupted send; Android's Keystore bridge only after an Android host project is decided —
-there is no Java/Kotlin layer in this repo to land a JNI bridge in.
+never a credential. **M8's reconnect landed 2026-12-01** (the newest M8 progress above): a send run that loses
+its desktop waits (four more tries, 500 ms doubling to 8 s), retries the same photograph under the same transfer
+id so the upload resumes from the server's received count, paints which attempt it is waiting for, and only then
+ends the run with one reason; a certificate that is not the pinned one is still refused at once, never retried.
+The remote client, login and People screens now wait only on M8's DNS/NAT behaviour and on the on-device pass,
+not on the storage, the wire, revocation, deployment, discovery or reconnect.
+Next: the on-device discovery pass when a person and an unlocked paired phone are available, otherwise DNS/NAT
+behaviour for a desktop reached from a second network; background sending and Android's Keystore bridge follow
+only after their host decisions — there is no Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

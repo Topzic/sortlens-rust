@@ -1117,6 +1117,7 @@
 	Type the address the desktop's Sync & devices screen shows, and the code it prints.	데스크톱의 동기화 및 기기 화면에 표시되는 주소와 인쇄된 코드를 입력하세요.
 	Paired with {host}:{port}	{host}:{port}에 연결됨
 	Sending {name} — {done} of {total} finished	{name} 보내는 중 — {total}개 중 {done}개 완료
+	Waiting for the desktop — attempt {next} of {total}…	데스크톱 응답을 기다리는 중 — {total}회 중 {next}회 시도…
 	Sending… {done} of {total} finished	보내는 중… {total}개 중 {done}개 완료
 	Remove sends a verified photo to this phone's trash once the desktop holds the bytes; Keep leaves it where it is. A file the catalog no longer matches is refused, not deleted.	제거는 데스크톱이 바이트를 보관한 뒤 검증된 사진을 이 휴대폰의 휴지통으로 옮깁니다. 유지는 그대로 둡니다. 카탈로그가 더 이상 일치하지 않는 파일은 거부되며 삭제되지 않습니다.
 	Similar Photos	비슷한 사진

@@ -65,6 +65,63 @@ pub struct SendOutcome {
     pub error: Option<String>,
 }
 
+/// How a run answers a desktop that stops answering mid-run (M8's reconnect).
+///
+/// A phone that walks out of Wi-Fi range, or a Mac that goes to sleep between two photographs,
+/// used to end the whole queue at the first refused connection: every photograph after it was
+/// never attempted, and the person had to select them again. The run now waits and tries the
+/// same photograph again, resuming from the server's own received count, before it calls the
+/// link dead. Zero attempts keeps the old behaviour for a caller that wants it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reconnect {
+    /// How many more times one photograph may be tried after a refused connection. The first
+    /// try is not counted here, so `0` means the first refusal ends the run.
+    pub attempts: u32,
+    /// The wait before the first retry, in milliseconds. Each later wait doubles.
+    pub delay_ms: u64,
+    /// The longest any single wait may be, in milliseconds.
+    pub cap_ms: u64,
+}
+
+impl Default for Reconnect {
+    /// Four more tries, half a second apart at first and doubling to eight: enough for a phone
+    /// that has just rejoined the network or a desktop that woke, and short enough that a person
+    /// waiting at the screen is never left guessing for long.
+    fn default() -> Self {
+        Self {
+            attempts: 4,
+            delay_ms: 500,
+            cap_ms: 8_000,
+        }
+    }
+}
+
+impl Reconnect {
+    /// The wait before retry number `retry` (0-based: the wait before the first retry).
+    #[must_use]
+    pub fn wait(&self, retry: u32) -> std::time::Duration {
+        let factor = 1u64 << retry.min(20);
+        let doubled = self.delay_ms.saturating_mul(factor);
+        std::time::Duration::from_millis(doubled.min(self.cap_ms.max(self.delay_ms)))
+    }
+
+    /// The most attempts one photograph may take, the first try included: what the interface
+    /// says as `attempt n of total`.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.attempts.saturating_add(1)
+    }
+}
+
+/// The attempt a waiting run is about to make, for a frame that says what it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    /// The attempt this wait leads to, counting the first try as 1.
+    pub next: u32,
+    /// The most attempts one photograph may take, the first included.
+    pub total: u32,
+}
+
 /// The progress one run reports while it works, read every frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SendReport {
@@ -76,6 +133,9 @@ pub struct SendReport {
     pub total: usize,
     /// The photograph the worker is on right now, by name.
     pub current: Option<String>,
+    /// The run is waiting to try again after the desktop stopped answering. `None` while it is
+    /// sending, so a section that paints only this one state never claims a wait it is not in.
+    pub waiting: Option<Attempt>,
 }
 
 struct Shared {
@@ -83,6 +143,7 @@ struct Shared {
     done: usize,
     total: usize,
     current: Option<String>,
+    waiting: Option<Attempt>,
     finished: Option<SendOutcome>,
 }
 
@@ -111,11 +172,26 @@ impl SendQueue {
         pin: Option<Pin>,
         items: Vec<SendItem>,
     ) -> Self {
+        Self::spawn_reconnecting(addr, token, pin, Reconnect::default(), items)
+    }
+
+    /// Start a run with an explicit reconnect policy (M8): how many more times a photograph is
+    /// tried after the desktop stops answering, and how long the run waits between tries. The
+    /// retry re-enters the resumable upload under the same transfer id, so it continues from the
+    /// server's received count instead of sending the bytes again.
+    pub fn spawn_reconnecting(
+        addr: impl Into<String> + Send + 'static,
+        token: impl Into<String> + Send + 'static,
+        pin: Option<Pin>,
+        reconnect: Reconnect,
+        items: Vec<SendItem>,
+    ) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             running: true,
             done: 0,
             total: items.len(),
             current: None,
+            waiting: None,
             finished: None,
         }));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -123,7 +199,7 @@ impl SendQueue {
         let worker_cancel = cancel.clone();
         let spawned = std::thread::Builder::new()
             .name("sortlens-send".into())
-            .spawn(move || run(worker_shared, worker_cancel, addr.into(), token.into(), pin, items));
+            .spawn(move || run(worker_shared, worker_cancel, addr.into(), token.into(), pin, reconnect, items));
         if let Err(error) = spawned {
             // No worker means no run: report the reason once instead of a queue that claims to
             // be running forever with nothing behind it.
@@ -150,6 +226,7 @@ impl SendQueue {
             done: shared.done,
             total: shared.total,
             current: shared.current.clone(),
+            waiting: shared.waiting,
         }
     }
 
@@ -166,10 +243,20 @@ impl SendQueue {
 }
 
 /// The worker's whole body: connect, then one photograph at a time, reporting as it goes.
-fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token: String, pin: Option<Pin>, items: Vec<SendItem>) {
+fn run(
+    shared: Arc<Mutex<Shared>>,
+    cancel: Arc<AtomicBool>,
+    addr: String,
+    token: String,
+    pin: Option<Pin>,
+    reconnect: Reconnect,
+    items: Vec<SendItem>,
+) {
     let mut outcome = SendOutcome::default();
     let mut client = Client::paired(token, Wire::new(addr, pin));
     if let Err(error) = client.health() {
+        // The first look is not retried: a run started against an address that never answers
+        // should say so at once, not hold the person at "Sending…" through a minute of waiting.
         outcome.error = Some(error.to_string());
         finish(&shared, outcome);
         return;
@@ -182,10 +269,12 @@ fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token:
         {
             let Ok(mut shared) = shared.lock() else { return };
             shared.current = Some(item.name.clone());
+            shared.waiting = None;
         }
-        let stop = send_one(&mut client, item, &mut outcome);
+        let stop = send_one(&shared, &cancel, &mut client, &reconnect, item, &mut outcome);
         if let Ok(mut shared) = shared.lock() {
             shared.done += 1;
+            shared.waiting = None;
         }
         if stop {
             break;
@@ -193,14 +282,27 @@ fn run(shared: Arc<Mutex<Shared>>, cancel: Arc<AtomicBool>, addr: String, token:
     }
     if let Ok(mut shared) = shared.lock() {
         shared.current = None;
+        shared.waiting = None;
     }
     finish(&shared, outcome);
 }
 
 /// Send one photograph, recording exactly one of the three ways it can go: landed, refused, or
-/// the device could not reach the desktop at all. Returns true when the run must stop — a dead
-/// connection fails every remaining item the same way, each after its own connect timeout.
-fn send_one(client: &mut Client<Wire>, item: &SendItem, outcome: &mut SendOutcome) -> bool {
+/// the device could not reach the desktop at all.
+///
+/// A refused connection is retried under the policy — the same transfer id, so the upload
+/// resumes from the server's received count — and only when every retry is refused does the run
+/// stop with one reason, because a dead link fails each remaining item the same way. Returns
+/// whether the run must stop. The wait between tries is published on the shared state as it
+/// starts, so the section says what the run is doing instead of sitting on the last photograph.
+fn send_one(
+    shared: &Mutex<Shared>,
+    cancel: &AtomicBool,
+    client: &mut Client<Wire>,
+    reconnect: &Reconnect,
+    item: &SendItem,
+    outcome: &mut SendOutcome,
+) -> bool {
     let bytes = match std::fs::read(&item.path) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -209,30 +311,49 @@ fn send_one(client: &mut Client<Wire>, item: &SendItem, outcome: &mut SendOutcom
         }
     };
     let upload = UploadItem::new(item.name.clone(), bytes, item.remove_after_upload);
-    match client.upload(&upload) {
-        Ok(ack) => {
-            outcome.sent += 1;
-            match ack.local_copy {
-                LocalCopy::Keep => outcome.kept += 1,
-                LocalCopy::Remove => {
-                    outcome.removed += 1;
-                    outcome.to_remove.push(item.id);
+    let mut retry = 0u32;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        match client.upload(&upload) {
+            Ok(ack) => {
+                outcome.sent += 1;
+                match ack.local_copy {
+                    LocalCopy::Keep => outcome.kept += 1,
+                    LocalCopy::Remove => {
+                        outcome.removed += 1;
+                        outcome.to_remove.push(item.id);
+                    }
                 }
+                return false;
+            }
+            Err(ClientError::Connection(reason)) => {
+                if retry >= reconnect.attempts {
+                    let reason = format!("could not reach the server: {reason}");
+                    outcome.failed.push((item.id, reason.clone()));
+                    outcome.error = Some(reason);
+                    return true;
+                }
+                let attempt = Attempt {
+                    next: retry + 2,
+                    total: reconnect.total(),
+                };
+                if let Ok(mut shared) = shared.lock() {
+                    shared.waiting = Some(attempt);
+                }
+                // The wait is the run's own sleep, so it never reaches a frame: the worker is
+                // its own thread and the interface reads the state above.
+                std::thread::sleep(reconnect.wait(retry));
+                retry += 1;
+                continue;
+            }
+            Err(error) => {
+                outcome.failed.push((item.id, error.to_string()));
+                return false;
             }
         }
-        Err(ClientError::Connection(reason)) => {
-            // The desktop is gone — every remaining item would fail the same way, each one
-            // after a connect timeout, so the run ends here and the person reads one reason.
-            let reason = format!("could not reach the server: {reason}");
-            outcome.failed.push((item.id, reason.clone()));
-            outcome.error = Some(reason);
-            return true;
-        }
-        Err(error) => {
-            outcome.failed.push((item.id, error.to_string()));
-        }
     }
-    false
 }
 
 /// Publish the result and let the report say the run is over.
@@ -252,42 +373,122 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    /// How the fake desktop treats a request it recognises (M8's reconnect): a desktop that
+    /// drops the link and stops answering, or one that answers a refusal it means.
+    #[derive(Clone, Copy)]
+    enum Failure {
+        /// Close the connection without a word — the phone reads that as "could not reach".
+        /// `times` says how many matching requests go unanswered; `0` means every one, which
+        /// is a desktop that never comes back.
+        Drop {
+            header: &'static str,
+            contains: &'static str,
+            times: usize,
+        },
+        /// Answer a refusal with a status and a reason.
+        Refuse {
+            header: &'static str,
+            contains: &'static str,
+            status: u16,
+            message: &'static str,
+        },
+    }
+
     /// A minimal upload server in-process, over real TCP: the same wire the phone speaks,
     /// without spawning `sortlens-server`. It keeps one partial per transfer id, answers an
     /// intermediate chunk with the received count, and answers the completing chunk — the one
-    /// carrying `X-Content-Sha256` — with `saved`.
+    /// carrying `X-Content-Sha256` — with `saved`. With a [Failure], every request it
+    /// recognises (after the connection test, which always answers so a run can start) is
+    /// dropped or refused, and how many it treated that way is counted.
     struct FakeServer {
         addr: String,
         stop: Arc<AtomicBool>,
+        failed: Arc<std::sync::atomic::AtomicUsize>,
+        /// What the server holds per transfer id, reachable after the run: a resumed transfer
+        /// must leave one copy of the bytes, not the first attempt's plus the retry's.
+        partials: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     }
 
     impl FakeServer {
         fn start() -> Self {
+            Self::start_with_optional(None)
+        }
+
+        fn start_with(failure: Failure) -> Self {
+            Self::start_with_optional(Some(failure))
+        }
+
+        /// How many requests the failure mode treated this way.
+        fn failed(&self) -> usize {
+            self.failed.load(Ordering::SeqCst)
+        }
+
+        fn start_with_optional(failure: Option<Failure>) -> Self {
+            let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let worker_failed = failed.clone();
+            let partials: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+            let worker_partials = partials.clone();
             let listener = TcpListener::bind("127.0.0.1:0").expect("the fake server binds");
             let addr = listener.local_addr().expect("local addr").to_string();
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
             std::thread::spawn(move || {
-                let mut partials: HashMap<String, Vec<u8>> = HashMap::new();
                 listener.set_nonblocking(true).expect("nonblocking");
                 while !worker_stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             stream.set_nonblocking(false).expect("blocking");
                             if let Some(request) = read_request(&mut stream) {
-                                let response = answer(&request, &mut partials);
-                                let _ = stream.write_all(response.as_bytes());
+                                match failure {
+                                    Some(Failure::Drop { header, contains, times })
+                                        if header_is(&request, header, contains)
+                                            && (times == 0 || worker_failed.load(Ordering::SeqCst) < times) =>
+                                    {
+                                        worker_failed.fetch_add(1, Ordering::SeqCst);
+                                        // No answer at all: the connection is closed here.
+                                    }
+                                    Some(Failure::Refuse {
+                                        header,
+                                        contains,
+                                        status,
+                                        message,
+                                    }) if header_is(&request, header, contains) => {
+                                        worker_failed.fetch_add(1, Ordering::SeqCst);
+                                        let body = format!("{{\"ok\":false,\"error\":\"{message}\"}}");
+                                        let response = format!("HTTP/1.1 {status} Refused\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                                        let _ = stream.write_all(response.as_bytes());
+                                    }
+                                    _ => {
+                                        let Ok(mut partials) = worker_partials.lock() else { return };
+                                        let response = answer(&request, &mut partials);
+                                        let _ = stream.write_all(response.as_bytes());
+                                    }
+                                }
                             }
                         }
                         Err(_) => std::thread::sleep(std::time::Duration::from_millis(2)),
                     }
                 }
             });
-            Self { addr, stop }
+            Self {
+                addr,
+                stop,
+                failed,
+                partials,
+            }
         }
 
         fn addr(&self) -> String {
             self.addr.clone()
+        }
+
+        /// How many bytes the server holds across every transfer id it saw: a resumed transfer
+        /// leaves one copy of its bytes, a repeated one leaves two.
+        fn held_total(&self) -> usize {
+            self.partials
+                .lock()
+                .map(|partials| partials.values().map(Vec::len).sum())
+                .unwrap_or_default()
         }
     }
 
@@ -334,6 +535,14 @@ mod tests {
         Some(RawRequest { headers, body })
     }
 
+    /// Whether a request carries `header` with `contains` somewhere in its value.
+    fn header_is(request: &RawRequest, header: &str, contains: &str) -> bool {
+        request
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case(header) && value.contains(contains))
+    }
+
     fn answer(request: &RawRequest, partials: &mut HashMap<String, Vec<u8>>) -> String {
         let header = |name: &str| {
             request
@@ -345,6 +554,22 @@ mod tests {
         };
         let id = header("X-Upload-Id");
         let file = partials.entry(id).or_default();
+        // The real server's guard: a chunk that does not start where the file ends answers 409
+        // with the count it holds, and the client continues from there. A retry after a lost
+        // connection meets this and resumes instead of appending the bytes a second time.
+        let start = header("Content-Range")
+            .strip_prefix("bytes ")
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(start, _)| start.parse::<u64>().ok());
+        if let Some(start) = start
+            && start != file.len() as u64
+        {
+            let body = format!(
+                "{{\"ok\":false,\"error\":\"the chunk does not start where the file ends\",\"received\":{}}}",
+                file.len()
+            );
+            return format!("HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
         file.extend_from_slice(&request.body);
         let received = file.len();
         // The completing chunk (the one carrying the digest) earns the ack; every chunk before it
@@ -446,6 +671,52 @@ mod tests {
         assert!(outcome.error.as_deref().unwrap_or("").contains("could not reach"), "{outcome:?}");
     }
 
+    /// The failure that ends the run when the retries are spent: the desktop stops answering
+    /// for good, so the run names one reason and stops instead of failing every item in turn.
+    #[test]
+    fn a_desktop_that_never_comes_back_ends_the_run_with_one_reason() {
+        let server = FakeServer::start_with(Failure::Drop {
+            header: "X-Filename",
+            contains: "second",
+            times: 0,
+        });
+        let dir = std::env::temp_dir().join("sortlens-send-dead-link");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let first = dir.join("first.jpg");
+        let second = dir.join("second.jpg");
+        let third = dir.join("third.jpg");
+        for path in [&first, &second, &third] {
+            std::fs::write(path, vec![9; 4]).expect("writable");
+        }
+        let mut queue = SendQueue::spawn_reconnecting(
+            server.addr(),
+            "tok-1",
+            None,
+            Reconnect {
+                attempts: 2,
+                delay_ms: 20,
+                cap_ms: 40,
+            },
+            vec![
+                item(1, "first.jpg", &first, true),
+                item(2, "second.jpg", &second, true),
+                item(3, "third.jpg", &third, true),
+            ],
+        );
+        let outcome = wait_done(&mut queue);
+        assert_eq!(outcome.sent, 1, "the first photograph landed before the link died");
+        assert_eq!(outcome.to_remove, vec![1], "only what the server acked is to be removed");
+        assert_eq!(
+            outcome.failed.len(),
+            1,
+            "the run stops after the item it could not reach: {outcome:?}"
+        );
+        assert_eq!(outcome.failed[0].0, 2);
+        assert!(outcome.error.as_deref().unwrap_or("").contains("could not reach"), "{outcome:?}");
+        assert_eq!(server.failed(), 3, "the first try plus two retries, and nothing after them");
+    }
+
     #[test]
     fn a_cancelled_run_stops_between_items_and_names_itself() {
         let server = FakeServer::start();
@@ -467,6 +738,134 @@ mod tests {
         assert_eq!(outcome.sent, 0, "cancel lands before the first item when asked early");
         assert!(outcome.to_remove.is_empty());
         assert!(outcome.error.is_none());
+    }
+
+    /// A desktop that stops answering after the first photograph: the run says what it is
+    /// doing (the attempt it is waiting on), then finishes the queue instead of ending at the
+    /// first refused connection. The fake drops every request whose file name holds `b-x`, so
+    /// the photograph named `b-x.jpg` is the one the link drops on.
+    #[test]
+    fn a_desktop_that_stops_answering_is_waited_for_and_the_run_finishes() {
+        let server = FakeServer::start_with(Failure::Drop {
+            header: "X-Filename",
+            contains: "b-x",
+            times: 1,
+        });
+        let dir = std::env::temp_dir().join("sortlens-send-reconnect");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let a = dir.join("a.jpg");
+        let b = dir.join("b-x.jpg");
+        let c = dir.join("c.jpg");
+        // The dropped photograph is larger than one chunk, so its first chunk is a ranged request
+        // the server records: the retry must continue past those bytes, not append them again.
+        const LARGE: usize = 600 * 1024;
+        std::fs::write(&a, vec![1u8; 8]).expect("writable");
+        std::fs::write(&b, vec![2u8; LARGE]).expect("writable");
+        std::fs::write(&c, vec![3u8; 8]).expect("writable");
+        let items = vec![
+            item(1, "a.jpg", &a, false),
+            item(2, "b-x.jpg", &b, false),
+            item(3, "c.jpg", &c, false),
+        ];
+        let mut queue = SendQueue::spawn_reconnecting(
+            server.addr(),
+            "tok-1",
+            None,
+            Reconnect {
+                attempts: 3,
+                delay_ms: 30,
+                cap_ms: 60,
+            },
+            items,
+        );
+        // The wait is published while it lasts: 1 is the first try, so the first retry is 2 of 4.
+        let mut seen = None;
+        for _ in 0..4000 {
+            if let Some(waiting) = queue.report().waiting {
+                seen = Some(waiting);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            seen,
+            Some(Attempt { next: 2, total: 4 }),
+            "the run says which attempt it is waiting for"
+        );
+        let outcome = wait_done(&mut queue);
+        assert_eq!(
+            outcome.sent, 3,
+            "the photograph the link dropped on lands after the wait: {outcome:?}"
+        );
+        assert!(outcome.failed.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.error, None, "one dropped connection is not a dead link");
+        assert_eq!(queue.report().waiting, None, "a finished run is not waiting");
+        assert_eq!(
+            server.held_total(),
+            8 + LARGE + 8,
+            "the retry resumed from the desktop's received count instead of sending those bytes twice"
+        );
+    }
+
+    /// A refusal the server meant — a bad name, a digest the bytes do not match — is not a
+    /// dropped connection, so it is not waited on: the item fails once and the run moves on.
+    #[test]
+    fn a_refusal_the_server_meant_is_not_retried() {
+        let server = FakeServer::start_with(Failure::Refuse {
+            header: "X-Filename",
+            contains: "b-x",
+            status: 422,
+            message: "the digest does not match the bytes that arrived",
+        });
+        let dir = std::env::temp_dir().join("sortlens-send-refused");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let a = dir.join("a.jpg");
+        let b = dir.join("b-x.jpg");
+        std::fs::write(&a, vec![1; 8]).expect("writable");
+        std::fs::write(&b, vec![2; 8]).expect("writable");
+        let mut queue = SendQueue::spawn_reconnecting(
+            server.addr(),
+            "tok-1",
+            None,
+            Reconnect {
+                attempts: 3,
+                delay_ms: 30,
+                cap_ms: 60,
+            },
+            vec![item(1, "b-x.jpg", &b, false), item(2, "a.jpg", &a, false)],
+        );
+        let outcome = wait_done(&mut queue);
+        assert_eq!(outcome.sent, 1, "the refusal is one failure, not the whole run: {outcome:?}");
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(outcome.failed[0].0, 1, "the refusal names the item it refused");
+        assert!(
+            outcome.error.is_none(),
+            "a refusal the server meant is not a dead link: {outcome:?}"
+        );
+        assert_eq!(queue.report().waiting, None, "a refusal is never waited on");
+    }
+
+    /// The policy's waits are short, doubling, and never past their cap: what a frame promises
+    /// when it says a run is waiting rather than dead.
+    #[test]
+    fn a_reconnect_policy_backs_off_and_stops_at_its_cap() {
+        let policy = Reconnect {
+            attempts: 5,
+            delay_ms: 100,
+            cap_ms: 500,
+        };
+        let waits: Vec<u128> = (0..6).map(|retry| policy.wait(retry).as_millis()).collect();
+        assert_eq!(waits, vec![100, 200, 400, 500, 500, 500]);
+        assert_eq!(policy.total(), 6, "the first try plus five retries");
+        assert_eq!(Reconnect::default().total(), 5, "the default waits four times after the first try");
+        let none = Reconnect {
+            attempts: 0,
+            delay_ms: 100,
+            cap_ms: 500,
+        };
+        assert_eq!(none.total(), 1, "no retries means the first refusal ends the item");
     }
 
     #[test]

@@ -464,6 +464,10 @@ pub struct SendSurface {
     pub total: usize,
     /// The photograph the run is on right now, by name.
     pub current: Option<String>,
+    /// The run is waiting to try again because the desktop stopped answering (M8's reconnect):
+    /// the attempt it waits for and the most attempts one photograph may take. `None` while it
+    /// is sending, so the section says plainly which of the two it is doing.
+    pub waiting: Option<SendAttempt>,
     /// What the last finished run produced, as the one sentence a notice would say. The host
     /// clears it the next time a run starts.
     pub last: Option<String>,
@@ -480,6 +484,16 @@ pub struct SendSurface {
     /// A scan has finished, so an empty list may say that nothing answered rather than staying
     /// quiet before the person has asked.
     pub discovery_ran: bool,
+}
+
+/// The attempt a waiting send run is about to make (M8's reconnect), for the sentence that
+/// says the run is trying again rather than dead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendAttempt {
+    /// The attempt this wait leads to, counting the first try as 1.
+    pub next: u32,
+    /// The most attempts one photograph may take, the first included.
+    pub total: u32,
 }
 
 /// One desktop heard on the local network (M8's discovery), named the way its beacon names it.
@@ -18309,6 +18323,20 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
             ),
         };
         ui.label(RichText::new(progress).size(12.0));
+        if let Some(wait) = &send.waiting {
+            // An interrupted run is not a dead one (M8): the worker waits and tries the same
+            // photograph again, resuming from the desktop's own received count, so the section
+            // says which attempt is coming instead of leaving the last progress line to imply a
+            // stall. Stop stays beside it: waiting is not a state a person cannot leave.
+            let sentence = crate::i18n::fmt(
+                "Waiting for the desktop — attempt {next} of {total}…",
+                &[
+                    ("next", &crate::i18n::count(u64::from(wait.next))),
+                    ("total", &crate::i18n::count(u64::from(wait.total))),
+                ],
+            );
+            ui.label(RichText::new(sentence).size(11.0).color(t.text_muted));
+        }
         if ui
             .button(RichText::new(tl!("Stop sending")).size(12.0))
             .on_hover_text(tl!(
@@ -31066,6 +31094,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A send run that lost its desktop (M8's reconnect) paints which attempt is coming and
+    /// still offers Stop: a wait is not a lock, and a phone that lost its Mac is never stuck
+    /// looking at a run that merely looks stalled on its last photograph.
+    fn a_waiting_run_says_which_attempt_and_still_stops(
+        state: &mut UiState,
+        actions: &std::cell::RefCell<Vec<Action>>,
+        frame: &dyn Fn(&mut UiState) -> egui::FullOutput,
+        tap: &dyn Fn(&mut UiState, egui::Pos2),
+    ) {
+        state.send.waiting = Some(SendAttempt { next: 2, total: 5 });
+        let output = frame(state);
+        assert!(
+            painted_at(&output.shapes, "Waiting for the desktop — attempt 2 of 5…").is_some(),
+            "a run that lost its desktop says so instead of looking stalled on its last photograph"
+        );
+        let stop = painted_at(&output.shapes, "Stop sending").expect("Stop is painted");
+        tap(state, stop.center());
+        assert!(
+            actions.borrow().iter().any(|a| matches!(a, Action::SendCancel)),
+            "Stop is offered during the wait, so a phone that lost its desktop is never stuck"
+        );
+        state.send.waiting = None;
+    }
+
     /// Where a painted string sits, so a test can put the pointer on it.
     fn painted_at(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<Rect> {
         fn walk(shape: &egui::Shape, needle: &str, found: &mut Option<Rect>) {
@@ -37398,9 +37450,14 @@ mod tests {
             text_rect(&output, "Sending IMG_0009.jpg — 3 of 5 finished").is_some(),
             "the run names the photograph it is on and its place"
         );
-        let at = button_rect(&output, "Stop sending").center();
-        tap(&mut state, at);
-        assert!(actions_cell.borrow().iter().any(|a| matches!(a, Action::SendCancel)));
+        // A run whose desktop stopped answering says which attempt it is waiting for (M8's
+        // reconnect), and Stop still leaves it: a wait is not a lock.
+        a_waiting_run_says_which_attempt_and_still_stops(
+            &mut state,
+            &actions_cell,
+            &|state: &mut UiState| frame(state, egui::RawInput::default()),
+            &|state: &mut UiState, at: egui::Pos2| tap(state, at),
+        );
         // Forget is disabled while the run is in flight: dropping the token mid-run would leave
         // the worker sending under a pairing this phone no longer keeps.
         let forgets = actions_cell.borrow().iter().filter(|a| matches!(a, Action::SendForget)).count();

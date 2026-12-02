@@ -2332,7 +2332,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `--announce` start now sends one UDP beacon on port 51827 carrying its name, served port and pinned
     digest, and the phone's pairing form lists what it heard and fills the address, port and fingerprint
     from one tap; discovery is opt-in on the server, the beacon is never a credential, and a paired digest
-    is still the wire's authority (2026-12-01; `MOBILE_PLAN.md`, M8).
+    is still the wire's authority (2026-12-01; `MOBILE_PLAN.md`, M8). A send run that loses its paired desktop
+    no longer dies at the first refused connection: it waits (four more tries, 500 ms doubling to an 8 s cap),
+    retries the same photograph under the same transfer id so the resumable upload continues from the server's
+    received count, paints "Waiting for the desktop — attempt n of m…" in Settings → Send to desktop with Stop
+    still offered, and ends the run with one reason only when the retries are spent; a server identity that is
+    not the pinned certificate is refused at once and never retried (2026-12-01; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

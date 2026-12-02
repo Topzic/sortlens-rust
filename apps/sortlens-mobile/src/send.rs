@@ -21,7 +21,7 @@ use sortlens_remote::client::{Client, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
-use sortlens_ui::{SendCandidate, SendSurface, i18n};
+use sortlens_ui::{SendAttempt, SendCandidate, SendSurface, i18n};
 
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
@@ -415,6 +415,10 @@ impl DesktopLink {
             done: report.done,
             total: report.total,
             current: report.current,
+            waiting: report.waiting.map(|attempt| SendAttempt {
+                next: attempt.next,
+                total: attempt.total,
+            }),
             last: self.last.clone(),
             checking: self.check.is_some(),
             check: self.check_last.clone(),
@@ -585,6 +589,7 @@ mod tests {
         let surface = link.surface();
         assert!(!surface.paired);
         assert!(!surface.sending);
+        assert!(surface.waiting.is_none(), "an unpaired phone never says a run is waiting");
         assert!(surface.last.is_none());
         // The send is refused before any thread exists, and the surface stays the same.
         link.send(vec![SendItem {
