@@ -14,6 +14,7 @@ pub mod appearance;
 pub mod back;
 pub mod entry;
 pub mod launch;
+pub mod page_cache;
 pub mod photos;
 pub mod photos_cache;
 pub mod photos_page;
@@ -234,7 +235,10 @@ impl App {
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
             link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device)
                 .with_pin(pin)
-                .with_install(install),
+                .with_install(install)
+                // The last page the desktop listed survives the OS ending the process, so a
+                // phone that opens in a tunnel paints what it last saw instead of nothing.
+                .with_page_cache(page_cache::path(&data_dir)),
             data_dir,
             importing: false,
             awaiting_access: false,

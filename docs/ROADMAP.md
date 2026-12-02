@@ -2389,6 +2389,19 @@ client's two one-row writes and the blank-word no-op, the phone's fake-server wr
 shell's Info page — tap Green asks and paints nothing until the answer, the active Green asks for None, a
 keyword chip removes, the field adds, and one back closes the page. Six catalogues already held the rows.
 The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
+**A page the phone read from the desktop is still on the shelf after a relaunch (2026-12-02;
+`MOBILE_PLAN.md`, M0/M8).** The M0 audit read the handoff's backend data model, its write APIs and its
+settings storage and named the one gap it could close without a schema decision:
+`ios-app/src/hooks/useBrowse.ts` keeps the last browse windows on the phone itself (180 rows, eight
+questions, folder/path/GPS/camera/keywords stripped), while this build kept the page in memory only.
+`apps/sortlens-mobile/src/page_cache.rs` writes the answered first page to `Cache/remote-page.json`
+(at most 180 rows, keyed by the desktop's host, port, filter and order, holding no token, no path and no
+photograph), `DesktopLink` writes it on every landed page and paints it under the existing refusal
+sentence when a later launch cannot reach that same desktop, `forget` removes it with the token, and a
+torn file reads as no snapshot. `RemotePage`/`RemotePhoto` gained serde rather than a second wire format.
+Tests: `a_page_the_phone_read_once_is_still_on_the_shelf_after_a_relaunch` (write, restore, another
+question, another address, forgotten pairing, no cache) and the four `page_cache` tests. The on-device
+pass remains open.
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

@@ -7,6 +7,7 @@
 //! face is a [`Transport`], so the tests run the real server over TCP while the app's own
 //! transport backs the same protocol — the wire format is the crate's, not the transport's.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -823,7 +824,10 @@ pub(crate) fn upload_headers(item: &UploadItem, id: &str, sha: Option<&str>, tok
 /// Deliberately narrower than the catalog's whole `Photo`: the wire carries what a phone's grid
 /// and viewer paint — the id it asks the thumbnail route with, the name, the pixels, the file's
 /// size and the review state — and none of the machine's paths a remote device has no use for.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// It serializes so the phone can keep the last page it read across a launch (the page cache);
+/// the wire's `page_from_result` stays the only reader of the desktop's own JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemotePhoto {
     /// The id a thumbnail request names.
     pub id: sortlens_core::PhotoId,
@@ -848,7 +852,7 @@ pub struct RemotePhoto {
 
 /// One page of the desktop's library: the photographs in this window and how many the whole
 /// filtered library holds, so the phone can say `3 of 412` without walking every page.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemotePage {
     /// The photographs in this window, in the server's order.
     pub photos: Vec<RemotePhoto>,

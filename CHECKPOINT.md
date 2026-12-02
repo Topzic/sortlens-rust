@@ -11272,6 +11272,29 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   `UIFileSharingEnabled` folder opened in Files, then the limited-selection case that reaches past the newest
   page. Albums waits for M5; M0 stays blocked.
 
+## 2026-12-02 (hundred-and-ninety-seventh) — a page the phone read from the desktop survives the launch
+
+- **Slice.** M0's data-model audit landed (the handoff's `backend/app/core/database.py`, `images.py`,
+  `tags.py`, `actions.py`, `browse.py`, `settings_api.py` read, and the mapping/gaps recorded in
+  `docs/MOBILE_PLAN.md`), and the one gap it could close without a schema decision closed with it: the
+  reference keeps answered browse windows on the phone (`ios-app/src/hooks/useBrowse.ts`), this build did not.
+- **What shipped.** `apps/sortlens-mobile/src/page_cache.rs` — the answered first page written to
+  `Cache/remote-page.json`, bounded to 180 rows, keyed by host, port, filter and order, no token, no path,
+  no photograph. `DesktopLink::{with_page_cache, remember_page, restore_page}` writes on every landed page
+  and paints the kept rows under the existing refusal sentence when a launch cannot reach that same
+  desktop; `forget` deletes the file; `RemotePage`/`RemotePhoto` gained serde instead of a second format.
+- **Tests (fail-then-pass).** `a_page_the_phone_read_once_is_still_on_the_shelf_after_a_relaunch` failed
+  before the restore path existed and passes now; four `page_cache::tests` hold the round-trip and identity,
+  the damaged file, the absence of credentials/paths and the 180-row bound.
+- **Gates.** `cargo fmt --all`; `cargo clippy -p sortlens-mobile -p sortlens-remote --all-targets -- -D warnings`;
+  `cargo xtask ci`. Not run: the on-device pass (both physical iPhones `unavailable`), `cargo xtask mobile
+  android` without an NDK, `cargo xtask screenshots` (known font-gap baseline).
+- **Files.** `apps/sortlens-mobile/src/page_cache.rs` (new), `apps/sortlens-mobile/src/send.rs`,
+  `apps/sortlens-mobile/src/lib.rs`, `crates/remote/src/client.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** M10's first rung: the handoff's `docs/feature-comparison.md` checked claim by claim, and the
+  reversible local-data clear the settings audit names (`clearLocalAppData`'s key list); the on-device pass
+  whenever a person and an unlocked paired phone are available.
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

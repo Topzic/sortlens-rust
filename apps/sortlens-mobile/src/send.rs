@@ -24,8 +24,19 @@ use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
 use sortlens_ui::{RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
+use crate::page_cache;
+
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
+
+/// Seconds since the Unix epoch, for a cache's stamp. A clock that cannot name the epoch reads
+/// zero, which the page cache treats as "no stamp" rather than as a date in 1970.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
 
 /// What a pairing attempt reported, once it lands.
 type PairResult = Result<(String, String), String>;
@@ -192,6 +203,9 @@ pub struct DesktopLink {
     /// Why the last read failed, as one sentence. A refusal is a state the screen says out loud,
     /// never an empty page that reads as "the desktop holds nothing".
     page_error: Option<String>,
+    /// Where the last answered page is kept between launches. `None` keeps it in memory only, so a
+    /// test or a host with no writable folder is never forced to have one.
+    page_cache: Option<PathBuf>,
     /// A page has been asked for and answered at least once.
     page_read: bool,
     /// The desktop thumbnails the phone holds, oldest first. Bounded by [`REMOTE_THUMB_CACHE`]:
@@ -237,6 +251,7 @@ impl DesktopLink {
             page: None,
             page_query: None,
             page_error: None,
+            page_cache: None,
             page_read: false,
             thumbs: VecDeque::new(),
             thumb_wanted: VecDeque::new(),
@@ -255,6 +270,14 @@ impl DesktopLink {
     #[must_use]
     pub fn with_pin(mut self, pin: Option<Pin>) -> Self {
         self.pin = pin;
+        self
+    }
+
+    /// Keep the last answered page at `path`, so a phone that reopens with no network paints the
+    /// rows it last read (under the sentence that says the desktop could not be read).
+    #[must_use]
+    pub fn with_page_cache(mut self, path: impl Into<PathBuf>) -> Self {
+        self.page_cache = Some(path.into());
         self
     }
 
@@ -545,6 +568,9 @@ impl DesktopLink {
                 self.page = Some(page.clone());
                 self.page_error = None;
                 self.thumb_failed.clear();
+                // The first page of a question is the one worth keeping: it is what a launch
+                // with no network paints, and a later page grows it again once the desktop answers.
+                self.remember_page(page, &query);
             }
             Ok(page) => {
                 // A later page is appended to the rows the phone already holds, so `Load more
@@ -570,12 +596,58 @@ impl DesktopLink {
                 // The rows already on the glass stay: a failed next page is a sentence over the
                 // library, not an empty desktop. Only a refusal with nothing held leaves no page.
                 self.page_error = Some(reason.clone());
+                // Nothing held and a page the last launch kept for this same question: paint it
+                // under the refusal's sentence rather than an empty desktop that reads as a
+                // library the phone cannot see. The sentence stays, so the rows are never
+                // mistaken for this launch's answer.
+                if self.page.is_none() {
+                    self.restore_page(&query);
+                }
             }
         }
         if answer.is_ok() {
             self.page_query = Some(query);
         }
         Some(answer)
+    }
+
+    /// Keep an answered first page for the next launch.
+    ///
+    /// A cache that cannot be written is dropped without a word: it is a convenience, and it must
+    /// never stand between a person and the page the desktop just answered.
+    fn remember_page(&self, page: &RemotePage, query: &(sortlens_engine::Filter, sortlens_engine::Sort)) {
+        let Some(path) = self.page_cache.as_ref() else {
+            return;
+        };
+        let snapshot = page_cache::Snapshot {
+            saved: unix_now(),
+            host: self.host.clone(),
+            port: self.port,
+            filter: query.0.clone(),
+            sort: query.1.id().to_string(),
+            page: page.clone(),
+        };
+        let _ = page_cache::save(path, &snapshot);
+    }
+
+    /// Paint the page a previous launch kept, when it answers this exact desktop and question.
+    ///
+    /// Returns whether one was adopted, so the caller knows the rows on the glass are a kept copy
+    /// rather than this launch's answer (the refusal's own sentence is what says so).
+    fn restore_page(&mut self, query: &(sortlens_engine::Filter, sortlens_engine::Sort)) -> bool {
+        let Some(path) = self.page_cache.as_ref() else {
+            return false;
+        };
+        let Some(snapshot) = page_cache::load(path) else {
+            return false;
+        };
+        if !snapshot.answers(&self.host, self.port, &query.0, query.1) {
+            return false;
+        }
+        self.page = Some(snapshot.page);
+        self.page_query = Some(query.clone());
+        self.thumb_failed.clear();
+        true
     }
 
     /// Whether the held page answers this filter and this sort. The host opens the desktop again
@@ -640,6 +712,12 @@ impl DesktopLink {
         // token forgets what it read — and the pictures it carried back with it: a later pairing
         // must not paint a stranger's rows.
         self.clear_shelf();
+        // The page kept for the next launch describes the desktop this phone is leaving. A later
+        // pairing must not paint a stranger's rows, so the cache goes with the token.
+        if let Some(path) = self.page_cache.as_ref() {
+            // A cache that cannot be removed is a cache, not a state: the next read overwrites it.
+            let _ = std::fs::remove_file(path);
+        }
         self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
@@ -1900,6 +1978,113 @@ mod tests {
         assert!(!link.page_matches(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural));
         link.read_page(0, 2, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
         assert!(link.page().is_none(), "a new question drops the rows of the old one");
+    }
+
+    /// A page the phone read survives the OS ending the process, and a launch whose desktop cannot
+    /// be reached paints it under the refusal's sentence (the reference's offline snapshot).
+    ///
+    /// The reference app (`ios-app/src/hooks/useBrowse.ts`) writes each answered browse window to
+    /// AsyncStorage and paints it when the Mac does not answer. This is that behaviour over this
+    /// build's page: a first launch reads a page and keeps it; a second launch whose desktop refuses
+    /// paints the kept rows with the refusal beside them; a kept page for another question, or
+    /// another desktop, is never painted; and forgetting the pairing forgets the kept page too.
+    #[test]
+    fn a_page_the_phone_read_once_is_still_on_the_shelf_after_a_relaunch() {
+        let answer = serde_json::json!({
+            "ok": true,
+            "result": {
+                "total": 412,
+                "offset": 0,
+                "sort": "natural",
+                "photos": [
+                    { "id": 1, "name": "IMG_0001.jpg", "width": 4032, "height": 3024, "size": 4_800_000 },
+                    { "id": 2, "name": "IMG_0002.heic" }
+                ]
+            }
+        });
+        let fixture = sortlens_testkit::Fixture::new("phone-page-cache");
+        let cache = crate::page_cache::path(fixture.root());
+        let filter = sortlens_engine::Filter::default();
+        let sort = sortlens_engine::Sort::Natural;
+
+        let (addr, _request, server) = fake_api_server(answer);
+        let mut first = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-cache", DEVICE).with_page_cache(&cache);
+        first.read_page(0, 24, &filter, sort);
+        let mut landed = None;
+        for _ in 0..20_000 {
+            if let Some(result) = first.poll_page() {
+                landed = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        landed.expect("the first read answers").expect("the fake desktop serves it");
+        server.join().expect("the fake server finishes");
+        let kept = crate::page_cache::load(&cache).expect("the answered page is kept for the next launch");
+        assert_eq!(kept.page.total, 412);
+        assert_eq!(kept.page.photos.len(), 2);
+        assert!(kept.saved > 0, "the kept page carries when it landed");
+        drop(first);
+
+        // The next launch of the same phone against the same desktop, which has now stopped
+        // answering: the fake server held the only listener and has finished.
+        let mut second = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-cache", DEVICE).with_page_cache(&cache);
+        second.read_page(0, 24, &filter, sort);
+        let mut refused = None;
+        for _ in 0..20_000 {
+            if let Some(result) = second.poll_page() {
+                refused = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(refused.expect("the read answers").is_err(), "a closed port is a refusal");
+        assert!(second.page_error().is_some(), "the refusal is still said out loud");
+        let painted = second.page().expect("the kept page is painted rather than an empty desktop");
+        assert_eq!(painted.total, 412);
+        assert_eq!(painted.photos[1].name, "IMG_0002.heic");
+        assert!(second.page_matches(&filter, sort), "the held rows answer this question");
+
+        // A question the kept page does not answer paints nothing: a kept page is not a wildcard.
+        let mut other = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-cache", DEVICE).with_page_cache(&cache);
+        let narrowed = sortlens_engine::Filter {
+            text: "beach".to_string(),
+            ..sortlens_engine::Filter::default()
+        };
+        other.read_page(0, 24, &narrowed, sort);
+        for _ in 0..20_000 {
+            if other.poll_page().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(other.page().is_none(), "a kept page answers one question, not every question");
+
+        // Another desktop's address is another library's rows, even with the same port.
+        let mut stranger = DesktopLink::open("localhost", addr.port(), "tok-cache", DEVICE).with_page_cache(&cache);
+        stranger.read_page(0, 24, &filter, sort);
+        for _ in 0..20_000 {
+            if stranger.poll_page().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(stranger.page().is_none(), "a kept page is never painted over another address");
+
+        // Forgetting the pairing forgets what it read, as `clear_shelf` already does in memory.
+        second.forget();
+        assert!(crate::page_cache::load(&cache).is_none(), "the kept page goes with the token");
+
+        // The whole cache is optional: a phone whose cache folder cannot be written still reads.
+        let mut without = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-cache", DEVICE);
+        without.read_page(0, 24, &filter, sort);
+        for _ in 0..20_000 {
+            if without.poll_page().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(without.page().is_none(), "a link with no cache invents no rows");
     }
 
     /// A desktop that refuses the page leaves the phone a reason and no rows: a failed browse
