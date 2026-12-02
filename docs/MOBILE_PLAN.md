@@ -3246,9 +3246,46 @@ owner, an unlocked phone and the signing identity). Next: M10's repeatable signi
 release packaging, then the independently observed on-device acceptance; the phone restore path itself is now
 implemented and tested on the host, but a real iPhone's Files/Documents round trip remains unproven.
 
+**Progress (2026-12-02, M10's release packaging: the iOS bundle ships as an unsigned IPA-shaped zip).** The
+device run used to end at a loose `Sortlens.app`, and a rebuild wrote a new executable under an earlier owner
+pass's `_CodeSignature`, `embedded.mobileprovision` and `SC_Info` — signatures over bytes that no longer
+existed. `xtask/src/ios.rs` now clears those leaves in place at the top of `build` (`clear_stale_signing`,
+tested by `a_rebuild_drops_the_previous_signature_and_profile`), leaves a normal file beside them alone, and
+refuses to pack if one cannot go. The same file packs the built bundle into
+`target/ios/device/sortlens-<version>-ios-unsigned.ipa`: a stored-member zip whose first member below
+`Payload` is `Payload/Sortlens.app/Info.plist`, with directories as their own entries, names relative to the
+package, no symbolic link followed, and the archive written to a temporary and renamed, so an interrupted pack
+leaves no half archive under the name. `package_file_name` keeps the version and one sanitised label;
+`device_summary` names the one app and, in the app's own words, that the package is not an installable IPA —
+signing needs an Apple identity and a provisioning profile, which this run did not have (no certificate,
+account or device used). `.github/workflows/release.yml` adds the `ios` job (macOS, `aarch64-apple-ios`,
+`cargo xtask ios device`); `publish` now needs it, hashes `*.ipa` and attaches `dist/*.ipa`, with one glob per
+line. Tests (fail-then-pass): `the_device_bundle_packs_into_a_zip_with_its_signature_inside` (failed when the
+test read the central directory from byte zero; it now walks the local headers and checks the end record),
+`a_rebuild_drops_the_previous_signature_and_profile`, `the_package_checksums_are_the_ones_zip_readers_verify`,
+`an_interrupted_pack_never_leaves_half_an_archive_under_its_name` and
+`the_release_workflow_packs_and_attaches_the_ios_bundle` (failed against the workflow before the `ios` job)
+and `a_bundle_without_its_info_plist_is_not_packed` (failed before the guard, with an archive written).
+The volume's `._` companions and Finder's `.DS_Store` are skipped because a release package carries app bytes,
+not folder notes. A real `cargo xtask ios device` run then left `sortlens-0.2.0-ios-unsigned.ipa` holding
+`Payload`, `Payload/Sortlens.app`, `Info.plist` and the executable, and `unzip -t` found no errors.
+Files: `xtask/src/ios.rs`, `xtask/src/main.rs`, `.github/workflows/release.yml`, `docs/RELEASE.md`, this doc and
+`docs/ROADMAP.md` (SL-J10). Gates: `cargo test -p xtask` (84), `cargo clippy -p xtask --all-targets -- -D
+warnings`, `cargo fmt --all -- --check` and `cargo xtask ci` (exit 0). Not run: the on-device pass (both physical
+devices are `unavailable`; it needs the owner, an unlocked phone and the signing identity), `cargo xtask deny`
+(the known AppleDouble advisory-cache parse failure on this machine) and `cargo xtask screenshots` (the known
+font-gap baseline; this slice paints nothing). Next: M10's independently observed on-device acceptance, which
+remains blocked on a phone this machine can see.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-02): the phone's backup and restore landed (M10).** `apps/sortlens-mobile/src/backup.rs`
+**Latest (2026-12-02): the iOS device build is a release package, not a folder (M10).** `cargo xtask ios
+device` clears any signature and provisioning profile an earlier owner pass left in the bundle, links the fresh
+one and packs it into `sortlens-<version>-ios-unsigned.ipa` beside it, and `docs/RELEASE.md` and the release
+workflow's new `ios` job publish that package with no Apple identity. Its next slice is the independently
+observed on-device acceptance pass (it needs the owner, an unlocked paired phone and the identity).
+
+**Previous (2026-12-02): the phone's backup and restore landed (M10).** `apps/sortlens-mobile/src/backup.rs`
 writes a stamped archive into the phone's own backup folder and restores the newest one into a fresh
 `Restored <stamp>` folder beside it, never into the open catalog; the phone's `Backup` page opens from
 Settings' `Back up library…` row. The next slice is M10's repeatable signing/device testing and release

@@ -62,7 +62,7 @@ phases"), and the list shrinks as those rows are ticked.
   photograph is its own thumbnail pin; clumps are count discs, and the style menu has Auto, Original, Ink, Paper,
   Blueprint and Mono. A real basemap is a `tiles/` folder or a `tiles.mbtiles` archive you supply, and names are a
   `places.txt` you supply; nothing is downloaded.
-- **The remote half exists and the phone can use it; nothing is packaged for a phone yet.** A
+- **The remote half exists and the phone can use it; the release packs the iOS bundle unsigned.** A
   token-authenticated server (`apps/sortlens-server`), a pairing code, scoped device tokens and resumable
   uploads ship, and Settings → Sync & devices spawns and follows that server. `apps/sortlens-mobile` is the
   native Rust app over the same engine and shell — it indexes the device's photographs, keeps its own settings
@@ -80,9 +80,12 @@ phases"), and the list shrinks as those rows are ticked.
   before attaching the file — a sideloaded APK needs no signing identity, but a key that lets one release
   update another in place is a release secret the owner can add. The build jobs attach their archives as
   workflow artefacts with one glob per line, because `upload-artifact` reads `path` as newline-separated:
-  two globs on one line match nothing and still report success. No AAB (that is Play-distribution
-  tooling), no `.ipa` (that
-  needs the Apple identity the M10 table names), and no device verification yet — `cargo xtask mobile`
+  two globs on one line match nothing and still report success. The same workflow's `ios` job, on a
+ macOS runner, attaches `sortlens-<version>-ios-unsigned.ipa`:
+  the bundle packed into a stored zip under `Payload/Sortlens.app`, with no Apple identity, certificate,
+  account or device used. The name says `unsigned` because that package is not installable: signing it
+ with the identity the M10 table names is the owner's step. No AAB (that is Play-distribution tooling),
+ and no device verification yet — `cargo xtask mobile`
   checks both targets on CI's runners, and running them on hardware waits for a machine with the NDK,
   Xcode and the iOS Photos framework. See §10 of `docs/ARCHITECTURE.md`.
 - **No localisation.** The interface is English (Phase 4); the font stack and the keymap already handle the

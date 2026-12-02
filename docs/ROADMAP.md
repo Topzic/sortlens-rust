@@ -2253,6 +2253,13 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   library only (`cargo rustc --crate-type staticlib`), so the Android dylib's Keychain symbols no longer
   fail the link; the signed bundle installs on the paired iPhone with `devicectl`, and its first launch
   waits on an unlocked phone.
+**A device build is a package, not a folder (2026-12-02):** `cargo xtask ios device` now clears any
+signature and provisioning profile an earlier owner pass left in `target/ios/device/Sortlens.app`, links the
+fresh bundle and packs it into `sortlens-<version>-ios-unsigned.ipa` beside it — a stored zip whose members are
+`Payload/Sortlens.app/…` through a temporary file, so an interrupted pack never leaves half an archive under
+the name. The name says `unsigned` because this repository has no Apple identity and invents none; the run
+prints what the package is and what installing still needs, and the release workflow's new `ios` job builds and
+uploads it without a certificate, account or secret.
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
@@ -3607,8 +3614,8 @@ the on-device Files/Documents round trip remains open.
     the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the timeline's live rubber-band
     scale and its position scrubber, and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,
-    RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); an `.ipa` in the
-    release workflow (the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
+    RAW — HEIC and the import accounting are done above, a real-device library); video playback and media badges (a video's poster is now a grid photo, but it is a still); a signed, installable `.ipa` (the release workflow now attaches the unsigned package, so
+    signing needs the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
 
 ### Phase 5 — Autonomous GitHub maintenance setup

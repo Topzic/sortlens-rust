@@ -5,7 +5,8 @@ name: release
 # request runs, and it runs beside the builds rather than in front of them: `publish` waits for it, so
 # a tree that would fail the gates still never reaches a release, but the fifteen minutes it spends
 # compiling no longer sit in front of a twenty-minute Windows build that was going to run anyway.
-# `android` builds the phone's APK — no signing identity is
+# `ios` packs the device bundle into an `unsigned` IPA-shaped zip (there is no Apple identity
+# here), and `android` builds the phone's APK — no signing identity is
 # needed, because a sideloaded APK is signed with a self-signed keystore generated for the run, named
 # to `cargo apk` through `CARGO_APK_RELEASE_KEYSTORE` and its password (a release build stops before
 # it signs without them) and verified with `apksigner` afterwards; and `publish` runs only on a tag,
@@ -95,6 +96,37 @@ jobs:
           name: android-apk
           path: sortlens-*-android.apk
 
+  ios:
+    name: the iOS bundle, unsigned
+    # There is no Apple identity in this repository — none can be, and none is invented here — so this
+    # job publishes what a Mac without one can build: the device bundle packed into its IPA-shaped
+    # zip, whose name says unsigned. It is not an installable IPA; signing it is the owner's step, and
+    # docs/RELEASE.md says what that needs. The xtask links the app for aarch64-apple-ios, drops any
+    # signature left by an earlier owner pass, and packs Payload/Sortlens.app through the packer the
+    # xtask tests read back, so the archive this job publishes is the one those tests trust.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-device
+      - name: build and pack
+        run: |
+          set -eu
+          cargo xtask ios device
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/sortlens-mobile/Cargo.toml | head -n 1)"
+          package="$(find target/ios/device -name '*-ios-unsigned.ipa' -print -quit)"
+          cp "$package" "sortlens-${version}-ios-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned
+          # One glob per line, as everywhere in this file.
+          path: |
+            sortlens-*-ios-unsigned.ipa
   build:
     name: ${{ matrix.target }}
     strategy:
@@ -154,6 +186,7 @@ jobs:
       - verify
       - build
       - android
+      - ios
     # A manual run from `main` must not create a release: it stops here, its artefacts stay workflow
     # artefacts, and a tag run is what attaches everything to the real release.
     if: startsWith(github.ref, 'refs/tags/')
@@ -166,7 +199,7 @@ jobs:
       - name: checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.zip *.apk > SHA256SUMS
+          sha256sum *.tar.gz *.zip *.apk *.ipa > SHA256SUMS
           while read -r sum file; do echo "$sum  $file" > "$file.sha256"; done < SHA256SUMS
           cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
@@ -175,6 +208,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.apk
+            dist/*.ipa
             dist/*.sha256
             dist/SHA256SUMS
           generate_release_notes: false

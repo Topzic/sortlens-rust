@@ -89,7 +89,8 @@ fn help() {
   mobile   check the phone app and the crates under it for Android and iOS (`mobile android|ios` for one),
            asking the CRAFT_FONTS_SCRIPTS trim a phone build embeds with
   ios      build the iOS host bundle: `ios sim` also installs and launches it on the booted
-           simulator, `ios device` stops at an unsigned link for the device
+ simulator, `ios device` packs the unsigned device bundle into its IPA-shaped
+ piece, `sortlens-<version>-ios-unsigned.ipa`, and stops before signing
   layers   enforce the dependency layering rules
   roots    enforce the crate-level lint header
   assets   enforce that every asset has a provenance entry
@@ -179,13 +180,17 @@ fn ios_build() -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Err("the iOS host needs macOS and Xcode; `cargo xtask mobile ios` type-checks it elsewhere".into());
     }
+    if platform == ios::Platform::Device {
+        // The device run leaves something a release can publish: the unsigned bundle packed into
+        // the IPA-shaped zip, which a Mac without an Apple identity can build and no signing pass
+        // this repository does not have could improve on. The summary says what it still needs.
+        let (app, package) = ios::package(platform)?;
+        println!("xtask: {}", ios::device_summary(&app, &package));
+        return Ok(());
+    }
     let app = ios::build(platform)?;
     println!("xtask: {}", app.display());
-    if platform == ios::Platform::Simulator {
-        ios::install_and_launch(&app)?;
-    } else {
-        println!("xtask: device bundle left unsigned; signing is the owner's identity, never this task");
-    }
+    ios::install_and_launch(&app)?;
     Ok(())
 }
 

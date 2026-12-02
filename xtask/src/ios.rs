@@ -265,6 +265,10 @@ pub fn build(platform: Platform) -> Result<PathBuf, String> {
     let work = target_dir.join("ios").join(platform.directory());
     let app = work.join(format!("{EXECUTABLE}.app"));
     fs::create_dir_all(&app).map_err(|error| format!("{}: {error}", app.display()))?;
+    // A previous owner signing pass leaves its identity and provisioning profile beside the old
+    // executable. This build overwrites that executable, so those files are now a signature over
+    // bytes that no longer exist, and packing them would carry an old profile into a new phone.
+    clear_stale_signing(&app)?;
     let plist_path = app.join("Info.plist");
     fs::write(&plist_path, plist(env!("CARGO_PKG_VERSION"))).map_err(|error| format!("{}: {error}", plist_path.display()))?;
 
@@ -306,6 +310,275 @@ pub fn build(platform: Platform) -> Result<PathBuf, String> {
         return Err("clang could not link the iOS host".to_string());
     }
     Ok(app)
+}
+
+/// The files a signing pass leaves inside a bundle. A rebuild produces a new executable, so any
+/// of these from an earlier pass is stale, invalid and potentially somebody else's identity or
+/// provisioning profile. The build removes them before it writes the new bundle; a package then
+/// carries only a signature made after the build, never a leftover one.
+pub const SIGNING_LEFTOVERS: &[&str] = &[
+    "_CodeSignature",
+    "CodeResources",
+    "embedded.mobileprovision",
+    "SC_Info",
+    "archived-expanded-entitlements.xcent",
+];
+
+/// Remove a previous build's signature and provisioning profile from the bundle folder, in place.
+/// A missing leaf is normal; a path that exists but cannot be removed is an error, because the
+/// next package would otherwise carry a signature over bytes that no longer exist.
+pub fn clear_stale_signing(app: &Path) -> Result<(), String> {
+    for name in SIGNING_LEFTOVERS {
+        let path = app.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let removed = if metadata.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        removed.map_err(|error| format!("could not remove the previous {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The name a package is published under. The label says whether an Apple identity signed it;
+/// this repository has none, so the only label it can produce by itself is "unsigned". The name
+/// carries the version and no team, account, device or path.
+#[must_use]
+pub fn package_file_name(version: &str, label: &str) -> String {
+    let label: String = label
+        .chars()
+        .map(|letter| {
+            if letter.is_ascii_alphanumeric() || letter == '-' {
+                letter
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("sortlens-{version}-ios-{label}.ipa")
+}
+
+/// How a device run leaves the tree: where the unsigned bundle is, where its package is, and the
+/// one fact a person needs before they try to install it. The package is an IPA-shaped zip of
+/// the app; it is not an installable IPA until the owner signs it with an Apple identity.
+#[must_use]
+pub fn device_summary(app: &Path, package: &Path) -> String {
+    format!(
+        "unsigned device bundle: {}\n\
+         unsigned package: {}\n\
+         The package's one app is Payload/{EXECUTABLE}.app. It is not an installable IPA: \
+         installing needs an Apple identity and a provisioning profile, which this run did not \
+         have (no certificate, no Apple account and no device were used).\n\
+         Signing, distribution and the on-device pass remain the owner's.",
+        app.display(),
+        package.display()
+    )
+}
+
+/// Pack the built bundle into the IPA-shaped zip a release keeps. The signature is deliberately
+/// *not* stripped: a bundle the owner signed after the build must travel signed inside the
+/// package. The zip is stored, not deflated, because the app's executable is already compressed
+/// and a stored archive keeps the layout readable to any unpacker, and it goes through a
+/// temporary in the target's own folder so an interrupted write cannot leave a half archive
+/// under the name.
+pub fn package_app(app: &Path, target: &Path) -> Result<(), String> {
+    if !app.is_dir() {
+        return Err(format!("{} is not an app bundle", app.display()));
+    }
+    let plist = app.join("Info.plist");
+    if !plist.is_file() {
+        return Err(format!(
+            "{} has no Info.plist, which an install reads before anything else",
+            app.display()
+        ));
+    }
+    let files = bundle_files(app)?;
+    let zip = stored_zip(&files)?;
+    let folder = target.parent().ok_or_else(|| format!("{} has no folder", target.display()))?;
+    fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let temporary = target.with_extension(format!("ipa.tmp-{}", std::process::id()));
+    if let Err(error) = fs::write(&temporary, &zip) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", temporary.display()));
+    }
+    if target.exists()
+        && let Err(error) = fs::remove_file(target)
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", target.display()));
+    }
+    if let Err(error) = fs::rename(&temporary, target) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", target.display()));
+    }
+    Ok(())
+}
+
+/// The bundle's members, in the order an installer wants them: the Payload folder, the app, its
+/// Info.plist, then every file below it in name order. Directories are entries too, so an
+/// unpacker that trusts names does not have to invent them, and a symbolic link is refused
+/// rather than followed: its target could be outside the bundle.
+fn bundle_files(app: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let app_name = format!("{EXECUTABLE}.app");
+    let prefix = format!("Payload/{app_name}");
+    let mut files = vec![("Payload".to_string(), Vec::new()), (prefix.clone(), Vec::new())];
+    collect_bundle(app, &prefix, &mut files)?;
+    Ok(files)
+}
+
+fn collect_bundle(folder: &Path, entry: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    let mut children = fs::read_dir(folder)
+        .map_err(|error| format!("{}: {error}", folder.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{}: {error}", folder.display()))?;
+    children.sort_by_key(std::fs::DirEntry::file_name);
+    for child in children {
+        let name = child.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+            return Err(format!("the bundle holds an entry this package will not name: {name:?}"));
+        }
+        if name.starts_with("._") || name == ".DS_Store" {
+            // The volume's AppleDouble companions and Finder's folder notes describe the folder,
+            // not the app: an install reads none of them, and a release package carries neither.
+            continue;
+        }
+        let path = child.path();
+        let entry = format!("{entry}/{name}");
+        let kind = child.file_type().map_err(|error| format!("{}: {error}", path.display()))?;
+        if kind.is_dir() {
+            files.push((entry.clone(), Vec::new()));
+            collect_bundle(&path, &entry, files)?;
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            files.push((entry, bytes));
+        } else {
+            return Err(format!("{} is a link, which a package never follows", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// One stored-member zip: local headers and their bytes, then the central directory, then the
+/// end record. The app's Info.plist is already first because it is the first file the collector
+/// names below the app, and all names are relative to Payload, never absolute.
+fn stored_zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut directory = Vec::with_capacity(files.len());
+    let (dos_date, dos_time) = dos_stamp(SystemTime::now());
+    for (name, data) in files {
+        let name = name.as_bytes();
+        let offset = u32::try_from(out.len()).map_err(|_| "the package is larger than one zip holds".to_string())?;
+        let size = u32::try_from(data.len()).map_err(|_| format!("{} is larger than one zip member", String::from_utf8_lossy(name)))?;
+        let crc = crc32(data);
+        let name_length = u16::try_from(name.len()).map_err(|_| "a member's name is longer than a zip header holds".to_string())?;
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored: no compression method
+        out.extend_from_slice(&dos_time.to_le_bytes());
+        out.extend_from_slice(&dos_date.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_length.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // no extra field
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        directory.push((name.to_vec(), crc, size, offset));
+    }
+    let directory_offset = u32::try_from(out.len()).map_err(|_| "the package is larger than one zip holds".to_string())?;
+    for (name, crc, size, offset) in &directory {
+        let name_length = u16::try_from(name.len()).map_err(|_| "a member's name is longer than a zip header holds".to_string())?;
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20u16.to_le_bytes()); // made by
+        out.extend_from_slice(&20u16.to_le_bytes()); // needed by
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&dos_time.to_le_bytes());
+        out.extend_from_slice(&dos_date.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_length.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attributes
+        out.extend_from_slice(&0u32.to_le_bytes()); // external attributes
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(name);
+    }
+    let directory_size = u32::try_from(out.len()).map_err(|_| "the package is larger than one zip holds".to_string())? - directory_offset;
+    let count = u16::try_from(directory.len()).map_err(|_| "the package holds more members than one zip can list".to_string())?;
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&directory_size.to_le_bytes());
+    out.extend_from_slice(&directory_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    Ok(out)
+}
+
+/// The CRC-32 every zip reader checks.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// The DOS date and time a zip header holds: 1980's epoch, two-second resolution.
+fn dos_stamp(stamp: SystemTime) -> (u16, u16) {
+    let seconds = stamp.duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs());
+    let (year, month, day) = civil_from_days(i64::try_from(seconds / 86_400).unwrap_or(0));
+    if year < 1980 {
+        return (1 << 5 | 1, 0);
+    }
+    let hour = (seconds / 3_600) % 24;
+    let minute = (seconds / 60) % 60;
+    let second = seconds % 60;
+    let date =
+        ((u16::try_from(year - 1980).unwrap_or(0)) << 9) | ((u16::try_from(month).unwrap_or(0)) << 5) | u16::try_from(day).unwrap_or(1);
+    let time =
+        ((u16::try_from(hour).unwrap_or(0)) << 11) | ((u16::try_from(minute).unwrap_or(0)) << 5) | (u16::try_from(second / 2).unwrap_or(0));
+    (date, time)
+}
+
+/// The UTC calendar date of a count of days since 1970-01-01 (Howard Hinnant's civil-from-days).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year, u32::try_from(month).unwrap_or(1), u32::try_from(day).unwrap_or(1))
+}
+
+/// Build the device bundle and leave its unsigned IPA-shaped package beside it. The build clears
+/// an earlier signature first, so the package never carries a profile this run did not choose.
+pub fn package(platform: Platform) -> Result<(PathBuf, PathBuf), String> {
+    let app = build(platform)?;
+    let name = package_file_name(env!("CARGO_PKG_VERSION"), "unsigned");
+    let target = app.parent().ok_or_else(|| format!("{} has no folder", app.display()))?.join(name);
+    package_app(&app, &target)?;
+    Ok((app, target))
 }
 
 /// Install the built bundle on the booted simulator and launch it. A previous copy is terminated
@@ -1111,6 +1384,286 @@ mod tests {
             finish < save,
             "the page must settle what it still owes before it claims the list is complete"
         );
+    }
+
+    /// A device bundle that is handed to a person is a zip of itself, not a folder of loose files,
+    /// and its signature has to survive the packing: Info.plist first as the archive's own rule asks,
+    /// every file under the bundle, names without a leading slash, and nothing from outside it. The
+    /// packer writes the archive from the paths it is given, so a test can read the whole layout back
+    /// with a reader that implements only what it needs to trust it: one stored member, two.
+    #[test]
+    fn the_device_bundle_packs_into_a_zip_with_its_signature_inside() {
+        let bundle = scratch("pack-source");
+        let app = bundle.join("Sortlens.app");
+        fs::create_dir_all(app.join("_CodeSignature")).expect("the bundle's signature folder");
+        fs::write(app.join("Info.plist"), "plist bytes").expect("the bundle's Info.plist");
+        fs::write(app.join("Sortlens"), "executable bytes").expect("the bundle's executable");
+        fs::write(app.join("_CodeSignature").join("CodeResources"), "signature bytes").expect("the bundle's signature");
+        fs::write(app.join("._Info.plist"), "macOS metadata").expect("the volume's metadata");
+        fs::write(app.join(".DS_Store"), "finder metadata").expect("the folder's metadata");
+        let target = bundle.join("Sortlens-0.1.0.ipa");
+        package_app(&app, &target).expect("the bundle packs");
+
+        let bytes = fs::read(&target).expect("the archive was written");
+        assert_eq!(
+            member_names(&bytes),
+            vec![
+                "Payload".to_string(),
+                "Payload/Sortlens.app".to_string(),
+                "Payload/Sortlens.app/Info.plist".to_string(),
+                "Payload/Sortlens.app/Sortlens".to_string(),
+                "Payload/Sortlens.app/_CodeSignature".to_string(),
+                "Payload/Sortlens.app/_CodeSignature/CodeResources".to_string(),
+            ]
+        );
+        assert!(
+            !member_names(&bytes)
+                .iter()
+                .any(|name| name.contains("/._") || name.ends_with(".DS_Store")),
+            "the volume's AppleDouble metadata and Finder's .DS_Store are not app content and never travel"
+        );
+        assert_eq!(member_data(&bytes, "Payload/Sortlens.app/Sortlens"), b"executable bytes");
+        assert_eq!(
+            member_data(&bytes, "Payload/Sortlens.app/_CodeSignature/CodeResources"),
+            b"signature bytes",
+            "the signature the owner made must travel inside the archive, not beside it"
+        );
+        assert_eq!(
+            member_data(&bytes, "Payload/Sortlens.app/Info.plist"),
+            b"plist bytes",
+            "Info.plist goes first: an install reads it before anything else"
+        );
+        assert!(
+            !member_names(&bytes).iter().any(|name| name.starts_with('/') || name.contains("..")),
+            "a zip entry is a path relative to the unpack folder, never an absolute one"
+        );
+    }
+
+    /// A folder that is not an app bundle (no Info.plist) is refused rather than packed: an install
+    /// reads that file first, and an archive without one looks complete and fails on the phone.
+    #[test]
+    fn a_bundle_without_its_info_plist_is_not_packed() {
+        let folder = scratch("pack-no-plist").join("Sortlens.app");
+        fs::create_dir_all(&folder).expect("the folder");
+        fs::write(folder.join("Sortlens"), "executable bytes").expect("an executable");
+        let target = folder.parent().expect("a folder").join("Sortlens.ipa");
+        let refused = package_app(&folder, &target).expect_err("a bundle without Info.plist is refused");
+        assert!(refused.contains("Info.plist"), "the refusal names what is missing: {refused}");
+        assert!(!target.exists(), "a refused pack writes no archive");
+    }
+
+    /// A package is private the way the bundle is: it holds a signed copy of the person's app, and
+    /// nothing about it belongs to another account. It is written through a temporary in its own
+    /// folder and renamed into place, so an interrupted pack never leaves a half archive under the
+    /// final name.
+    #[test]
+    fn an_interrupted_pack_never_leaves_half_an_archive_under_its_name() {
+        let bundle = scratch("pack-temporary");
+        let app = bundle.join("Sortlens.app");
+        fs::create_dir_all(&app).expect("the bundle");
+        fs::write(app.join("Info.plist"), "plist bytes").expect("the bundle's Info.plist");
+        fs::write(app.join("Sortlens"), "v1").expect("the bundle's executable");
+        let target = bundle.join("Sortlens.ipa");
+        package_app(&app, &target).expect("the first pack");
+        fs::write(app.join("Sortlens"), "v2").expect("a rebuilt executable");
+        package_app(&app, &target).expect("the second pack");
+        assert_eq!(
+            member_data(&fs::read(&target).expect("the archive"), "Payload/Sortlens.app/Sortlens"),
+            b"v2",
+            "a second pack replaces the first whole"
+        );
+        let leftovers: Vec<String> = fs::read_dir(&bundle)
+            .expect("the folder reads")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".ipa"))
+            .collect();
+        assert_eq!(leftovers, vec!["Sortlens.ipa".to_string()], "one archive, no temporary beside it");
+    }
+
+    /// The IPAs the release keeps have no Apple identity because this repository has none: the
+    /// package says so in its own name rather than pretending. A name never carries a team, an
+    /// identity, a device or a path.
+    #[test]
+    fn the_packages_name_marks_what_it_is_and_carries_nothing_personal() {
+        let name = package_file_name("0.1.0", "unsigned");
+        assert_eq!(name, "sortlens-0.1.0-ios-unsigned.ipa");
+        let name = package_file_name("0.1.0", "development");
+        assert_eq!(name, "sortlens-0.1.0-ios-development.ipa");
+    }
+
+    /// The release workflow publishes the packages a Mac without an Apple identity can make, with
+    /// the same one-glob-per-line rule the APK follows: an unsigned bundle packed into the release
+    /// is the artefact that proves the phone build, and the line that builds it runs on macOS.
+    #[test]
+    fn the_release_workflow_packs_and_attaches_the_ios_bundle() {
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        let ios = workflow.find("\n  ios:\n").expect("the release workflow has an iOS job");
+        let publish = workflow.find("\n  publish:\n").expect("the release workflow has a publish job");
+        let job = &workflow[ios..publish];
+        for needle in [
+            "runs-on: macos-latest",
+            "cargo xtask ios device",
+            "-ios-unsigned.ipa",
+            "upload-artifact",
+        ] {
+            assert!(job.contains(needle), "the iOS release job never says {needle}");
+        }
+        let attach = &workflow[publish..];
+        for needle in ["dist/*.ipa", "dist/*.apk"] {
+            assert!(attach.contains(needle), "the release does not attach {needle}");
+        }
+        assert!(
+            !job.contains("SORTLENS_CODESIGN"),
+            "the workflow has no Apple identity, so it must not pretend to sign"
+        );
+    }
+
+    /// The output of a device run says what still stands between the bundle and a phone. Until now
+    /// it said the signing was the owner's and stopped; a person reading it has to know the package
+    /// beside the bundle is notation-wrong (an archive is not an installable IPA without an Apple
+    /// identity), where it is, and that no Apple account, certificate or device was used.
+    #[test]
+    fn a_device_run_names_its_package_and_what_it_still_needs() {
+        let sentence = device_summary(
+            Path::new("/tmp/target/ios/device/Sortlens.app"),
+            Path::new("/tmp/target/ios/device/sortlens-0.1.0-ios-unsigned.ipa"),
+        );
+        for needle in [
+            "sortlens-0.1.0-ios-unsigned.ipa",
+            "Payload/Sortlens.app",
+            "not an installable IPA",
+            "Apple identity",
+            "no certificate",
+            "no device",
+        ] {
+            assert!(sentence.contains(needle), "the device summary never says {needle}: {sentence}");
+        }
+    }
+
+    /// A scratch folder of this test's own, so two tests never pack into each other's files. It is
+    /// removed when the test ends.
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("sortlens-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("the scratch folder");
+        folder
+    }
+
+    /// The end of central directory's own bytes; a zip reader starts from here, going backwards.
+    const END_OF_CENTRAL_DIRECTORY: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    /// A central directory record's bytes.
+    const CENTRAL_DIRECTORY: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+    /// A local file header's bytes.
+    const LOCAL_HEADER: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
+
+    /// Walk the local headers from the front to the first central directory record. A reader that
+    /// trusts offsets alone would start at byte zero if the writer put the directory first, which is
+    /// why the archive is also checked from both ends.
+    fn walk_local_headers(bytes: &[u8], mut at: usize) -> usize {
+        loop {
+            assert!(at + 30 <= bytes.len(), "a local header fits in the file");
+            assert_eq!(bytes[at..at + 4], LOCAL_HEADER, "a local header begins where the last member ended");
+            let size =
+                usize::try_from(u32::from_le_bytes([bytes[at + 18], bytes[at + 19], bytes[at + 20], bytes[at + 21]])).expect("a size");
+            let name = usize::from(u16::from_le_bytes([bytes[at + 26], bytes[at + 27]]));
+            let extra = usize::from(u16::from_le_bytes([bytes[at + 28], bytes[at + 29]]));
+            at += 30 + name + extra + size;
+            if at + 4 <= bytes.len() && bytes[at..at + 4] == CENTRAL_DIRECTORY {
+                return at;
+            }
+        }
+    }
+
+    /// Every member's central directory record, from its offset in the file: (name, crc, size, local).
+    fn central_directory(bytes: &[u8]) -> Vec<(String, u32, u32, usize)> {
+        let end_of_records = bytes
+            .len()
+            .checked_sub(22)
+            .filter(|&end| bytes[end..end + 4] == END_OF_CENTRAL_DIRECTORY)
+            .expect("the archive has an end of central directory record");
+        let mut records = Vec::new();
+        let mut at = 0;
+        if at + 30 <= bytes.len() && bytes[at..at + 4] == LOCAL_HEADER {
+            at = walk_local_headers(bytes, at);
+        }
+        while at + 46 <= bytes.len() && bytes[at..at + 4] == CENTRAL_DIRECTORY {
+            let method = u16::from_le_bytes([bytes[at + 10], bytes[at + 11]]);
+            assert_eq!(method, 0, "the packer writes stored members only");
+            let crc = u32::from_le_bytes([bytes[at + 16], bytes[at + 17], bytes[at + 18], bytes[at + 19]]);
+            let size = u32::from_le_bytes([bytes[at + 24], bytes[at + 25], bytes[at + 26], bytes[at + 27]]);
+            let name_length = usize::from(u16::from_le_bytes([bytes[at + 28], bytes[at + 29]]));
+            let extra_length = usize::from(u16::from_le_bytes([bytes[at + 30], bytes[at + 31]]));
+            let comment_length = usize::from(u16::from_le_bytes([bytes[at + 32], bytes[at + 33]]));
+            let local =
+                usize::try_from(u32::from_le_bytes([bytes[at + 42], bytes[at + 43], bytes[at + 44], bytes[at + 45]])).expect("an offset");
+            let name = String::from_utf8(bytes[at + 46..at + 46 + name_length].to_vec()).expect("a UTF-8 name");
+            records.push((name, crc, size, local));
+            at += 46 + name_length + extra_length + comment_length;
+        }
+        let end = end_of_records;
+        assert_eq!(at, end, "the central directory runs exactly into the end record");
+        let count = u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]);
+        assert_eq!(usize::from(count), records.len(), "the end record counts every member");
+        records
+    }
+
+    /// The names of every member in a zip written by the packer, in the order written.
+    fn member_names(bytes: &[u8]) -> Vec<String> {
+        central_directory(bytes).into_iter().map(|(name, ..)| name).collect()
+    }
+
+    /// One member's bytes, read through its record's local offset. The local header's CRC and size
+    /// are checked against the directory's, so a reader that believes the file is not fooled by a
+    /// wrong offset.
+    fn member_data<'a>(bytes: &'a [u8], name: &str) -> &'a [u8] {
+        for (member, crc, size, local) in central_directory(bytes) {
+            if member != name {
+                continue;
+            }
+            assert_eq!(bytes[local..local + 4], LOCAL_HEADER, "{name}'s local header");
+            let local_crc = u32::from_le_bytes([bytes[local + 14], bytes[local + 15], bytes[local + 16], bytes[local + 17]]);
+            let local_size = u32::from_le_bytes([bytes[local + 22], bytes[local + 23], bytes[local + 24], bytes[local + 25]]);
+            assert_eq!(
+                (local_crc, local_size),
+                (crc, size),
+                "{name}: the local header agrees with the directory"
+            );
+            let local_name = usize::from(u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]));
+            let local_extra = usize::from(u16::from_le_bytes([bytes[local + 28], bytes[local + 29]]));
+            let start = local + 30 + local_name + local_extra;
+            return &bytes[start..start + usize::try_from(size).expect("a size")];
+        }
+        panic!("{name} is not in the archive");
+    }
+
+    /// A rebuild writes over the executable, so a signature and provisioning profile from an earlier
+    /// owner pass no longer describe the bundle. They are removed in place before the new metadata is
+    /// written; a normal file beside them is untouched.
+    #[test]
+    fn a_rebuild_drops_the_previous_signature_and_profile() {
+        let app = scratch("stale-signing").join("Sortlens.app");
+        fs::create_dir_all(app.join("_CodeSignature")).expect("the old signature folder");
+        fs::write(app.join("_CodeSignature").join("CodeResources"), "old").expect("the old signature");
+        fs::write(app.join("embedded.mobileprovision"), "old profile").expect("the old profile");
+        fs::create_dir_all(app.join("SC_Info")).expect("the old encryption folder");
+        fs::write(app.join("Info.plist"), "new plist").expect("a file this rebuild owns");
+        clear_stale_signing(&app).expect("the previous signature is cleared");
+        for leftover in ["_CodeSignature", "embedded.mobileprovision", "SC_Info"] {
+            assert!(!app.join(leftover).exists(), "{leftover} survived the rebuild");
+        }
+        assert!(
+            app.join("Info.plist").exists(),
+            "clearing a signature must not clear the build's own files"
+        );
+    }
+
+    /// The checksum a zip reader verifies. The standard check value for "123456789" is 0xCBF43926;
+    /// a table-free implementation that gets this wrong makes every package unreadable.
+    #[test]
+    fn the_package_checksums_are_the_ones_zip_readers_verify() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
     }
 
     #[test]
