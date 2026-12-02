@@ -33,7 +33,10 @@ pub enum Startup {
 #[must_use]
 pub fn parse_line(line: &str) -> Option<Startup> {
     let line = line.trim();
-    if let Some(rest) = line.strip_prefix("listening http://") {
+    if let Some(rest) = line
+        .strip_prefix("listening http://")
+        .or_else(|| line.strip_prefix("listening https://"))
+    {
         // `host:port`; the host may itself contain no colon here (an address or `0.0.0.0`), so
         // the port is whatever follows the last one. An IPv6 host would break this, and the
         // server does not bind one.
@@ -167,6 +170,9 @@ mod tests {
     fn the_startup_lines_parse_and_nothing_else_does() {
         assert_eq!(parse_line("listening http://127.0.0.1:52114"), Some(Startup::Listening(52_114)));
         assert_eq!(parse_line("listening http://0.0.0.0:8080"), Some(Startup::Listening(8_080)));
+        // A LAN start serves the pinned identity, so its line says https; the port is the fact
+        // a supervisor reacts to either way.
+        assert_eq!(parse_line("listening https://0.0.0.0:8443"), Some(Startup::Listening(8_443)));
         assert_eq!(parse_line("pairing 448821"), Some(Startup::Pairing("448821".to_owned())));
         // The banner and the paths the server also prints are not facts the desktop reacts to.
         assert_eq!(parse_line("sortlens-server 0.1.0"), None);

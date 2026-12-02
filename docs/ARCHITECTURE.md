@@ -1058,7 +1058,9 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   is Settings → Send to desktop in `crates/ui`.
 - `apps/sortlens-server` (shipped 2026-11-24, Phase 4 item 3): a token-authenticated JSON API on a
   hand-written minimal HTTP/1.1 over `std::net` — no HTTP dependency to audit. Binds loopback by
-  default and every interface only under `--bind lan`; a six-digit pairing code (ten minutes, five
+  default and every interface only under `--bind lan`, which serves the pinned TLS identity it prints
+  unless `--allow-plaintext-lan` asks for plain HTTP, and prints one `deployment` line naming the limit
+  (2026-12-01); a six-digit pairing code (ten minutes, five
   wrong attempts lock it out) becomes a scoped device token stored as
   `<library>/remote-tokens.json` with per-token permissions (`read`, `upload`, `annotate`, `cull`).
   Routes: `GET /health` (the connection test, no token), `POST /pair`, `POST /api`
@@ -1070,7 +1072,8 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   (the startup-line contract is parsed once, beside the protocol), shows the live port and pairing
   code, lists the paired devices from the token file, and revokes by exact token — refused while
   the process runs, because a running server holds its own token store and would write the row
-  straight back. Serving beyond loopback is the CLI's `--bind lan`, not a desktop checkbox.
+  straight back. Serving beyond loopback is the CLI's `--bind lan`, not a desktop checkbox, and that
+  start is TLS-only unless the owner names the plaintext opt-in.
 - The remote API is the command registry with a restricted allow-list, not a second API. `crates/remote`'s
   table names every id the wire accepts with the scope it needs, is audited against `Registry::v0()` at
   startup, and refuses a host-effect command (`app.quit`, `photo.reveal`, the model/update network

@@ -1,8 +1,10 @@
 //! `sortlens-server`: the library, served to a paired device.
 //!
 //! Opt-in by construction: the process only runs when someone starts it, it binds loopback
-//! unless `--bind lan` is passed explicitly (SL-J09), and the first thing it prints is the
-//! pairing code a device exchanges for a scoped bearer token (SL-J01/J03). The API is the
+//! unless `--bind lan` is passed explicitly (SL-J09), and a LAN bind is served over the pinned TLS
+//! identity this process prints unless `--allow-plaintext-lan` says otherwise — the pairing code
+//! and every bearer token would otherwise cross the network unencrypted. The first thing it
+//! prints is the pairing code a device exchanges for a scoped bearer token (SL-J01/J03). The API is the
 //! command registry behind an allow-list (`sortlens-remote`), not a second API, and uploads
 //! are resumable and verified (SL-J04). No cloud, no account server, no telemetry.
 
@@ -27,7 +29,11 @@ sortlens-server --library DIR [options]
 
 Options:
   --library DIR        the library to serve (required)
-  --bind loopback|lan  loopback is the default; `lan` exposes the port on every interface
+  --bind loopback|lan  loopback is the default; `lan` exposes the port on every interface over
+                       the pinned TLS identity this process prints
+  --allow-plaintext-lan  serve a `--bind lan` link over plain HTTP instead: codes and tokens then
+                       cross the network unencrypted, so never expose or forward the port to the
+                       Internet
   --port N             the port to listen on (default: an ephemeral one, printed on start)
   --album DIR          where uploads land (default: <library>/inbox)
   --tokens FILE        the token store (default: <library>/remote-tokens.json)
@@ -35,8 +41,9 @@ Options:
   --pair-ttl-secs N    how long a pairing code lives (default: 600)
   --allow LIST         scopes for newly paired devices, comma-separated
                        (default: read,upload,annotate,cull)
-  --tls                serve TLS with a self-signed identity minted beside the library,
-                       print its SHA-256, and refuse clients that did not pin it
+  --tls                serve TLS with a self-signed identity minted beside the library, print
+                       its SHA-256, and refuse clients that did not pin it (a `--bind lan` start
+                       does this already)
   --max-upload-mb N    the upload body cap in MiB (default: 512)
   --help               this text
 
@@ -67,6 +74,7 @@ fn main() -> std::process::ExitCode {
 fn run(args: Vec<String>) -> Result<(), String> {
     let mut library: Option<PathBuf> = None;
     let mut bind_lan = false;
+    let mut allow_plaintext_lan = false;
     let mut port = 0u16;
     let mut album: Option<PathBuf> = None;
     let mut tokens: Option<PathBuf> = None;
@@ -114,6 +122,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 }
                 grants = Some(Permissions::from_list(&parsed));
             }
+            "--allow-plaintext-lan" => allow_plaintext_lan = true,
             "--tls" => tls = true,
             "--max-upload-mb" => {
                 max_upload = value("--max-upload-mb")?
@@ -127,6 +136,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let library = library.ok_or("--library DIR is required")?;
     let tokens = tokens.unwrap_or_else(|| library.join("remote-tokens.json"));
     let album = album.unwrap_or_else(|| library.join("inbox"));
+    // How far this start exposes the library, decided before a catalogue is opened or a socket
+    // is bound: a LAN bind serves the pinned identity unless plaintext was asked for by name.
+    let exposure = deployment(bind_lan, tls, allow_plaintext_lan);
 
     sortlens_remote::allowlist::audit().map_err(|error| error.to_string())?;
     let engine = Engine::open(&library).map_err(|error| format!("could not open {}: {error}", library.display()))?;
@@ -147,8 +159,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     let mut server = Server::new(engine, token_store, gate, config);
 
-    let tls_identity = if tls { Some(identity::load_or_create(&library)?) } else { None };
-    let host = if bind_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let tls_identity = if exposure.tls {
+        Some(identity::load_or_create(&library)?)
+    } else {
+        None
+    };
+    let host = exposure.host();
     let listener = TcpListener::bind((host, port)).map_err(|error| format!("could not bind {host}:{port}: {error}"))?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
     println!("sortlens-server {}", sortlens_remote::VERSION);
@@ -160,6 +176,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         println!("tls fingerprint {}", tls.pin());
         println!("tls identity {}", identity::directory(&library).display());
     }
+    println!("{}", deployment_line(exposure));
     println!("album {}", album.display());
     println!("tokens {}", tokens.display());
     println!("pairing {}", server.pairing_code());
@@ -189,6 +206,52 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// How far a start exposes the library: which address it binds and whether the wire is the
+/// pinned TLS identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Deployment {
+    lan: bool,
+    tls: bool,
+}
+
+impl Deployment {
+    /// The address this deployment binds.
+    fn host(self) -> &'static str {
+        if self.lan { "0.0.0.0" } else { "127.0.0.1" }
+    }
+}
+
+/// Decide a start's exposure from its flags.
+///
+/// `--bind lan` is the CLI's way of serving other devices (SL-J09), and it used to mean "plaintext
+/// on every interface": the pairing code, every bearer token and every upload crossed the network
+/// unencrypted with nothing said about it. A LAN bind is now served over the pinned TLS identity
+/// this process prints; `--allow-plaintext-lan` is the one explicit way back to plain HTTP, for an
+/// owner who trusts the private network in front of it. Loopback is unchanged and is the default,
+/// and an explicit `--tls` still serves a pinned identity there.
+fn deployment(bind_lan: bool, tls: bool, allow_plaintext_lan: bool) -> Deployment {
+    Deployment {
+        lan: bind_lan,
+        tls: tls || (bind_lan && !allow_plaintext_lan),
+    }
+}
+
+/// What this start exposes, on one line, so the limit is read rather than assumed. The phone
+/// types the printed address (and fingerprint) by hand because this build has no discovery.
+fn deployment_line(exposure: Deployment) -> &'static str {
+    match (exposure.lan, exposure.tls) {
+        (false, _) => "deployment loopback only; nothing on the network can reach this library",
+        (true, true) => {
+            "deployment your LAN only, over the pinned TLS identity printed above; the phone types this address \
+and fingerprint, and the port must never be forwarded or exposed to the Internet"
+        }
+        (true, false) => {
+            "deployment your LAN only, over plaintext HTTP at your request; the pairing code and bearer tokens \
+cross the network unencrypted, so trust only a private network and never forward or expose this port to the Internet"
+        }
+    }
 }
 
 /// Answer one accepted connection, over TLS when the server was started with it, then let the
@@ -254,4 +317,61 @@ fn pump(server: &mut Server) {
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{USAGE, deployment, deployment_line};
+
+    #[test]
+    fn a_lan_bind_serves_pinned_tls_unless_plaintext_is_asked_for_by_name() {
+        let loopback = deployment(false, false, false);
+        assert_eq!((loopback.lan, loopback.tls), (false, false), "loopback is unchanged");
+        assert_eq!(loopback.host(), "127.0.0.1");
+
+        let implied = deployment(true, false, false);
+        assert!(implied.lan, "a LAN bind still serves the LAN");
+        assert!(implied.tls, "and it serves the pinned identity without being asked");
+        assert_eq!(implied.host(), "0.0.0.0");
+
+        let asked = deployment(true, false, true);
+        assert_eq!((asked.lan, asked.tls), (true, false), "the opt-in is the one plaintext route");
+        assert_eq!(asked.host(), "0.0.0.0");
+
+        let both = deployment(true, true, true);
+        assert!(both.tls, "an explicit --tls wins over the plaintext opt-in");
+
+        let loopback_tls = deployment(false, true, false);
+        assert_eq!(
+            (loopback_tls.lan, loopback_tls.tls),
+            (false, true),
+            "TLS on loopback is still loopback"
+        );
+        assert_eq!(loopback_tls.host(), "127.0.0.1");
+    }
+
+    #[test]
+    fn the_deployment_line_states_what_a_start_exposes() {
+        let loopback = deployment_line(deployment(false, false, false));
+        assert!(loopback.contains("loopback only") && loopback.contains("network"), "{loopback}");
+        let pinned = deployment_line(deployment(true, false, false));
+        assert!(pinned.contains("pinned TLS") && pinned.contains("Internet"), "{pinned}");
+        assert!(
+            !pinned.contains("plaintext"),
+            "the pinned line does not claim a plaintext wire: {pinned}"
+        );
+        let plaintext = deployment_line(deployment(true, false, true));
+        assert!(plaintext.contains("plaintext") && plaintext.contains("Internet"), "{plaintext}");
+        assert!(
+            plaintext.contains("unencrypted"),
+            "the plaintext line says what crosses it: {plaintext}"
+        );
+    }
+
+    #[test]
+    fn the_usage_names_the_plaintext_opt_in_and_the_deployment_limit() {
+        assert!(USAGE.contains("--allow-plaintext-lan"), "the usage lists the opt-in: {USAGE}");
+        assert!(USAGE.contains("--tls"), "the usage names the pinned identity: {USAGE}");
+        assert!(USAGE.contains("never expose"), "the usage states the deployment limit: {USAGE}");
+    }
 }

@@ -2172,7 +2172,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `Registry::v0()` by `allowlist::audit`, with a test that also refuses to let a ready command vanish
     silently between the table and an exclusion list naming why. `apps/sortlens-server` is the process:
     a hand-written minimal HTTP/1.1 on `std::net` (Content-Length bodies only, `Connection: close`,
-    no new dependencies), binding loopback by default and `0.0.0.0` only under `--bind lan` (SL-J09);
+    no new dependencies), binding loopback by default and `0.0.0.0` only under `--bind lan` (SL-J09),
+    which serves the pinned TLS identity it prints unless `--allow-plaintext-lan` asks for plain HTTP;
     routes `GET /health` (the connection test, no token), `POST /pair`, `POST /api` (`{method, params}`
     through `Engine::run` behind the allow-list and the token's scopes — a method the wire does not
     accept answers 403 without leaking whether it exists), the resumable upload (SL-J04):
@@ -2310,7 +2311,8 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     `MOBILE_PLAN.md`, M7). Its paired desktop token now lives in the iOS Keychain — a 0600 fallback file where
     no bridge has landed — instead of the settings document, and a token an older build left in
     `config.toml` is moved there and cleared on open (2026-12-01; `MOBILE_PLAN.md`, M8); Android's Keystore
-    bridge is still owed. The server's pairing code and each device bearer token now draw 32 bytes from
+    bridge is still owed and has no host yet — this repository carries only the cargo-apk manifest and the
+    native activity, no Java or Kotlin layer to land a JNI bridge in. The server's pairing code and each device bearer token now draw 32 bytes from
     the operating system's CSPRNG, a failing source refuses to pair, and a wrong code is compared
     without an early exit (2026-12-01; `MOBILE_PLAN.md`, M8). The server can now serve TLS 1.3 with
     `--tls`, minting one P-256 identity beside the library and printing its SHA-256; the shared client
@@ -2324,12 +2326,17 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     so a pinned wire is typed on a screen instead of written into `config.toml`. The phone now also pairs with
     a random installation id, and the server revokes that installation's previous token when it pairs again,
     so a reinstall replaces the old credential instead of leaving it valid (2026-12-01; `MOBILE_PLAN.md`, M8).
+    A `--bind lan` start now serves the pinned TLS identity the server prints unless `--allow-plaintext-lan`
+    asks for plain HTTP, and every start prints one `deployment` line naming what it exposes, so a LAN link
+    is never mistaken for one reachable from the Internet (2026-12-01; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
-    Remote transport is plaintext unless the server is started with `--tls`, and neither mode is safe to expose to the Internet while M8's discovery and deployment work is unfinished.
+    A loopback transport is plaintext unless the server is started with `--tls`; a `--bind lan` start is
+    TLS unless `--allow-plaintext-lan` names the plaintext wire. Neither mode is safe to expose to the
+    Internet, and the server now prints that limit on every start while M8's discovery work is unfinished.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.

@@ -21,7 +21,7 @@ in the working tree is not finished.
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
 - The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, the places screen (`places.tsx`) joined them with its phone page on 2026-11-29, the stats screen (`stats.tsx`) joined them the same day, and the People screen (`people.tsx`) and login (`login.tsx`) joined them on 2026-11-30, and the credential store (`ios-app/src/auth/AuthContext.tsx`) joined them on 2026-12-01; the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
-- **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP, including pairing codes and bearer tokens; until 2026-12-01 the phone kept the token in its settings file (the iOS build now uses the Keychain, and Android's Keystore bridge is still owed — M8 below). LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
+- **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP on loopback, including pairing codes and bearer tokens (a `--bind lan` start serves the pinned TLS identity unless `--allow-plaintext-lan` asks otherwise, and such a plaintext LAN link is never safe to expose); until 2026-12-01 the phone kept the token in its settings file (the iOS build now uses the Keychain, and Android's Keystore bridge is still owed — M8 below). LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
 
 ## Product and architecture decisions
@@ -2474,6 +2474,46 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     bridge, then server discovery and deployment limits, unless a person and an unlocked paired phone become
     available for the on-device pass first.
 
+  - **Progress (2026-12-01, M8's deployment limits): a LAN bind now serves the pinned identity, and every start says what it exposes.**
+    The plan's next item after revocation, and the unblocked half of M8's remaining security work. The two
+    physical iPhones still report `unavailable` on `xcrun devicectl list devices`, so the on-device pass
+    still needs a person at a phone; Android's Keystore bridge has no host to land in yet —
+    `apps/sortlens-mobile` carries only `[package.metadata.android]` for cargo-apk and the native activity,
+    no Java or Kotlin layer, and `cargo-apk` is not installed on this machine — so that needs a host
+    decision before it can be written. `sortlens-server --bind lan` used to serve every interface in
+    plaintext with nothing said: the six-digit code, each bearer token and every upload crossed the network
+    unencrypted, and only the flag's name hinted at it. `apps/sortlens-server/src/main.rs` now decides a
+    `Deployment { lan, tls }` from the flags before a catalogue or a socket is opened: a LAN bind serves the
+    pinned TLS identity the process already prints unless `--allow-plaintext-lan` asks for plain HTTP by
+    name, loopback is unchanged (the default, `http://127.0.0.1:…`), and an explicit `--tls` still pins a
+    loopback one (a first LAN start mints that identity beside the library, exactly as `--tls` already
+    did). Every start prints one `deployment …` line naming its limit — loopback only, a pinned-TLS
+    LAN link the phone reaches by typing the printed address and fingerprint, or a plaintext LAN link whose
+    codes and tokens cross unencrypted and whose port must never be forwarded — and `--help` gained
+    `--allow-plaintext-lan` and the same limit. `crates/remote/src/supervise.rs` now parses the
+    `listening https://…` line a LAN start prints, so the desktop's supervisor still learns the port.
+    Tests, red first against HEAD's server (`a_lan_bind_without_the_opt_in_serves_pinned_tls_and_says_so`
+    failed because a LAN start was plaintext, `the_explicit_plaintext_lan_opt_in_starts_and_says_what_it_exposes`
+    because the opt-in did not exist): `apps/sortlens-server/tests/deployment.rs` runs the real binary and
+    proves the implied-TLS start, its 64-hex printed fingerprint, the explicit plaintext opt-in, that
+    no identity is printed there, and both `deployment` lines;
+    `a_lan_bind_serves_pinned_tls_unless_plaintext_is_asked_for_by_name`,
+    `the_deployment_line_states_what_a_start_exposes` and
+    `the_usage_names_the_plaintext_opt_in_and_the_deployment_limit` pin the decision and its words without a
+    socket, and `the_startup_lines_parse_and_nothing_else_does` covers the https line.
+    Gates: `cargo test -p sortlens-server -p sortlens-remote` (46 remote unit, 8 server unit, 6 client, 6
+    loopback, 5 TLS and 2 deployment tests) exit 0; `cargo fmt --all`, clippy on the three touched crates,
+    the full `cargo xtask ci` (workspace clippy with `-D warnings`, workspace tests plus the layering,
+    roots, assets, fonts, version, attribution, a11y, docs, templates and workflows checks), `cargo xtask
+    snapshot`, `cargo xtask docs`, `cargo xtask mobile ios` and `cargo xtask mobile android` (NDK 26.3) all
+    exit 0. `cargo xtask screenshots` was also run: it differs in 24 of 31 scenes on this machine, with and
+    without the craft fonts embedded, and no UI source, font or baseline is in this diff, so that run
+    reports the rasteriser rather than the slice.
+    **Still open:** discovery (an address is still typed), DNS/NAT/reconnect behaviour, the on-device pass
+    over a `--tls` desktop, Android's Keystore bridge (needs an Android host project) and the login and
+    People screens. The LAN change is deliberate for anyone who served a trusted LAN in plaintext:
+    `--allow-plaintext-lan` restores that wire in one word, and the printed line says what it costs.
+    Next: server discovery, or the on-device pass if a person and an unlocked paired phone become available.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2570,19 +2610,23 @@ now draw from the operating system's CSPRNG, a failing source refuses to pair, a
 longer stops at the first wrong digit. **M8's transport and server identity landed 2026-12-01** (the
 newest M8 progress above): a `--tls` server mints one P-256 identity beside the library, prints its
 SHA-256, and serves TLS 1.3, and the shared client refuses any certificate but the pinned one before a
-request is written; plain HTTP remains the default. **The phone's half of M8 landed 2026-12-01** (an M8
-progress above): the pairing form takes the printed fingerprint, the platform vault stores it beside the
+request is written; loopback plain HTTP remains the default, and a LAN bind serves that identity
+itself. **The phone's half of M8 landed 2026-12-01** (an M8 progress above): the pairing form takes the printed fingerprint, the platform vault stores it beside the
 token, and `DesktopLink` is TLS-only once it holds one, for pairing, the connection test and every upload.
 **M8's re-pairing revocation landed 2026-12-01** (the newest M8 progress above): the phone pairs with a
 random installation id, and the server drops that installation's previous token before it answers, so
 pairing again replaces the old credential instead of leaving it valid; other installations keep their
-rows. The remote client, login and People screens wait on M8's remaining threat-model items (server
-discovery, deployment limits) and on the on-device pass, not on the storage, the wire or revocation.
-Next: Android's Keystore bridge, then server discovery and deployment limits, unless a person and an
-unlocked paired phone become available for the on-device pass first.
-Still owed inside M4/M6/M7 is the on-device pass. The paired iPhone 15 is now reported
-`available (paired)` by `xcrun devicectl`, so the earlier blocker is gone; the pass still needs a
-person at the phone, and no tick has taken it. `cargo xtask mobile android` also passed once
+rows. **M8's deployment limits landed 2026-12-01** (the newest M8 progress above): a `--bind lan` start
+serves the pinned TLS identity unless `--allow-plaintext-lan` asks for plain HTTP by name, and every start
+prints one `deployment` line naming what it exposes, so a phone never reads a LAN link as an Internet one.
+The remote client, login and People screens wait on M8's remaining threat-model item (server discovery,
+with DNS/NAT/reconnect) and on the on-device pass, not on the storage, the wire, revocation or deployment.
+Next: Android's Keystore bridge only after an Android host project is decided — there is no Java/Kotlin
+layer in this repo to land a JNI bridge in — otherwise server discovery; the on-device pass goes ahead of
+both when a person and an unlocked paired phone are available.
+Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
+physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
+taken it. `cargo xtask mobile android` also passed once
 `ANDROID_NDK_HOME` named the installed NDK 26.3, so M7's "unversioned clang" gap was a missing
 environment variable, not a missing toolchain.
 The M0 Library-tab `TimelineGallery` audit, the language-radios wrap and the page modality all landed
