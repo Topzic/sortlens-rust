@@ -3136,6 +3136,51 @@ was left untouched. Not run: the on-device discovery pass (it needs a person and
 and `cargo xtask screenshots` (the known font-gap baseline). Next: M10's feature-comparison claim check, or
 the on-device pass when a phone is available.
 
+**Progress (2026-12-02, M10's feature-comparison claim check).** The handoff's `docs/feature-comparison.md`
+was the last unaudited surface named in the evidence section above (line 445), and this tick read its 69
+lines and checked the Sortlens column, row by row, against this repository instead of repeating it. It is
+the vendor's claim sheet for the old app: 21 capability rows plus the eight "Where Sortlens differs most"
+bullets. Twelve rows are backed by this build, two are partial, five are unsupported, and two are honest
+absences that the handoff marks `❌` too. Evidence, not inference:
+
+| Handoff claim | This build's evidence | Verdict |
+| --- | --- | --- |
+| Remote library access from computer | No browser surface; remote reading is the paired phone's shelf and viewer over the pinned TLS wire (`apps/sortlens-mobile`, `crates/remote`) | unsupported as written (different surface) |
+| Browser / web app | "No web or browser application is built, and none is planned" (`docs/ROADMAP.md`, SL-J10) | unsupported by decision |
+| Android app `❌` | `cargo xtask mobile android` builds the cargo-apk target; no store app is claimed | as written |
+| iOS app `⚠️` in development | `apps/sortlens-mobile`, `cargo xtask mobile ios` / `ios device` | backed |
+| Desktop app | `apps/sortlens` (egui) | backed |
+| Existing folders / local disk | root volumes in `crates/engine` (`root_volumes`) and the catalog index | backed |
+| Auto mobile upload to a selected album | "Send to desktop" is a manual run (`apps/sortlens-mobile/src/send.rs`), resumable and held when the desktop is away; there is no capture-side automatic upload, and no remote collection write exists for an album picker | unsupported |
+| Albums / collections | `crates/catalog::Collection`, the phone's Albums page and grid scoping | backed |
+| Tags / metadata tagging | catalog tags and keywords, XMP sidecars (`crates/sidecar`) | backed |
+| Search by file / metadata | `Filter::text` matches name, path and keyword (`crates/catalog/src/query.rs`) | backed |
+| Geolocation / map view | `crates/geo` (gazetteer, deterministic clustering, shipped land) and the phone's Places map | backed |
+| Timeline / date browsing | M4's Years/Months/Days buckets, 36-point headings and the scrubber | backed |
+| Duplicate detection | `crates/similar` perceptual hashes and near-duplicate clusters | backed |
+| Blurry / quality detection | `crates/quality` focus scoring and the softest-slice review | backed |
+| AI object / face recognition | `crates/ai`'s detector and CLIP-style embedder run offline on the CPU; face detection/grouping is SL-F11, deferred to M10, and there is no face code in the crate | partial |
+| Local-first / offline use | no telemetry; `crates/ai` has a no-network test; held remote edits survive the process and flush when the desktop answers | backed |
+| Video support | poster frames only (`crates/thumbs/src/poster.rs`); playback is an open question in `docs/FEATURES.md` and no player exists | partial |
+| Sharing / public links `❌` | no share route in `apps/sortlens-server` and no share action | as written |
+| Multi-user local accounts | no profiles or accounts; SL-I13 is a planned M9 profile directory, not shipped | unsupported |
+| Docker install | no Dockerfile or compose file in `git ls-files`; the app ships as a native desktop bundle and phone targets | unsupported |
+| Best for photographers / culling | the cull engine, swipe review and staged decisions (`crates/cull`, `crates/engine`) | backed |
+
+The prose bullets resolve the same way: swipe culling, large-folder review, local storage with a private
+remote route, staged rejects, ratings/labels/tags and duplicate/blur scanning are backed; "separate local
+accounts and libraries" is not, and "iOS browsing and automatic uploads" is half backed (browsing yes,
+automatic upload no). The five unsupported rows are not regressions to port: four are decisions already
+taken here (no web app, no Docker packaging, profiles are M9, uploads are a manual run) and the fifth is an
+owner-facing gap in the handoff's upload story. The two partial rows are recorded, not repaired: face
+grouping waits on SL-F11/M10, and video stays poster-plus-metadata until playback is scheduled. M10 therefore
+treats the handoff table as the old app's claim, never as this build's parity, until the owner decides which
+rows the replacement should repeat. Files this tick: `docs/MOBILE_PLAN.md` and `docs/ROADMAP.md` (SL-J10).
+Gates: the table's evidence paths were re-read in `docs/FEATURES.md`, the named sources and `git ls-files`;
+`cargo xtask docs` (ok) and the full `cargo xtask ci` (exit 0: fmt, workspace clippy, workspace tests and the
+layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks) were run after the edit.
+Next: M10's migration and rollback rung, or the on-device pass when a phone is available.
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -3276,14 +3321,15 @@ not resolve says "the desktop's name … could not be found on this network" ins
 refusal, and the pinned digest — never the name — still decides trust, so a VPN or tailnet address
 works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with
 pinning rather than adopted; NAT traversal without a VPN is not implemented, and the duplicate
-discovery row the 2026-12-02 dedupe progress above removed is fixed. Next: M10's second rung — the
-handoff's `docs/feature-comparison.md` claim check over this catalogue — since the reversible
-local-data clear (the reference's `clearLocalAppData` key list) landed 2026-12-02 and is
-recorded in the newest progress above — because M9's write surface is closed except for its on-device
-evidence, and its last unchecked item landed 2026-12-02: a change the desktop cannot take is held in a
-queue that survives the process and is flushed when the desktop answers (the newest progress entry above); background
-sending and Android's Keystore bridge follow only after their host decisions — there is no
-Java/Kotlin layer in this repo to land a JNI bridge in.
+discovery row the 2026-12-02 dedupe progress above removed is fixed. Next: M10's migration and rollback rung — the settings/data upgrade path and an independent export — then
+its signing/release packaging and an independently observed acceptance pass. The feature-comparison claim
+check landed 2026-12-02 (the newest progress entry above: 12 claims backed, 2 partial, 5 unsupported and 2
+honest absences, recorded as the handoff's claim rather than this build's parity), and the reversible
+local-data clear (the reference's `clearLocalAppData` key list) landed the same day. M9's write surface is
+closed except for its on-device evidence: a change the desktop cannot take is held in a queue that survives
+the process and is flushed when the desktop answers (the held-write progress entry above). Background sending
+and Android's Keystore bridge follow only after their host decisions — there is no Java/Kotlin layer in this
+repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

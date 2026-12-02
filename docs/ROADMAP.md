@@ -2444,6 +2444,18 @@ source when the copies differ only by interface, the address a simulator or loca
 asserts the one-row property before indexing, so it no longer depends on how many interfaces the host has up.
 Red first, then green (3 discovery tests), and the full `cargo xtask ci` is green again. The on-device
 discovery pass remains open.
+**The handoff's feature-comparison claims are now checked against this build (2026-12-02; `MOBILE_PLAN.md`, M10).**
+Its 21 capability rows resolve to 12 backed, 2 partial and 5 unsupported, with Android and sharing already
+honest `❌` absences. Backed: desktop, iOS in development, existing folders, albums/collections, tags and XMP,
+search by name/path/keyword, the map, the timeline, duplicate and blur scanning, local-first offline use and
+culling. Partial: AI has the object detector and CLIP-style embedder but no face grouping (`crates/ai`; SL-F11
+waits on M10), and video has poster frames but no playback (`docs/FEATURES.md`'s open question). Unsupported:
+computer browser access, the browser app itself (deliberately not built), automatic upload to a selected album
+(the phone's send is a manual, resumable run), local multi-user accounts (SL-I13 is M9) and Docker install (no
+Dockerfile in `git ls-files`). The eight "Where Sortlens differs most" bullets were read the same way; browsing
+and culling are backed, "separate local accounts" is not, and "iOS browsing and automatic uploads" is half
+backed. The table is recorded as the handoff's claim, not this replacement's parity, so M10 does not repeat an
+unbacked row.
 
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
