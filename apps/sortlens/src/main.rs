@@ -633,6 +633,9 @@ impl App {
             Action::LoadMorePhotos | Action::CancelPhotoImport | Action::ReloadPhotoLibrary => self
                 .ui
                 .notice(i18n::tr("Load more photos is the phone app's; the desktop reads folders")),
+            // Clearing the phone's cache is the phone host's; a desktop library keeps its
+            // files and its own settings, so the row is never painted here and nothing is done.
+            Action::ClearLocalData => {}
         }
     }
 }

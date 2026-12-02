@@ -1258,3 +1258,10 @@
 	The desktop did not change that photograph	Máy tính không thay đổi ảnh đó
 	Opening the desktop’s photos on this phone is not ready yet	Tính năng mở ảnh từ máy tính trên điện thoại này chưa sẵn sàng
 	The desktop’s photo could not be opened: {error}	Không mở được ảnh từ máy tính: {error}
+	This phone	Điện thoại này
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	Các bản xem trước đã tải xuống và các lựa chọn đã lưu trên điện thoại này ở đây; xóa chúng không ảnh hưởng đến ảnh của bạn.
+	Clear cache & local data	Xóa bộ nhớ đệm và dữ liệu cục bộ
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	Hủy ghép nối với máy tính để bàn và xóa những gì điện thoại này lưu giữ; thư viện không bị ảnh hưởng
+	Clear cache & local data?	Xóa bộ nhớ đệm và dữ liệu cục bộ?
+	You will be unpaired from the desktop. Your library and photos are not touched.	Điện thoại sẽ được hủy ghép nối với máy tính để bàn. Thư viện và ảnh không bị ảnh hưởng.
+	Cleared this phone’s caches and saved choices	Đã xóa bộ nhớ đệm và các lựa chọn đã lưu trên điện thoại này

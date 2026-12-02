@@ -773,6 +773,33 @@ impl App {
                 self.ui
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
+            Action::ClearLocalData => {
+                // The link owns the token, the pinned fingerprint and the kept remote page;
+                // forgetting it writes the emptied address and drops the vault's pair. The
+                // document keeps the appearance and the installation id, and the cache is the
+                // thumbnail store: the imported derivatives are the library's own files, not a
+                // cache to delete under rows that still point at them.
+                self.link.forget();
+                self.save_link();
+                prefs::clear_local_data(&mut self.store);
+                let _ = self.store.flush();
+                let _ = sortlens_thumbs::Cache::new(places::cache_dir(&self.data_dir)).clear();
+                let _ = photos_page::clear(&self.data_dir);
+                // The cleared choices are defaults, and the shell is still holding the old
+                // ones. The theme is the appearance choice `clear_local_data` keeps, so its
+                // follow flag survives the reset while density, layout, motion, order, columns
+                // and the searches go back.
+                let follows_system = self.ui.theme_follows_system;
+                PhonePrefs::default().apply(&mut self.ui);
+                self.ui.theme_follows_system = follows_system;
+                // The shell's copy is what the two remember functions below compare against,
+                // so a count or a search list left in it would be written straight back.
+                self.ui.recent_searches.clear();
+                self.ui.phone_columns = None;
+                self.ui.send = self.link.surface();
+                self.ui.settings_open = false;
+                self.ui.notice(i18n::tr("Cleared this phone’s caches and saved choices"));
+            }
             Action::SendToDesktop(ids, remove) => {
                 let items = send::items_for(&ids, &self.engine, remove);
                 if items.is_empty() {

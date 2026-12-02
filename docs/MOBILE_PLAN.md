@@ -2998,6 +2998,42 @@ layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows chec
 pass (both physical iPhones `unavailable` on 2026-12-02), `cargo xtask mobile android` without an NDK, and
 `cargo xtask screenshots` (the known font-gap baseline).
 
+**Progress (2026-12-02, M10's reversible local-data clear).** The settings audit named the reference's
+`clearLocalAppData` (`ios-app/src/utils/clearLocalAppData.ts`): it wipes eight AsyncStorage keys — recent
+searches, the grid view, the slideshow's still interval and Ken Burns choice, auto-upload mode, album and
+cursor, and pending photo deletes — the image memory and disk caches and the FileSystem cache, keeps the
+appearance preference, then logs out by deleting `sortlens_auth_token` while keeping `sortlens_base_url`
+(`ios-app/src/auth/AuthContext.tsx`). This tick ships the portable half as Settings → This phone →
+`Clear cache & local data`, phone-only, behind the destructive question the reference's
+`ViewOptionsSheet.tsx` alert asks: `You will be unpaired from the desktop. Your library and photos are not
+touched.` The answer is `Action::ClearLocalData`; the host owns every file, so
+`apps/sortlens-mobile/src/lib.rs` calls `DesktopLink::forget` (bearer token, pinned digest and the kept
+remote page), `save_link`, `prefs::clear_local_data` and a flush, then clears the thumbnail store with
+`sortlens_thumbs::Cache::clear` — the `.rgba` bucket tree, not the library's imported derivatives — and the
+import cursor, and resets the live shell to defaults. The appearance survives, as the reference's key list
+says; so does the installation id, which is the name this installation pairs under rather than device-local
+data. `prefs::clear_local_data` keeps `appearance.theme` and `install` and clears searches, sort, density,
+layout, motion and the desktop address/device. The grid count is written as `0` rather than an absent key:
+the settings document cannot represent `None`, so the writer would leave the old pinch in place, while
+`PhonePrefs::apply` reads `0` as the width's own count — the fresh-grid answer. The confirmation's answer
+button says `Clear`, the reference's verb, instead of repeating the question. The shell gained
+`settings_scroll` so a host with no thumb can bring the row above the viewport's bottom edge instead of
+simulating a drag; the row itself is a full-width 44-point button. The desktop host answers the action with
+no work, because the row is never painted there. Tests, red first:
+`clearing_the_local_data_forgets_the_searches_the_grid_and_the_desktop` (`apps/sortlens-mobile`, written
+before `clear_local_data`) proves the keep/clear split, the `0` sentinel, the reopened file and the applied
+shell; `clearing_the_phones_local_data_asks_first_and_raises_the_hosts_action` (`crates/ui`) opens
+Settings, scrolls to the row, proves the tap raises no action until Clear, sees the question, presses Clear
+and gets `Action::ClearLocalData` with the confirmation closed. Seven catalogue rows (the section label, its
+note, the row and its hint, the question, its body and the host's notice) were added to all six catalogues;
+`Clear` already existed, so the reference's verb reuses it. Gates this tick: `cargo fmt --all`;
+`cargo test -p sortlens-mobile --lib` (100); `cargo test -p sortlens-ui --lib` (387);
+`cargo test -p sortlens-ui --lib catalogs_load_and_routed_keys_have_rows`; `cargo clippy -p sortlens-ui -p
+sortlens-mobile -p sortlens --all-targets -- -D warnings`; and full `cargo xtask ci` (exit 0: fmt, workspace
+clippy, workspace tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows
+checks). Not run: the on-device pass (both physical iPhones `unavailable` on 2026-12-02), `cargo xtask mobile
+android` without an NDK, and `cargo xtask screenshots` (the known font-gap baseline).
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -3136,9 +3172,10 @@ refusal, and the pinned digest — never the name — still decides trust, so a 
 works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with
 pinning rather than adopted; NAT traversal without a VPN is not implemented. Next: the on-device
 discovery and viewer pass when a person and an unlocked paired phone are available, otherwise M10's
-first rung — the handoff's `docs/feature-comparison.md` claim check over this catalogue, and the
-reversible local-data clear the audit's settings note names (the reference's `clearLocalAppData`
-key list) — because M9's write surface is closed except for its on-device evidence; background
+second rung — the handoff's `docs/feature-comparison.md` claim check over this catalogue, since the
+reversible local-data clear (the reference's `clearLocalAppData` key list) landed 2026-12-02 and is
+recorded in the newest progress above — because M9's write surface is closed except for its on-device
+evidence; background
 sending and Android's Keystore bridge follow only after their host decisions — there is no
 Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both

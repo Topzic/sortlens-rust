@@ -385,6 +385,9 @@ pub enum Action {
     },
     /// Forget the paired desktop: the stored token is dropped and the link is unpaired.
     SendForget,
+    /// Clear this phone's caches, saved choices and desktop pairing. The host owns the files and
+    /// the vault, so the shell only asks; the library and its photographs are never in the wipe.
+    ClearLocalData,
     /// Listen for desktops announcing themselves on this network (M8's discovery). The host
     /// runs the scan on its own thread; the section paints the rows it heard.
     SendDiscover,
@@ -437,6 +440,8 @@ pub enum ConfirmAction {
     DeleteCollections(Vec<sortlens_core::CollectionId>),
     /// Take this keyword off every photo. One undo brings it back.
     DeleteKeyword(String),
+    /// Wipe this phone's caches, saved choices and desktop pairing. The library is untouched.
+    ClearLocalData,
 }
 
 /// What the host knows about the library's sync server, fed every frame the Settings dialog is
@@ -1403,6 +1408,10 @@ pub struct UiState {
     /// Height the Settings body painted at, measured each frame so a short window can cap its window
     /// and scroll instead of running off the bottom of the screen.
     pub settings_height: f32,
+    /// Pixels the phone's Settings page scrolls before it paints, spent by the frame that reads
+    /// it. A phone reaches the bottom of the page with a drag; a host that has no thumb — a
+    /// screenshot run, a test — asks for the same scroll here instead of simulating a gesture.
+    pub settings_scroll: Option<f32>,
     /// Height the rows under the photograph took, measured each frame so the picture yields exactly
     /// the room the facts, keywords, suggestions and filmstrip need.
     pub detail_footer: f32,
@@ -1744,6 +1753,7 @@ impl UiState {
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
+            settings_scroll: None,
             bell_open: false,
             justified: JustifiedPlan::default(),
             view: View::Library,
@@ -15036,6 +15046,7 @@ fn confirm_action_title(action: &ConfirmAction) -> String {
         ConfirmAction::RemoveFolder(_) => tl!("Remove from library").to_owned(),
         ConfirmAction::DeleteCollections(ids) => collection_delete_label(ids.len()),
         ConfirmAction::DeleteKeyword(_) => tl!("Delete everywhere").to_owned(),
+        ConfirmAction::ClearLocalData => tl!("Clear cache & local data?").to_owned(),
     }
 }
 
@@ -15048,6 +15059,7 @@ fn confirm_action_body(action: &ConfirmAction) -> String {
         ),
         ConfirmAction::DeleteCollections(_) => tl!("The photos stay in the library. Nothing on disk is deleted.").to_owned(),
         ConfirmAction::DeleteKeyword(tag) => crate::i18n::fmt("Take #{tag} off every photo. One undo brings it back.", &[("tag", tag)]),
+        ConfirmAction::ClearLocalData => tl!("You will be unpaired from the desktop. Your library and photos are not touched.").to_owned(),
     }
 }
 
@@ -15097,11 +15109,18 @@ fn confirm_action_rows(
     ui.label(RichText::new(confirm_action_body(action)).size(12.0));
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if ui.button(RichText::new(confirm_action_title(action)).size(12.0)).clicked() {
+        // The reference's Clear answer is the one verb, not the question again: a thumb that
+        // opened "Clear cache & local data?" reads a destructive "Clear".
+        let answer = match action {
+            ConfirmAction::ClearLocalData => tl!("Clear").to_owned(),
+            _ => confirm_action_title(action),
+        };
+        if ui.button(RichText::new(answer).size(12.0)).clicked() {
             match action {
                 ConfirmAction::RemoveFolder(root) => actions.push(Action::RemoveRoot(root.clone())),
                 ConfirmAction::DeleteCollections(ids) => delete_collections_now(state, engine, ids),
                 ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, tag),
+                ConfirmAction::ClearLocalData => actions.push(Action::ClearLocalData),
             }
             *close = true;
         }
@@ -16791,7 +16810,7 @@ const PHONE_PAGE_HEADER: f32 = 52.0;
 /// window either. The page is a plain `Ui` over the whole content rectangle: the title is a heading,
 /// `Close` is its own 44-point button, and `add_body` paints the very body the desktop window hosts,
 /// so no row is a phone-only copy that could drift from the desktop's.
-fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool, add_body: impl FnOnce(&mut Ui)) {
+fn dialog_page_at(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool, scroll: Option<f32>, add_body: impl FnOnce(&mut Ui)) {
     let page = ui.max_rect();
     // The page is opaque over the library, so a tap on the header or in a margin must not land on the
     // grid behind it. This surface takes the taps the rows above it do not; it senses a drag rather
@@ -16838,14 +16857,23 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
     // The body takes what the header left, so the page's scroll viewport ends where the screen does.
     let body = Rect::from_min_max(pos2(page.left(), header.bottom() + 1.0), page.max);
     let mut body_ui = page_ui.new_child(egui::UiBuilder::new().max_rect(body));
-    egui::ScrollArea::vertical()
-        .id_salt(salt)
-        .auto_shrink([false, false])
-        .show(&mut body_ui, |ui| {
-            egui::Frame::NONE.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                add_body(ui);
-            });
+    // A page longer than the screen is reached by a drag, and a host with no thumb asks for the
+    // same scroll by setting the offset before the frame: the setting is spent here, so the next
+    // drag starts from wherever the page was put rather than from the old request.
+    let mut area = egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]);
+    if let Some(offset) = scroll {
+        area = area.vertical_scroll_offset(offset.max(0.0));
+    }
+    area.show(&mut body_ui, |ui| {
+        egui::Frame::NONE.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+            add_body(ui);
         });
+    });
+}
+
+/// A phone page that opens where it opened last; every page but Settings does.
+fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool, add_body: impl FnOnce(&mut Ui)) {
+    dialog_page_at(ui, t, title, salt, open, None, add_body);
 }
 
 /// What the Albums page opens: a folder the library indexes, a named collection over it, the grid
@@ -18865,7 +18893,8 @@ fn info_note(ui: &mut Ui, t: &Tokens, text: &str) {
 /// could drift from the desktop's. See [`dialog_page`] for why the window is not good enough here.
 fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let mut open = state.settings_open;
-    dialog_page(ui, t, tl!("Settings"), "phone_settings", &mut open, |ui| {
+    let scroll = state.settings_scroll.take();
+    dialog_page_at(ui, t, tl!("Settings"), "phone_settings", &mut open, scroll, |ui| {
         settings_body(ui, state, t, engine, actions);
     });
     state.settings_open = open;
@@ -18980,6 +19009,28 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     if state.narrow {
         ui.separator();
         send_section(ui, state, t, actions);
+        ui.separator();
+        ui.label(RichText::new(tl!("This phone")).size(11.0).color(t.text_muted));
+        ui.label(
+            RichText::new(tl!(
+                "Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+        // Full width and a thumb's height: the section sits below the address form, and a
+        // `ui.button` is only as wide as its words, so a thumb aiming at the page's own width
+        // would have pressed the form behind it instead.
+        let clear = ui.add_sized(
+            [ui.available_width(), 44.0],
+            Button::new(RichText::new(tl!("Clear cache & local data")).size(12.0)),
+        );
+        let clear = clear.on_hover_text(tl!(
+            "Unpairs the desktop and removes what this phone keeps; the library is untouched"
+        ));
+        if clear.clicked() {
+            state.confirm_action = Some(ConfirmAction::ClearLocalData);
+        }
     } else {
         sync_section(ui, state, t, actions);
     }
@@ -40002,6 +40053,62 @@ mod tests {
         let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert!(!state.settings_open, "Close closes the page (at {at:?})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clear cache & local data asks before it acts, and the answer is the host's action.
+    ///
+    /// The reference puts this row behind a destructive alert: the alert names what leaves the
+    /// phone, and only its Clear answer runs the wipe. The phone's Settings page does the same,
+    /// so a thumb that meant View Options cannot unpair a desktop by accident.
+    #[test]
+    fn clearing_the_phones_local_data_asks_first_and_raises_the_hosts_action() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The section follows the send form, so the page has to be scrolled to it: a row below
+        // the viewport is on no screen. `scroll_to_rect` is what a drag would do, without a
+        // gesture whose distance would be a constant of this test rather than of the page.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let row = spoken_node(&output, "Clear cache & local data")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("Settings names the row that clears this phone's local data");
+        let below = (row.y0 - f64::from(PHONE_CONTENT.bottom()) + 40.0) as f32;
+        state.settings_scroll = Some(below);
+        let (scrolled, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let row = spoken_node(&scrolled, "Clear cache & local data")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the row is still named after the scroll");
+        let at = pos2(((row.x0 + row.x1) / 2.0) as f32, ((row.y0 + row.y1) / 2.0) as f32);
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(actions.is_empty(), "the row asks before it acts: {actions:?}");
+        assert_eq!(state.confirm_action, Some(ConfirmAction::ClearLocalData));
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            spoken_labels(&output)
+                .iter()
+                .any(|label| label == "You will be unpaired from the desktop. Your library and photos are not touched."),
+            "the question says what leaves the phone"
+        );
+        let clear = spoken_node(&output, "Clear")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the question offers Clear");
+        let at = pos2(((clear.x0 + clear.x1) / 2.0) as f32, ((clear.y0 + clear.y1) / 2.0) as f32);
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::ClearLocalData),
+            "Clear hands the wipe to the host, which owns the data: {actions:?}"
+        );
+        assert!(state.confirm_action.is_none(), "the answer closes the question");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

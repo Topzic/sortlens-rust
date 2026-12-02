@@ -1260,3 +1260,10 @@
 	The desktop did not change that photograph	เดสก์ท็อปไม่ได้เปลี่ยนแปลงภาพนั้น
 	Opening the desktop’s photos on this phone is not ready yet	การเปิดภาพจากเดสก์ท็อปบนโทรศัพท์นี้ยังไม่พร้อม
 	The desktop’s photo could not be opened: {error}	เปิดภาพจากเดสก์ท็อปไม่ได้: {error}
+	This phone	โทรศัพท์เครื่องนี้
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	ตัวอย่างที่ดาวน์โหลดและตัวเลือกที่บันทึกไว้ในโทรศัพท์นี้อยู่ที่นี่ การล้างจะไม่แตะภาพถ่ายของคุณ
+	Clear cache & local data	ล้างแคชและข้อมูลในเครื่อง
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	ยกเลิกการจับคู่กับเดสก์ท็อปและลบสิ่งที่โทรศัพท์นี้เก็บไว้ คลังภาพจะไม่ถูกลบ
+	Clear cache & local data?	ล้างแคชและข้อมูลในเครื่องหรือไม่?
+	You will be unpaired from the desktop. Your library and photos are not touched.	โทรศัพท์จะถูกยกเลิกการจับคู่กับเดสก์ท็อป คลังภาพและภาพถ่ายจะไม่ถูกลบ
+	Cleared this phone’s caches and saved choices	ล้างแคชและตัวเลือกที่บันทึกไว้ในโทรศัพท์นี้แล้ว

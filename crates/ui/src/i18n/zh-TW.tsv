@@ -1258,3 +1258,10 @@
 	The desktop did not change that photograph	桌機沒有變更那張照片
 	Opening the desktop’s photos on this phone is not ready yet	在此手機上開啟桌機照片的功能尚未準備好
 	The desktop’s photo could not be opened: {error}	無法開啟桌機照片：{error}
+	This phone	此手機
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	已下載的預覽與此手機儲存的選擇都在這裡；清除後不會動到您的照片。
+	Clear cache & local data	清除快取與本機資料
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	解除與桌上型電腦的配對並移除此手機保留的內容；圖庫不會被更動
+	Clear cache & local data?	要清除快取與本機資料嗎？
+	You will be unpaired from the desktop. Your library and photos are not touched.	將解除與桌上型電腦的配對。圖庫與照片不會被更動。
+	Cleared this phone’s caches and saved choices	已清除此手機的快取與儲存選擇

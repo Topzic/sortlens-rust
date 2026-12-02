@@ -1259,3 +1259,10 @@
 	The desktop did not change that photograph	لم يغيّر سطح المكتب تلك الصورة
 	Opening the desktop’s photos on this phone is not ready yet	فتح صور سطح المكتب على هذا الهاتف غير جاهز بعد
 	The desktop’s photo could not be opened: {error}	تعذّر فتح صورة سطح المكتب: {error}
+	This phone	هذا الهاتف
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	المعاينات التي جرى تنزيلها والخيارات المحفوظة على هذا الهاتف هنا؛ مسحها يترك صورك كما هي.
+	Clear cache & local data	مسح ذاكرة التخزين المؤقت والبيانات المحلية
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	يلغي الاقتران بسطح المكتب ويزيل ما يحتفظ به هذا الهاتف؛ المكتبة لا تُمس
+	Clear cache & local data?	هل تريد مسح ذاكرة التخزين المؤقت والبيانات المحلية؟
+	You will be unpaired from the desktop. Your library and photos are not touched.	ستُلغى الاقتران بسطح المكتب. لا تُمس المكتبة والصور.
+	Cleared this phone’s caches and saved choices	تم مسح ذاكرة التخزين المؤقت والخيارات المحفوظة على هذا الهاتف

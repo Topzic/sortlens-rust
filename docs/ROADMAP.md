@@ -3509,6 +3509,16 @@ pass remains open.
     Gates: 351 `sortlens-ui` tests, fmt, clippy `-D warnings`, `cargo xtask ci`, snapshot, a11y,
     docs and mobile for both targets, all exit 0; `cargo xtask deny` passed (advisories, bans,
     licenses and sources ok), and no dependency or lockfile changed.
+  - **Clear cache & local data (2026-12-02, M10's first rung):** the phone's Settings now ends with a
+    `This phone` section whose one full-width row opens the reference's destructive question
+    (`ios-app/src/utils/clearLocalAppData.ts`, asked by `ViewOptionsSheet.tsx`), and its `Clear` answer
+    raises `Action::ClearLocalData`. The host unpairs the desktop (token, pinned digest and the kept
+    remote page), clears the searches, sort, density, layout and motion, keeps the appearance and the
+    installation id (the name this installation pairs under), and clears the thumbnail store and the
+    import cursor while leaving the library's own files alone. The stored grid count is written as `0`
+    rather than an absent key, which the settings document cannot represent. Tests:
+    `clearing_the_local_data_forgets_the_searches_the_grid_and_the_desktop` (`apps/sortlens-mobile`) and
+    `clearing_the_phones_local_data_asks_first_and_raises_the_hosts_action` (`crates/ui`).
   - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the timeline's live rubber-band

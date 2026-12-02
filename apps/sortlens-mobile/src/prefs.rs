@@ -237,6 +237,34 @@ pub(crate) fn remember_columns(store: &mut SettingsStore<PhonePrefs>, columns: O
     true
 }
 
+/// Forget what this phone kept for itself: the searches, the grid's pinched count, the library
+/// order, the density, layout and motion, and the paired desktop's address and device name.
+///
+/// The reference's `clearLocalAppData` wipes its own key list and keeps the appearance preference;
+/// the theme is kept beside it here, because it describes the phone rather than the library. The
+/// installation id is kept too: it is the name this installation pairs under, so dropping it would
+/// make the next pairing revoke no token. The token and pinned digest live in the vault, not in
+/// this document — the host clears them beside this, which is why the pairing is forgotten here.
+pub(crate) fn clear_local_data(store: &mut SettingsStore<PhonePrefs>) {
+    store.update(|prefs| {
+        let theme = std::mem::take(&mut prefs.appearance.theme);
+        prefs.appearance = Appearance {
+            theme,
+            ..Appearance::default()
+        };
+        // A bare `None` cannot overwrite a count already in the file: the document has no null,
+        // so the settings writer leaves an absent key in place and the old pinch returns on the
+        // next launch. Zero is not a step on the ladder, and `apply` reads it as `None` — the
+        // width's own count, which is what clearing means.
+        prefs.library = Library {
+            columns: Some(0),
+            ..Library::default()
+        };
+        prefs.desktop = DesktopPrefs::default();
+        prefs.search = Search::default();
+    });
+}
+
 /// Write a choice into the document: the one place an action becomes a stored id.
 ///
 /// Returns true when the action was a setting at all. Kept out of [`App`](crate::App) so the
@@ -576,5 +604,64 @@ mod tests {
         assert_eq!(ensure_install(&mut reopened), first, "a relaunch keeps the installation");
         let text = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
         assert!(text.contains(&first), "the non-secret id is allowed in the settings file");
+    }
+
+    /// Clear cache & local data empties this phone's own choices and keeps the one that
+    /// describes the phone: the reference's list leaves the appearance preference out, and the
+    /// installation id is not device-local data to wipe but the name this installation pairs
+    /// under — dropping it would make the next pairing revoke nothing.
+    #[test]
+    fn clearing_the_local_data_forgets_the_searches_the_grid_and_the_desktop() {
+        let fixture = Fixture::new("phone-settings-clear");
+        let (mut store, _) = open(fixture.root());
+        let install = ensure_install(&mut store);
+        store.set(PhonePrefs {
+            appearance: Appearance {
+                theme: "paper".into(),
+                density: "roomy".into(),
+                ..Appearance::default()
+            },
+            library: Library {
+                sort: Sort::Rating.id().into(),
+                columns: Some(3),
+            },
+            desktop: DesktopPrefs {
+                host: "192.0.2.10".into(),
+                port: 47_831,
+                token: String::new(),
+                device: "Sortlens phone".into(),
+                tls: String::new(),
+            },
+            install: install.clone(),
+            search: Search {
+                recents: vec!["beach".into(), "dunes".into()],
+            },
+        });
+        store.flush().expect("the settings file is writable");
+
+        clear_local_data(&mut store);
+        store.flush().expect("the settings file is writable");
+
+        let (reopened, report) = open(fixture.root());
+        assert!(!report.has_problems(), "the cleared file still reads cleanly");
+        let kept = reopened.get();
+        assert!(kept.search.recents.is_empty(), "the searches the person typed are gone");
+        assert_eq!(kept.library.sort, Library::default().sort, "the grid opens in its own order again");
+        assert_eq!(
+            kept.library.columns,
+            Some(0),
+            "the stored pinch is replaced by a count no step names, which is how the file spells None"
+        );
+        assert_eq!(kept.desktop, DesktopPrefs::default(), "the desktop is forgotten");
+        assert_eq!(kept.install, install, "the installation keeps the id it pairs under");
+        assert_eq!(
+            kept.appearance.theme, "paper",
+            "the appearance is kept, as the reference's list says"
+        );
+        assert_eq!(kept.appearance.density, Density::default().id(), "but the other appearance ids go");
+        let shell = applied(&reopened);
+        assert!(shell.recent_searches.is_empty(), "a relaunch opens on the empty Recents page");
+        assert_eq!(shell.sort, Sort::Natural, "and on the default order");
+        assert!(shell.phone_columns.is_none(), "with the grid at the width's own count");
     }
 }

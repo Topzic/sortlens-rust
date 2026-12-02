@@ -1258,3 +1258,10 @@
 	The desktop did not change that photograph	데스크톱에서 해당 사진을 변경하지 않았습니다
 	Opening the desktop’s photos on this phone is not ready yet	데스크톱 사진을 이 휴대폰에서 여는 기능은 아직 준비 중입니다
 	The desktop’s photo could not be opened: {error}	데스크톱 사진을 열 수 없습니다: {error}
+	This phone	이 휴대폰
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	내려받은 미리보기와 이 휴대폰에 저장된 선택이 여기에 있습니다. 지워도 사진은 그대로입니다.
+	Clear cache & local data	캐시 및 로컬 데이터 지우기
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	데스크톱과의 페어링을 해제하고 이 휴대폰이 보관하는 것을 지웁니다. 보관함은 그대로입니다
+	Clear cache & local data?	캐시 및 로컬 데이터를 지울까요?
+	You will be unpaired from the desktop. Your library and photos are not touched.	데스크톱과의 페어링이 해제됩니다. 보관함과 사진은 지워지지 않습니다.
+	Cleared this phone’s caches and saved choices	이 휴대폰의 캐시와 저장된 선택을 지웠습니다

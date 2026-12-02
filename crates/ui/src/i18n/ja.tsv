@@ -1259,3 +1259,10 @@
 	The desktop did not change that photograph	デスクトップはその写真を変更しませんでした
 	Opening the desktop’s photos on this phone is not ready yet	デスクトップの写真をこの iPhone で開く機能はまだ準備中です
 	The desktop’s photo could not be opened: {error}	デスクトップの写真を開けませんでした: {error}
+	This phone	この iPhone
+	Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone.	ダウンロードしたプレビューとこの iPhone の保存済みの選択はここにあります。消去しても写真はそのままです。
+	Clear cache & local data	キャッシュとローカルデータを消去
+	Unpairs the desktop and removes what this phone keeps; the library is untouched	デスクトップとのペアリングを解除し、この iPhone が保持するものを削除します。ライブラリはそのままです
+	Clear cache & local data?	キャッシュとローカルデータを消去しますか？
+	You will be unpaired from the desktop. Your library and photos are not touched.	デスクトップとのペアリングが解除されます。ライブラリと写真は消去されません。
+	Cleared this phone’s caches and saved choices	この iPhone のキャッシュと保存済みの選択を消去しました
