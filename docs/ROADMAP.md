@@ -2375,6 +2375,19 @@ reason while leaving the row as the desktop holds it. A stored answer also moves
 so the shelf shows it on the way back. Tests: the client's one-row write and no-count refusal, the
 phone's three writes against a fake API server including a zero-count refusal, and the shell's
 Favorite/Pick/Reject, saving, refusal and second-tap behaviour. Six catalogues carry the new sentences and the `Unflag` label.
+
+**The remote viewer now writes the colour label and the keywords too (2026-12-02; `MOBILE_PLAN.md`,
+M9).** The bar's fourth control, `Info`, opens the page the handoff puts behind its overflow: the row's
+label as `None` plus the five colours (the active one toggles back to `None`) and its keywords as chips that
+remove their word, beside a field that adds one. `crates/remote/src/client.rs` gained
+`Client::label`/`Client::keyword` under the same `annotate` scope and the same changed-count rule
+(a blank word is not a write), and its page parser now carries `label` and `tags`, which `library.page`
+already serialized. `apps/sortlens-mobile` gained `AnnotationWrite::{Labelled, Keyword}` on the one worker,
+and the shell gained `LabelRemote`/`KeywordRemote`/`RemoteInfo`, `RemoteSaved::{Labelled, Keyword}` and
+`phone_remote_info_page`, which is modal in the tree and closes on back before the photograph. Tests: the
+client's two one-row writes and the blank-word no-op, the phone's fake-server write and row update, and the
+shell's Info page — tap Green asks and paints nothing until the answer, the active Green asks for None, a
+keyword chip removes, the field adds, and one back closes the page. Six catalogues already held the rows.
 The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and

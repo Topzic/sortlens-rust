@@ -833,6 +833,19 @@ impl App {
                     self.link.write_flag(sortlens_core::PhotoId(id), flag);
                 }
             }
+            Action::LabelRemote(id, label) => {
+                if self.ui.remote_annotation_started(id) {
+                    self.link.write_label(sortlens_core::PhotoId(id), label);
+                }
+            }
+            Action::KeywordRemote(id, tag, add) => {
+                if self.ui.remote_annotation_started(id) {
+                    self.link.write_keyword(sortlens_core::PhotoId(id), tag, add);
+                }
+            }
+            Action::RemoteInfo => {
+                self.ui.remote_info_toggle();
+            }
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -1049,6 +1062,8 @@ impl App {
                 Ok(()) => match wrote {
                     send::AnnotationWrite::Rated(stars) => RemoteSaved::Rated(stars),
                     send::AnnotationWrite::Flagged(flag) => RemoteSaved::Flagged(flag),
+                    send::AnnotationWrite::Labelled(label) => RemoteSaved::Labelled(label),
+                    send::AnnotationWrite::Keyword(tag, add) => RemoteSaved::Keyword(tag, add),
                 },
                 Err(reason) => RemoteSaved::Refused(reason),
             };

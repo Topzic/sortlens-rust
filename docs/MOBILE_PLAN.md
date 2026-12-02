@@ -2771,13 +2771,13 @@ of `cargo xtask mobile`, which fails at cc-rs looking for `aarch64-linux-android
 PATH has no NDK (the known, environment-only gap), and `cargo xtask screenshots`, the known font-gap baseline.
 **Still open, by the audit:** the handoff's search is server-side with semantic (CLIP) results and a
 per-card thumbnail search; the phone has neither a local index (M5) nor semantic search (M9's server work).
-**Next (2026-12-02, after M9's first rung):** M8's transport is closed except for evidence a tick cannot
-take alone, and the remote viewer now writes ratings and flags through the paired token's `annotate`
-scope (the progress below). The next write surface is **labels and keywords from the remote viewer**,
-which use the same scope and the same changed-count proof, unless a person and an unlocked paired phone
-arrive first for the on-device discovery/viewer pass. M0's remaining audit stays the handoff's data model,
-settings storage and migration path; NAT traversal without a VPN is out of scope, and background sending
-plus Android's Keystore bridge follow only after their host decisions.
+**Next (2026-12-02, after M9's label and keyword rung):** M8's transport is closed except for evidence a tick
+cannot take alone, and M9's write surface is now fully built — ratings and flags first, then **labels and
+keywords from the remote viewer** (both in the progress below), all under the same `annotate` scope and the
+same changed-count proof. The next slice is M0's remaining handoff audit — the data model, settings storage
+and migration path — unless a person and an unlocked paired phone arrive first for the on-device
+discovery/viewer pass. NAT traversal without a VPN is out of scope, and background sending plus Android's
+Keystore bridge follow only after their host decisions.
 
 **Progress (2026-12-02, M8's named second-network route).** The previous entry left DNS/NAT
 behaviour open. The audit of the handoff's own route is source reading of `docs/MOBILE_TAILSCALE.md`:
@@ -2875,6 +2875,70 @@ NDK, and `cargo xtask screenshots` (the known font-gap baseline). **Next:** the 
 and an unlocked paired phone are available; otherwise M9's remaining write surface — labels and keywords
 from the remote viewer, which use the same `annotate` scope and the same changed-count rule — or M0's
 remaining handoff data-model audit, whichever the handoff ranks first.
+
+
+**Progress (2026-12-02, M9's label and keyword rung).** The remote viewer now writes the colour label and
+the keywords, the last of M9's write surface, and the desktop's own registry calls carry them:
+`photo.label` with one row and the colour's lowercase id (or `null` to clear), `photo.keyword` with one row,
+the word and `add` true/false to add or remove. Both were already allow-listed under `Permission::Annotate`,
+so the pairing scope did not move, and both use the same trust rule as the rating and the flag: the answer's
+`changed` count is the proof, a missing count is a refusal and a zero count is a refusal because the desktop
+changed nothing. `photo.label`/`photo.keyword` go through the same `changed_from_result` as the first rung, and
+an empty or whitespace-only keyword is not a write at all (`Ok(0)`, no request).
+
+Reading came first because the viewer had no labels on the wire to show: `crates/remote/src/client.rs`'s
+`RemotePhoto` gained `label: Option<ColorLabel>` and `tags: Vec<String>`, parsed from the page rows
+`library.page` already serialized (`ColorLabel` is serde-lowercase in the catalog, so the parser maps the id
+back with `ColorLabel::ALL`, and an unknown colour is no label rather than a broken row). The narrow client is
+what needed widening; the server did not change. `apps/sortlens-mobile/src/send.rs` made
+`AnnotationWrite` a `Debug, Clone, PartialEq, Eq` enum with `Labelled(Option<ColorLabel>)` and
+`Keyword(String, bool)` beside `Rated`/`Flagged`, gained `write_label`/`write_keyword`, and the one annotation
+worker now clones the fact it will match against because a keyword carries a `String`; a stored answer moves
+the held `RemotePage` row in place (the label, a keyword pushed once, or the removed word filtered out) so the
+shelf shows the new state on the way back.
+
+In `crates/ui/src/shell.rs` the viewer's glass bar grew a fourth control, `Info`, beside Favorite, Pick and
+Reject (positions now `±1.5`/`±0.5` of 34 pt in a 250-pt bar, each target still 44 pt), and that button is
+the whole navigational surface of the rung: the handoff's one-overflow pattern, because a phone bar with six
+colour chips on it is not a bar. `Action::LabelRemote(id, Option<ColorLabel>)`,
+`Action::KeywordRemote(id, String, bool)` and `Action::RemoteInfo` carry it. `RemoteRow`/`RemoteView` gained
+`label` and `tags`; `RemoteSaved` gained `Labelled`/`Keyword`; `UiState` gained `phone_remote_info`,
+`remote_tag_input` and `remote_tag_focus`; `remote_label()`, `remote_keywords()`, `remote_info_open()` and
+`remote_info_toggle()` are the state's own answers. `phone_remote_info_page` paints the page with
+`dialog_page` (so it is modal, opaque and the only thing in the tree while it is up) from `phone_remote_page`
+after the bar: a `Labels` group of chips — `None` then the five colours, the row's own colour active and a tap
+on the active one asking for `None` — and a `Keywords` group of `{tag} ×` chips plus a text field with `Add`
+and the keyboard's Enter. Every chip is a named accessibility button (`Info`, the colour words, `None`, each
+keyword) and the page keeps the desktop's state while a write is in flight, saying `Saving on the desktop…`,
+and a refusal says `The desktop could not save this change: {error}`. Back and Escape close the page before the
+photograph: the `phone_remote_info` branch was added ahead of the `phone_remote_photo` one. The mobile host
+answers the three new actions after `remote_annotation_started` guards the one-in-flight rule, and the desktop
+host answers them with the phone-only notice it gives the other remote actions.
+
+Tests, red first. `a_remote_label_and_keyword_are_one_row_under_the_tokens_scope` (`crates/remote`) was written
+before `label`/`keyword` existed and did not compile; it now proves the two methods, the one-row `ids`, the
+lowercase colour words, the `null` that clears, the keyword's `tag`/`add`, and that a blank keyword never
+reaches the wire. The page fixture gained `"label": "purple"` and `"tags": ["dunes", "shore"]`, so
+`a_page_of_the_desktop_library_reads_into_rows_a_phone_can_paint` now fails if the parser drops either.
+`a_remote_label_and_keyword_are_writes_the_desktop_confirms` (`apps/sortlens-mobile`) runs a fake API server
+and checks the bearer token, the `photo.label`/`photo.keyword` bodies, the stored row's label, the added word
+and the removed one. `the_remote_viewer_labels_and_keywords_through_the_paired_scope` (`crates/ui`) taps the
+bar's `Info` button (found by its accessibility name, as the other bar tests do), sees `Labels` and `Keywords`
+on the page, taps `Green` and asserts the tap paints nothing until `RemoteSaved::Labelled` arrives, taps the
+now-active `Green` and asserts it asks for `None`, removes the `dunes` chip, types `shoreline` and presses
+`Add`, and finally presses back once to prove the page closes while the photograph stays open. Six catalogues
+already held `Labels`, `Keywords`, `Info`, the five colour words, `No keywords yet.`, `Add`, `Add keyword`
+and `Remove keyword from this photo`, so no catalogue changed this tick.
+
+Gates this tick: the four tests above; the full `sortlens-remote`, `sortlens-mobile` and `sortlens-ui` suites
+(59, 94 and 386 tests); `cargo fmt --all`. Full `cargo xtask ci`: exit 0 (fmt, workspace clippy `-D warnings`,
+workspace tests, and the layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks).
+`cargo xtask ios sim` also built, installed and launched the host on the booted iPhone 17 simulator (pid 43585,
+newest report line `foreground`).
+Not run: the on-device pass (`xcrun devicectl list devices` still reports both physical iPhones `unavailable` on
+2026-12-02), `cargo xtask mobile android` without an NDK, and `cargo xtask screenshots` (the known font-gap
+baseline). **Next:** M9's write surface is closed except for the on-device evidence, so the next slice is M0's
+remaining handoff data-model audit unless the on-device pass becomes possible first.
 
 ## Next slice and execution rules
 

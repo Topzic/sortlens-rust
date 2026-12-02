@@ -621,6 +621,9 @@ impl App {
             | Action::OpenRemotePhoto(..)
             | Action::RateRemote(..)
             | Action::FlagRemote(..)
+            | Action::LabelRemote(..)
+            | Action::KeywordRemote(..)
+            | Action::RemoteInfo
             | Action::SendCancel => self
                 .ui
                 .notice(i18n::tr("Send to desktop is the phone app's; this library is the desktop")),

@@ -414,6 +414,14 @@ pub enum Action {
     /// Store or clear the pick/reject mark of the remote viewer's photograph, by the same paired
     /// annotated write. `Flag::None` clears it, so the control is a toggle.
     FlagRemote(u64, sortlens_core::Flag),
+    /// Store or clear the colour label of the remote viewer's photograph, by the same
+    /// paired annotated write. `None` clears it, so a colour is a toggle.
+    LabelRemote(u64, Option<ColorLabel>),
+    /// Add or remove one keyword on the remote viewer's photograph, by the same paired
+    /// annotated write. The bool is whether the word is being added.
+    KeywordRemote(u64, String, bool),
+    /// Open or close the remote viewer's Info page, where the colour label and keywords live.
+    RemoteInfo,
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -525,6 +533,10 @@ pub struct RemoteRow {
     pub rating: u8,
     /// The pick or reject mark, as the wire spells it.
     pub flag: String,
+    /// The colour label the desktop holds, if any, so the viewer opens on what the desktop has.
+    pub label: Option<ColorLabel>,
+    /// The keywords the desktop holds for this photograph.
+    pub tags: Vec<String>,
 }
 
 impl RemoteRow {
@@ -588,6 +600,10 @@ pub struct RemoteView {
     pub rating: u8,
     /// The pick/reject mark as the wire spells it (`"none"`, `"pick"`, `"reject"`).
     pub flag: String,
+    /// The colour label the desktop holds, if any (M9's label and keyword rung).
+    pub label: Option<ColorLabel>,
+    /// The keywords the desktop holds, in the order its page listed them.
+    pub tags: Vec<String>,
     /// An annotation write is in flight, so a second tap waits for the desktop's answer.
     pub saving: bool,
     /// Why the last annotation write was refused, as one sentence. It is separate from
@@ -611,6 +627,10 @@ pub enum RemoteSaved {
     Rated(u8),
     /// The desktop stored this pick/reject mark.
     Flagged(Flag),
+    /// The desktop stored this colour label, or none when it was cleared.
+    Labelled(Option<ColorLabel>),
+    /// The desktop stored this keyword, added or removed.
+    Keyword(String, bool),
     /// The desktop refused the write and said why.
     Refused(String),
 }
@@ -1534,6 +1554,10 @@ pub struct UiState {
     pub tag_input: String,
     /// Ask the keyword field for focus on the next frame.
     pub tag_focus: bool,
+    /// Text in the remote viewer Info page's keyword field.
+    pub remote_tag_input: String,
+    /// Ask the remote keyword field for focus on the next frame.
+    pub remote_tag_focus: bool,
     /// Text in the cull stage's inline keyword field.
     pub cull_tag_input: String,
     /// Ask the cull keyword field for focus on the next frame.
@@ -1622,6 +1646,10 @@ pub struct UiState {
     /// desktop's library is behind it (M8's remote viewer). The host reads its preview and hands it
     /// back; the strips, the back and the black field are the local viewer's own language.
     pub phone_remote_photo: Option<RemoteView>,
+    /// The remote viewer's Info page is open over the photograph: the place its colour
+    /// label and keywords are set, as one overflow rather than a strip of controls that
+    /// would push the photograph off a narrow screen (M9's label and keyword rung).
+    pub phone_remote_info: bool,
     /// The desktop photographs' decoded thumbnails, bounded: a phone that kept every page's pictures
     /// would grow a texture for each row it had ever seen. The host inserts what the link decoded;
     /// the shell asks for a missing one as its cell paints, and the oldest is dropped at the cap.
@@ -1810,6 +1838,8 @@ impl UiState {
             quit_open: false,
             tag_input: String::new(),
             tag_focus: false,
+            remote_tag_input: String::new(),
+            remote_tag_focus: false,
             cull_tag_input: String::new(),
             cull_tag_focus: false,
             cull_more_open: false,
@@ -1859,6 +1889,7 @@ impl UiState {
             send: SendSurface::default(),
             phone_shelf: false,
             phone_remote_photo: None,
+            phone_remote_info: false,
             remote_thumbs: RemoteTextures::default(),
             send_host: String::new(),
             send_port: String::new(),
@@ -2394,9 +2425,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
             input.key_pressed(Key::Escape) && !input.modifiers.command && input.consume_key(Modifiers::NONE, Key::Escape)
         });
         if system || key {
-            if state.phone_remote_photo.is_some() {
+            if state.phone_remote_info {
+                // The Info page sits on top of the photograph, so the first back closes it.
+                state.phone_remote_info = false;
+            } else if state.phone_remote_photo.is_some() {
                 // A back from a desktop photograph returns to the desktop's rows, not past them.
                 state.phone_remote_photo = None;
+                state.phone_remote_info = false;
             } else if phone_shelf_open(state) {
                 // And a back that closes a page on top of the shelf leaves the shelf up, so the
                 // visitor returns to the desktop's rows rather than to the phone's grid.
@@ -5888,6 +5923,7 @@ impl UiState {
             return;
         };
         let row = &remote.rows[index];
+        self.phone_remote_info = false;
         self.phone_remote_photo = Some(RemoteView {
             id: row.id,
             name: row.name.clone(),
@@ -5897,6 +5933,8 @@ impl UiState {
             total: remote.total,
             rating: row.rating,
             flag: flag_from_wire(&row.flag).id().to_string(),
+            label: row.label,
+            tags: row.tags.clone(),
             saving: false,
             save_error: None,
             preview: None,
@@ -5916,6 +5954,34 @@ impl UiState {
     #[must_use]
     pub fn remote_flag(&self) -> Option<Flag> {
         self.phone_remote_photo.as_ref().map(|view| flag_from_wire(&view.flag))
+    }
+
+    /// The colour label the remote viewer shows, read off the row the desktop's page carried.
+    #[must_use]
+    pub fn remote_label(&self) -> Option<Option<ColorLabel>> {
+        self.phone_remote_photo.as_ref().map(|view| view.label)
+    }
+
+    /// The keywords the remote viewer shows, in the order the desktop's page listed them.
+    #[must_use]
+    pub fn remote_keywords(&self) -> Option<Vec<String>> {
+        self.phone_remote_photo.as_ref().map(|view| view.tags.clone())
+    }
+
+    /// Whether the remote viewer's Info page is open over the photograph.
+    #[must_use]
+    pub fn remote_info_open(&self) -> bool {
+        self.phone_remote_info && self.phone_remote_photo.is_some()
+    }
+
+    /// Open or close the remote viewer's Info page. It only exists while a photograph is open,
+    /// so a control that lingers after the photograph is gone cannot open it.
+    pub fn remote_info_toggle(&mut self) -> bool {
+        if self.phone_remote_photo.is_none() {
+            return false;
+        }
+        self.phone_remote_info = !self.phone_remote_info;
+        self.phone_remote_info
     }
 
     /// Mark an annotation write on the remote viewer as in flight. The host calls this the frame
@@ -5943,6 +6009,13 @@ impl UiState {
             match answer {
                 RemoteSaved::Rated(stars) => row.rating = *stars,
                 RemoteSaved::Flagged(flag) => row.flag = flag.id().to_string(),
+                RemoteSaved::Labelled(label) => row.label = *label,
+                RemoteSaved::Keyword(tag, true) => {
+                    if !row.tags.iter().any(|held| held == tag) {
+                        row.tags.push(tag.clone());
+                    }
+                }
+                RemoteSaved::Keyword(tag, false) => row.tags.retain(|held| held != tag),
                 RemoteSaved::Refused(_) => {}
             }
         }
@@ -5960,6 +6033,20 @@ impl UiState {
             }
             RemoteSaved::Flagged(flag) => {
                 view.flag = flag.id().to_string();
+                view.save_error = None;
+            }
+            RemoteSaved::Labelled(label) => {
+                view.label = *label;
+                view.save_error = None;
+            }
+            RemoteSaved::Keyword(tag, add) => {
+                if *add {
+                    if !view.tags.iter().any(|held| held == tag) {
+                        view.tags.push(tag.clone());
+                    }
+                } else {
+                    view.tags.retain(|held| held != tag);
+                }
                 view.save_error = None;
             }
             RemoteSaved::Refused(reason) => view.save_error = Some(reason.clone()),
@@ -17240,6 +17327,9 @@ fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
         Color32::from_white_alpha(190),
     );
     remote_annotation_bar(&mut page_ui, state, t, &view, actions);
+    // The Info page is painted last so it covers the photograph and its bar, never the other
+    // way around: it is a page about the picture, not a second strip beside it.
+    phone_remote_info_page(ui, state, t, actions);
 }
 
 /// The remote viewer's annotation bar (M9's first rung): the handoff's Favorite toggle beside the
@@ -17249,7 +17339,7 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
     let page = ui.max_rect();
     let bottom = page.bottom() - state.safe_bottom.max(0.0) - 54.0;
     let center = pos2(page.center().x, bottom);
-    let bar = Rect::from_center_size(center, vec2(210.0, 58.0));
+    let bar = Rect::from_center_size(center, vec2(250.0, 58.0));
     ui.painter().rect_filled(bar, bar.height() / 2.0, Color32::from_black_alpha(150));
     ui.painter().rect_stroke(
         bar,
@@ -17259,7 +17349,7 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
     );
     let favourite = view.rating >= 5;
     let flag = flag_from_wire(&view.flag);
-    let controls: [(&str, crate::icons::Icon, bool); 3] = [
+    let controls: [(&str, crate::icons::Icon, bool); 4] = [
         (
             if favourite { tl!("Unfavorite") } else { tl!("Favorite") },
             crate::icons::Icon::Star,
@@ -17275,9 +17365,12 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
             crate::icons::Icon::Reject,
             flag == Flag::Reject,
         ),
+        // Info is the fourth control rather than a fifth: the colour label and keywords live
+        // on the page it opens, so a narrow bar still has one finger-sized target per action.
+        (tl!("Info"), crate::icons::Icon::Info, state.phone_remote_info),
     ];
     for (index, (label, icon, active)) in controls.iter().enumerate() {
-        let at = pos2(center.x + (index as f32 - 1.0) * 26.0, center.y);
+        let at = pos2(center.x + (index as f32 - 1.5) * 34.0, center.y);
         let hit = Rect::from_center_size(at, vec2(44.0, 44.0));
         let response = ui
             .allocate_rect(hit, Sense::click())
@@ -17288,15 +17381,34 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
         }
         let tint = if *active { Color32::WHITE } else { Color32::from_white_alpha(200) };
         crate::icons::paint(ui, *icon, Rect::from_center_size(at, vec2(19.0, 19.0)), tint);
-        // One write at a time: while the desktop is answering, the bar's taps ask for nothing and
-        // the status line says why the row has not moved yet.
+        // One write at a time: while the desktop is answering, the bar's taps ask for nothing
+        // and the status line says why the row has not moved yet.
         if response.clicked() && !view.saving {
             actions.push(match index {
                 0 => Action::RateRemote(view.id, if favourite { 0 } else { 5 }),
                 1 => Action::FlagRemote(view.id, if flag == Flag::Pick { Flag::None } else { Flag::Pick }),
-                _ => Action::FlagRemote(view.id, if flag == Flag::Reject { Flag::None } else { Flag::Reject }),
+                2 => Action::FlagRemote(view.id, if flag == Flag::Reject { Flag::None } else { Flag::Reject }),
+                _ => Action::RemoteInfo,
             });
         }
+    }
+    // The bar is three controls and already fills a narrow screen: the colour label and the
+    // keywords live on the Info page its own button opens, the handoff's one-overflow pattern.
+    let info_at = pos2(bar.right() + 20.0, center.y);
+    let info_hit = Rect::from_center_size(info_at, Vec2::splat(44.0));
+    let info = ui
+        .allocate_rect(info_hit, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().circle_filled(info_at, 21.0, Color32::from_black_alpha(150));
+    crate::icons::paint(
+        ui,
+        crate::icons::Icon::Info,
+        Rect::from_center_size(info_at, Vec2::splat(19.0)),
+        Color32::WHITE,
+    );
+    crate::a11y::label_widget(ui, &info, egui::Role::Button, tl!("Info"), false);
+    if info.clicked() && !view.saving {
+        actions.push(Action::RemoteInfo);
     }
     let status: Option<(String, Color32)> = if view.saving {
         Some((tl!("Saving on the desktop…").to_owned(), Color32::from_white_alpha(210)))
@@ -17315,6 +17427,121 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
         crate::a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
         ui.painter().text(at, Align2::CENTER_CENTER, &text, t.font(11.0), colour);
     }
+}
+
+/// The remote viewer's Info page (M9's label and keyword rung): the colour label and the
+/// keywords the desktop holds, as one page reached from the viewer's bar rather than controls
+/// that would crowd a narrow screen. The chips show the row the desktop's page carried; a tap
+/// only asks, and the answer repaints this page and the shelf underneath.
+fn phone_remote_info_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow || !state.phone_remote_info {
+        return;
+    }
+    let Some(view) = state.phone_remote_photo.clone() else {
+        state.phone_remote_info = false;
+        return;
+    };
+    let mut open = true;
+    dialog_page(ui, t, tl!("Info"), "phone_remote_info", &mut open, |ui| {
+        ui.add_space(2.0);
+        info_heading(ui, t, tl!("Labels"));
+        let mut chosen: Option<Option<ColorLabel>> = None;
+        ui.horizontal_wrapped(|ui| {
+            if remote_info_chip(ui, t, tl!("None"), view.label.is_none()) && !view.saving {
+                chosen = Some(None);
+            }
+            for label in ColorLabel::ALL {
+                let word = colour_word(label);
+                let active = view.label == Some(label);
+                if remote_info_chip(ui, t, &word, active) && !view.saving {
+                    chosen = Some(if active { None } else { Some(label) });
+                }
+            }
+        });
+        if let Some(label) = chosen {
+            actions.push(Action::LabelRemote(view.id, label));
+        }
+        ui.add_space(12.0);
+        info_heading(ui, t, tl!("Keywords"));
+        if view.tags.is_empty() {
+            info_note(ui, t, tl!("No keywords yet."));
+        } else {
+            let mut remove = None;
+            ui.horizontal_wrapped(|ui| {
+                for tag in &view.tags {
+                    let chip = Button::new(RichText::new(format!("{tag} ×")).size(11.0))
+                        .fill(t.card)
+                        .stroke(Stroke::new(1.0, t.border))
+                        .corner_radius(t.corner());
+                    let response = ui.add(chip).on_hover_text(tl!("Remove keyword from this photo"));
+                    a11y::label_widget(ui, &response, egui::Role::Button, tag, false);
+                    if response.clicked() && !view.saving {
+                        remove = Some(tag.clone());
+                    }
+                }
+            });
+            if let Some(tag) = remove {
+                actions.push(Action::KeywordRemote(view.id, tag, false));
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut state.remote_tag_input)
+                    .hint_text(tl!("Add keyword"))
+                    .desired_width(180.0)
+                    .font(egui::TextStyle::Small),
+            );
+            if state.remote_tag_focus && !view.saving {
+                field.request_focus();
+                state.remote_tag_focus = false;
+            }
+            let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            let clicked = ui.add(Button::new(RichText::new(tl!("Add")).size(11.0))).clicked();
+            if (entered || clicked) && !view.saving {
+                let tag = state.remote_tag_input.trim().to_string();
+                if !tag.is_empty() {
+                    state.remote_tag_input.clear();
+                    actions.push(Action::KeywordRemote(view.id, tag, true));
+                }
+            }
+        });
+        let status: Option<(String, Color32)> = if view.saving {
+            Some((tl!("Saving on the desktop…").to_owned(), t.text_muted))
+        } else {
+            view.save_error.as_ref().map(|reason| {
+                (
+                    crate::i18n::fmt("The desktop could not save this change: {error}", &[("error", reason)]),
+                    t.reject,
+                )
+            })
+        };
+        if let Some((text, colour)) = status {
+            ui.add_space(8.0);
+            let response = ui.label(RichText::new(&text).size(11.0).color(colour));
+            a11y::label_widget(ui, &response, egui::Role::Label, &text, false);
+        }
+    });
+    if !open {
+        state.phone_remote_info = false;
+    }
+}
+
+/// One chip on the remote Info page: a selectable word that says whether it is the row's
+/// current state, so a screen reader hears the choice rather than only the colour's name.
+fn remote_info_chip(ui: &mut Ui, t: &Tokens, text: &str, active: bool) -> bool {
+    let response = ui.add(
+        Button::new(RichText::new(text).size(11.0).color(if active { t.text } else { t.text_muted }))
+            .fill(if active { t.selection } else { t.card })
+            .stroke(if active {
+                Stroke::new(1.0, t.accent)
+            } else {
+                Stroke::new(1.0, t.border)
+            })
+            .corner_radius(t.corner()),
+    );
+    a11y::label_widget(ui, &response, egui::Role::Button, text, active);
+    response.clicked()
 }
 
 fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
@@ -23915,6 +24142,8 @@ mod tests {
                 height: 4000,
                 rating: 0,
                 flag: String::new(),
+                label: None,
+                tags: Vec::new(),
             }],
             total: 412,
             offset: 0,
@@ -24014,6 +24243,8 @@ mod tests {
                 height: 4000,
                 rating: 0,
                 flag: String::new(),
+                label: None,
+                tags: Vec::new(),
             })
             .collect();
         let plan = remote_shelf_plan(&state, &rows, 402.0, 10.0);
@@ -24061,6 +24292,8 @@ mod tests {
                     height: 4000,
                     rating: 0,
                     flag: String::new(),
+                    label: None,
+                    tags: Vec::new(),
                 })
                 .collect(),
             total: 4,
@@ -24120,6 +24353,8 @@ mod tests {
                         height: 4000,
                         rating: 0,
                         flag: String::new(),
+                        label: None,
+                        tags: Vec::new(),
                     })
                     .collect(),
                 total: 6,
@@ -24187,6 +24422,8 @@ mod tests {
             height: 4000,
             rating,
             flag: "pick".to_string(),
+            label: None,
+            tags: Vec::new(),
         };
         send.remote = Some(crate::RemoteBrowse {
             rows: vec![row(7, "DSC_0042.jpg", 4), row(8, "DSC_0043.jpg", 0), row(9, "DSC_0044.jpg", 5)],
@@ -24309,6 +24546,124 @@ mod tests {
             .unwrap_or_else(|| panic!("the bar's {name:?} is a button with bounds"));
         pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
     }
+    /// M9's label and keyword rung: the remote viewer's Info page writes the desktop's own
+    /// `photo.label` and `photo.keyword` through the paired token's `annotate` scope. The page
+    /// paints the answer rather than the tap, the active colour is a toggle that clears it, a
+    /// keyword chip removes its word, and the add field adds one. Back closes the page before
+    /// the photograph it belongs to.
+    #[test]
+    fn the_remote_viewer_labels_and_keywords_through_the_paired_scope() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            remote: Some(crate::RemoteBrowse {
+                rows: vec![crate::RemoteRow {
+                    id: 7,
+                    name: "DSC_0042.jpg".to_string(),
+                    width: 6000,
+                    height: 4000,
+                    rating: 3,
+                    flag: "pick".to_string(),
+                    label: Some(ColorLabel::Red),
+                    tags: vec!["dunes".to_string()],
+                }],
+                total: 412,
+                offset: 0,
+                reading: false,
+                may_read_more: true,
+                error: None,
+            }),
+            ..SendSurface::default()
+        };
+        state.phone_shelf = true;
+        state.open_remote_photo(7);
+        assert_eq!(
+            state.remote_label(),
+            Some(Some(ColorLabel::Red)),
+            "the row's own label opens the page"
+        );
+        assert_eq!(state.remote_keywords(), Some(vec!["dunes".to_string()]));
+
+        // The bar's Info control opens the page, and the page names both groups.
+        let (viewer, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let info = remote_bar_control(&viewer, "Info");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, info);
+        assert!(
+            actions.iter().any(|action| matches!(action, Action::RemoteInfo)),
+            "the bar asks the host for the page: {actions:?}"
+        );
+        state.remote_info_toggle();
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&page, "Labels"), "the page names its colours: {:?}", spoken_labels(&page));
+        assert!(says(&page, "Keywords"), "and its keywords: {:?}", spoken_labels(&page));
+
+        // Choosing a colour is a request; the page keeps the desktop's state until the answer.
+        let green = remote_bar_control(&page, "Green");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, green);
+        assert!(
+            matches!(actions.first(), Some(Action::LabelRemote(7, Some(ColorLabel::Green)))),
+            "a chip asks for the colour it names: {actions:?}"
+        );
+        assert_eq!(state.remote_label(), Some(Some(ColorLabel::Red)), "the tap paints nothing");
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Labelled(Some(ColorLabel::Green)));
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert_eq!(state.remote_label(), Some(Some(ColorLabel::Green)), "the answer repaints the page");
+
+        // The colour already on the row is a toggle: tapping it asks for none.
+        let green = remote_bar_control(&page, "Green");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, green);
+        assert!(
+            matches!(actions.first(), Some(Action::LabelRemote(7, None))),
+            "the active colour clears itself: {actions:?}"
+        );
+        state.remote_annotation_started(7);
+        state.remote_saved(7, &crate::RemoteSaved::Labelled(None));
+        assert_eq!(state.remote_label(), Some(None));
+
+        // A keyword chip removes its word; the add field adds the one that was typed.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let chip = remote_bar_control(&page, "dunes");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, chip);
+        assert!(
+            matches!(actions.first(), Some(Action::KeywordRemote(7, tag, false)) if tag == "dunes"),
+            "a keyword chip asks to remove its word: {actions:?}"
+        );
+        state.remote_saved(7, &crate::RemoteSaved::Keyword("dunes".to_string(), false));
+        assert_eq!(state.remote_keywords(), Some(Vec::new()));
+
+        state.remote_tag_input = "shoreline".to_string();
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let add = remote_bar_control(&page, "Add");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, add);
+        assert!(
+            matches!(actions.first(), Some(Action::KeywordRemote(7, tag, true)) if tag == "shoreline"),
+            "the add field asks for the word it holds: {actions:?}"
+        );
+        state.remote_saved(7, &crate::RemoteSaved::Keyword("shoreline".to_string(), true));
+        assert_eq!(state.remote_keywords(), Some(vec!["shoreline".to_string()]));
+
+        // Back closes the page first; the photograph it belongs to stays open underneath.
+        state.system_back = true;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        state.system_back = false;
+        assert!(!state.phone_remote_info, "the first back closes the Info page");
+        assert!(state.phone_remote_photo.is_some(), "and leaves the photograph open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// M9's first rung: the remote viewer carries the handoff's Favorite toggle beside the phone's
     /// Pick and Reject, and each tap is a request the host carries through the paired token's
     /// `annotate` scope. The bar paints the desktop's answer, never the tap: while the write is in
@@ -24334,6 +24689,8 @@ mod tests {
             height: 4000,
             rating,
             flag: flag.to_string(),
+            label: None,
+            tags: Vec::new(),
         };
         state.send = SendSurface {
             paired: true,
@@ -24466,6 +24823,8 @@ mod tests {
             height: 4000,
             rating: 0,
             flag: String::new(),
+            label: None,
+            tags: Vec::new(),
         };
         state.send = SendSurface {
             paired: true,

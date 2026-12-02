@@ -124,12 +124,17 @@ struct Focus {
 
 /// What a finished remote annotation write changed, so the viewer repaints the exact fact the
 /// desktop stored rather than the button that was tapped (M9's first rung).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnnotationWrite {
     /// The desktop now holds these stars.
     Rated(u8),
     /// The desktop now holds this pick/reject mark.
     Flagged(sortlens_core::Flag),
+    /// The desktop now holds this colour label, or none when it was cleared.
+    Labelled(Option<sortlens_core::ColorLabel>),
+    /// The desktop now holds this keyword, added or removed. The word is the one the viewer
+    /// asked with; the desktop's canonisation is its own and the answer's count is the proof.
+    Keyword(String, bool),
 }
 
 /// One annotation write in flight: the row it names, the fact it asked the desktop to store,
@@ -722,6 +727,8 @@ impl DesktopLink {
                     height: photo.height,
                     rating: photo.rating,
                     flag: photo.flag.clone(),
+                    label: photo.label,
+                    tags: photo.tags.clone(),
                 })
                 .collect(),
             total: page.total,
@@ -884,6 +891,19 @@ impl DesktopLink {
         self.write_annotation(id, AnnotationWrite::Flagged(flag));
     }
 
+    /// Ask the desktop to store a colour label on one of its photographs, or `None` to clear
+    /// it — the registry's `photo.label`, the same paired scope and the same one-at-a-time rule
+    /// (M9's label and keyword rung).
+    pub fn write_label(&mut self, id: PhotoId, label: Option<sortlens_core::ColorLabel>) {
+        self.write_annotation(id, AnnotationWrite::Labelled(label));
+    }
+
+    /// Ask the desktop to add or remove one keyword on one of its photographs — the registry's
+    /// `photo.keyword`, the same scope and the same one write in flight.
+    pub fn write_keyword(&mut self, id: PhotoId, tag: String, add: bool) {
+        self.write_annotation(id, AnnotationWrite::Keyword(tag, add));
+    }
+
     /// Both halves of the remote bar's write, differing only in the registry call.
     fn write_annotation(&mut self, id: PhotoId, kind: AnnotationWrite) {
         if self.token.is_none() || self.annotation.is_some() {
@@ -894,11 +914,14 @@ impl DesktopLink {
         let pin = self.pin;
         let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
+        let asked = kind.clone();
         let spawned = std::thread::Builder::new().name("sortlens-annotate".into()).spawn(move || {
             let mut client = Client::paired(token, Wire::new(addr, pin));
-            let call = match kind {
+            let call = match asked {
                 AnnotationWrite::Rated(stars) => client.rate(id, stars),
                 AnnotationWrite::Flagged(flag) => client.flag(id, flag),
+                AnnotationWrite::Labelled(label) => client.label(id, label),
+                AnnotationWrite::Keyword(tag, add) => client.keyword(id, &tag, add),
             };
             // A count of zero is the desktop saying it changed nothing: the row it was told
             // about is not the one it holds, so the phone must not paint a state the desktop
@@ -932,15 +955,22 @@ impl DesktopLink {
     pub fn poll_annotation(&mut self) -> Option<(PhotoId, AnnotationWrite, Result<(), String>)> {
         let annotation = self.annotation.as_ref()?;
         let answer = annotation.answer.lock().ok()?.take()?;
-        let (id, kind) = (annotation.id, annotation.kind);
+        let (id, kind) = (annotation.id, annotation.kind.clone());
         self.annotation = None;
         if answer.is_ok()
             && let Some(page) = self.page.as_mut()
             && let Some(row) = page.photos.iter_mut().find(|photo| photo.id == id)
         {
-            match kind {
-                AnnotationWrite::Rated(stars) => row.rating = stars,
+            match &kind {
+                AnnotationWrite::Rated(stars) => row.rating = *stars,
                 AnnotationWrite::Flagged(flag) => row.flag = flag.id().to_string(),
+                AnnotationWrite::Labelled(label) => row.label = *label,
+                AnnotationWrite::Keyword(tag, true) => {
+                    if !row.tags.iter().any(|held| held == tag) {
+                        row.tags.push(tag.clone());
+                    }
+                }
+                AnnotationWrite::Keyword(tag, false) => row.tags.retain(|held| held != tag),
             }
         }
         Some((id, kind, answer))
@@ -2108,6 +2138,8 @@ mod tests {
                 size: 12_000_000,
                 rating: 2,
                 flag: "none".to_string(),
+                label: Some(sortlens_core::ColorLabel::Red),
+                tags: vec!["dunes".to_string()],
             }],
             total: 1,
             offset: 0,
@@ -2152,6 +2184,109 @@ mod tests {
         assert_eq!(seen[0].1["stars"], 5);
         assert_eq!(seen[1].1["flag"], "reject");
         assert_eq!(seen[2].1["stars"], 0, "the favorite toggle clears with a real zero");
+    }
+
+    /// M9's label and keyword rung on the wire: the phone's remote viewer writes `photo.label`
+    /// and `photo.keyword` through the paired token's `annotate` scope, a stored answer moves the
+    /// held page's row, and the same one-write-in-flight rule covers them.
+    #[test]
+    fn a_remote_label_and_keyword_are_writes_the_desktop_confirms() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the annotate port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("an annotation client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                }
+                let answer = "{\"ok\":true,\"result\":{\"changed\":1}}";
+                let status = "200 OK";
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE);
+        link.page = Some(RemotePage {
+            photos: vec![RemotePhoto {
+                id: PhotoId(4),
+                name: "DSC_0004.jpg".to_string(),
+                width: 6000,
+                height: 4000,
+                size: 12_000_000,
+                rating: 2,
+                flag: "none".to_string(),
+                label: Some(sortlens_core::ColorLabel::Red),
+                tags: vec!["dunes".to_string()],
+            }],
+            total: 1,
+            offset: 0,
+        });
+
+        link.write_label(PhotoId(4), Some(sortlens_core::ColorLabel::Green));
+        let (id, wrote, answer) = poll(&mut link);
+        assert_eq!(id, PhotoId(4));
+        assert_eq!(wrote, AnnotationWrite::Labelled(Some(sortlens_core::ColorLabel::Green)));
+        assert!(answer.is_ok(), "the desktop confirmed the label: {answer:?}");
+        assert_eq!(
+            link.page.as_ref().expect("the page").photos[0].label,
+            Some(sortlens_core::ColorLabel::Green),
+            "the shelf's row moved"
+        );
+
+        link.write_keyword(PhotoId(4), "shoreline".to_string(), true);
+        let (_, wrote, answer) = poll(&mut link);
+        assert_eq!(wrote, AnnotationWrite::Keyword("shoreline".to_string(), true));
+        assert!(answer.is_ok());
+        assert_eq!(
+            link.page.as_ref().expect("the page").photos[0].tags,
+            vec!["dunes".to_string(), "shoreline".to_string()],
+            "the added word is on the row"
+        );
+
+        link.write_keyword(PhotoId(4), "dunes".to_string(), false);
+        let (_, wrote, answer) = poll(&mut link);
+        assert_eq!(wrote, AnnotationWrite::Keyword("dunes".to_string(), false));
+        assert!(answer.is_ok());
+        assert_eq!(
+            link.page.as_ref().expect("the page").photos[0].tags,
+            vec!["shoreline".to_string()],
+            "the removed word left the row"
+        );
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(
+            seen.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            vec!["photo.label", "photo.keyword", "photo.keyword"],
+            "each control is the registry's own command, under the paired token"
+        );
+        assert_eq!(seen[0].1["ids"], serde_json::json!([4]));
+        assert_eq!(seen[0].1["label"], "green");
+        assert_eq!(seen[1].1["tag"], "shoreline");
+        assert_eq!(seen[1].1["add"], true);
+        assert_eq!(seen[2].1["tag"], "dunes");
+        assert_eq!(seen[2].1["add"], false);
     }
 
     /// Wait for the one annotation worker to answer, the way the host's frame loop polls it.

@@ -535,6 +535,29 @@ impl<T: Transport> Client<T> {
         changed_from_result(&answer)
     }
 
+    /// One photograph's colour label, through the registry's own `photo.label` under the same
+    /// `annotate` scope. `None` clears the label and travels as a null, so the desktop is never
+    /// asked to store a colour the catalogue does not have. The count is the proof it moved
+    /// (M9's label and keyword rung).
+    pub fn label(&mut self, id: sortlens_core::PhotoId, label: Option<sortlens_core::ColorLabel>) -> Result<usize, ClientError> {
+        let label = label.map(sortlens_core::ColorLabel::id);
+        let answer = self.call("photo.label", &json!({ "ids": [id.0], "label": label }))?;
+        changed_from_result(&answer)
+    }
+
+    /// One photograph's keyword, added or removed through `photo.keyword` under the same
+    /// `annotate` scope. The desktop canonises the word (case, aliases), so the caller keeps
+    /// the word it asked for and paints the answer's count. An empty word is not a write and
+    /// makes no call, which the viewer treats as the same no-change answer as a count of zero.
+    pub fn keyword(&mut self, id: sortlens_core::PhotoId, tag: &str, add: bool) -> Result<usize, ClientError> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return Ok(0);
+        }
+        let answer = self.call("photo.keyword", &json!({ "ids": [id.0], "tag": tag, "add": add }))?;
+        changed_from_result(&answer)
+    }
+
     /// One page of the desktop's library (M8's paged remote library): `library.page` under
     /// the paired token's `read` scope. The limit is bounded here as well as on the server, so
     /// a phone that asks for everything still reads a page it can paint.
@@ -816,6 +839,11 @@ pub struct RemotePhoto {
     pub rating: u8,
     /// The pick or reject mark, as the wire spells it (`"none"`, `"pick"`, `"reject"`).
     pub flag: String,
+    /// The colour label the desktop holds for this photograph, if any (M9's label and keyword
+    /// writes). The page already carries it; the phone only has to read it.
+    pub label: Option<sortlens_core::ColorLabel>,
+    /// The keywords the desktop holds for this photograph, in its catalogue's order.
+    pub tags: Vec<String>,
 }
 
 /// One page of the desktop's library: the photographs in this window and how many the whole
@@ -866,6 +894,15 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
         let size = read_u64(photo, "size").unwrap_or(0);
         let rating = u8::try_from(read_u64(photo, "rating").unwrap_or(0).min(5)).unwrap_or(0);
         let flag = photo.get("flag").and_then(Value::as_str).unwrap_or("none").to_string();
+        let label = photo
+            .get("label")
+            .and_then(Value::as_str)
+            .and_then(|name| sortlens_core::ColorLabel::ALL.into_iter().find(|label| label.id() == name));
+        let tags = photo
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
         rows.push(RemotePhoto {
             id: sortlens_core::PhotoId(id),
             name: name.to_string(),
@@ -874,6 +911,8 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
             size,
             rating,
             flag,
+            label,
+            tags,
         });
     }
     Ok(RemotePage {
@@ -1007,7 +1046,9 @@ mod tests {
                         "height": 3024,
                         "size": 4_800_000,
                         "rating": 3,
-                        "flag": "pick"
+                        "flag": "pick",
+                        "label": "purple",
+                        "tags": ["dunes", "shore"]
                     },
                     { "id": 9, "name": "IMG_0009.heic" }
                 ]
@@ -1026,8 +1067,20 @@ mod tests {
         assert_eq!((page.photos[0].width, page.photos[0].height), (4032, 3024));
         assert_eq!(page.photos[0].rating, 3);
         assert_eq!(page.photos[0].flag, "pick");
+        assert_eq!(
+            page.photos[0].label,
+            Some(sortlens_core::ColorLabel::Purple),
+            "the page carries the desktop's label"
+        );
+        assert_eq!(
+            page.photos[0].tags,
+            vec!["dunes".to_string(), "shore".to_string()],
+            "and its keywords"
+        );
         assert_eq!(page.photos[1].name, "IMG_0009.heic");
         assert_eq!(page.photos[1].flag, "none", "a missing flag is no mark, not a refusal");
+        assert_eq!(page.photos[1].label, None, "a row with no label carries none");
+        assert!(page.photos[1].tags.is_empty(), "and no keywords");
         assert_eq!(page.next_offset(), Some(4), "the window's end, not the offset plus one");
     }
 
@@ -1346,6 +1399,46 @@ mod tests {
         quiet.token = Some("t".to_string());
         let error = quiet.rate(sortlens_core::PhotoId(7), 2).expect_err("no count");
         assert!(error.to_string().contains("changed count"), "{error}");
+    }
+
+    /// A remote colour label and keyword are the same kind of write as the rating and the flag:
+    /// one row, the registry's own `photo.label`/`photo.keyword`, and the answer's changed count
+    /// as the proof the desktop stored it (M9's label and keyword rung). A label of `None` clears
+    /// it, which the wire spells as a null rather than a colour the catalogue would have to invent.
+    #[test]
+    fn a_remote_label_and_keyword_are_one_row_under_the_tokens_scope() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+        ]));
+        client.token = Some("t".to_string());
+        assert_eq!(
+            client
+                .label(sortlens_core::PhotoId(7), Some(sortlens_core::ColorLabel::Green))
+                .expect("label"),
+            1
+        );
+        assert_eq!(client.label(sortlens_core::PhotoId(7), None).expect("clear"), 1);
+        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "dunes", true).expect("keyword"), 1);
+
+        let sent: Vec<Value> = client
+            .transport
+            .requests
+            .iter()
+            .map(|request| serde_json::from_slice(&request.3).expect("a JSON call"))
+            .collect();
+        assert_eq!(sent[0]["method"], "photo.label");
+        assert_eq!(sent[0]["params"]["ids"], json!([7]), "one row, named by the row it came from");
+        assert_eq!(sent[0]["params"]["label"], "green", "the wire spells the label as the catalog does");
+        assert_eq!(sent[1]["params"]["label"], Value::Null, "no label is a null, not a colour");
+        assert_eq!(sent[2]["method"], "photo.keyword");
+        assert_eq!(sent[2]["params"]["ids"], json!([7]));
+        assert_eq!(sent[2]["params"]["tag"], "dunes");
+        assert_eq!(sent[2]["params"]["add"], true);
+        // An empty keyword is not a write, so it makes no call and changes nothing.
+        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "  ", true).expect("empty"), 0);
+        assert_eq!(client.transport.requests.len(), 3, "the empty keyword never reached the wire");
     }
 
     /// A transport that records what it was asked and answers from a script, so the client's
