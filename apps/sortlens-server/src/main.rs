@@ -18,6 +18,7 @@ mod upload;
 use api::Server;
 use serde_json::json;
 use sortlens_engine::Engine;
+use sortlens_remote::discovery::{Announcer, Beacon, DEFAULT_NAME, PORT as DISCOVERY_PORT};
 use sortlens_remote::pairing::{CODE_TTL_SECS, PairingGate};
 use sortlens_remote::tokens::{Permissions, TokenStore};
 use std::net::{TcpListener, TcpStream};
@@ -44,6 +45,10 @@ Options:
   --tls                serve TLS with a self-signed identity minted beside the library, print
                        its SHA-256, and refuse clients that did not pin it (a `--bind lan` start
                        does this already)
+  --announce           announce this desktop over UDP so a phone on the LAN can list it (needs
+                       --bind lan); the beacon carries the name and, under TLS, the printed
+                       fingerprint
+  --name NAME          the name an announcement carries (default: Sortlens desktop)
   --max-upload-mb N    the upload body cap in MiB (default: 512)
   --help               this text
 
@@ -83,6 +88,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let mut grants: Option<Permissions> = None;
     let mut max_upload = 512 * 1024 * 1024;
     let mut tls = false;
+    let mut announce = false;
+    let mut name = DEFAULT_NAME.to_owned();
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -124,6 +131,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             "--allow-plaintext-lan" => allow_plaintext_lan = true,
             "--tls" => tls = true,
+            "--announce" => announce = true,
+            "--name" => name = value("--name")?,
             "--max-upload-mb" => {
                 max_upload = value("--max-upload-mb")?
                     .parse::<u64>()
@@ -177,6 +186,22 @@ fn run(args: Vec<String>) -> Result<(), String> {
         println!("tls identity {}", identity::directory(&library).display());
     }
     println!("{}", deployment_line(exposure));
+    // The announcement is opt-in and lasts as long as the process: the value lives in this
+    // scope so the beacon stops when the server does, and a failed bind is said rather than
+    // silently leaving the phone unable to find a desktop the owner asked it to find.
+    if announce && !exposure.lan {
+        return Err("--announce needs --bind lan: a loopback start's beacon would name a port the phone cannot reach".into());
+    }
+    let _announcement = if announce {
+        let beacon = Beacon::new(&name, port, tls_identity.as_ref().map(sortlens_remote::tls::Identity::pin))
+            .map_err(|error| format!("--name cannot be announced: {error}"))?;
+        let announcer = Announcer::spawn(beacon, DISCOVERY_PORT, std::time::Duration::from_secs(1))
+            .map_err(|error| format!("could not announce on UDP: {error}"))?;
+        println!("discovery udp {DISCOVERY_PORT} as {name}");
+        Some(announcer)
+    } else {
+        None
+    };
     println!("album {}", album.display());
     println!("tokens {}", tokens.display());
     println!("pairing {}", server.pairing_code());
@@ -238,14 +263,16 @@ fn deployment(bind_lan: bool, tls: bool, allow_plaintext_lan: bool) -> Deploymen
     }
 }
 
-/// What this start exposes, on one line, so the limit is read rather than assumed. The phone
-/// types the printed address (and fingerprint) by hand because this build has no discovery.
+/// What this start exposes, on one line, so the limit is read rather than assumed. A phone
+/// can find a start that passed `--announce`, and otherwise types the printed address (and
+/// fingerprint) by hand.
 fn deployment_line(exposure: Deployment) -> &'static str {
     match (exposure.lan, exposure.tls) {
         (false, _) => "deployment loopback only; nothing on the network can reach this library",
         (true, true) => {
-            "deployment your LAN only, over the pinned TLS identity printed above; the phone types this address \
-and fingerprint, and the port must never be forwarded or exposed to the Internet"
+            "deployment your LAN only, over the pinned TLS identity printed above; the phone finds this \
+desktop when it is started with --announce, or types this address and fingerprint, and the port must never be forwarded \
+or exposed to the Internet"
         }
         (true, false) => {
             "deployment your LAN only, over plaintext HTTP at your request; the pairing code and bearer tokens \

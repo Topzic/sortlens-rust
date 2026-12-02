@@ -50,6 +50,12 @@
 	Revoke	取り消す
 	Send to desktop	デスクトップへ送る
 	Forget this desktop	このデスクトップを忘れる
+	Find nearby desktops	近くのデスクトップを探す
+	Listens on this network for a desktop started with `--announce`	`--announce` で起動したデスクトップをこのネットワークで待ち受けます
+	Looking for a desktop on this network…	このネットワークでデスクトップを探しています…
+	Use {name}	{name} を使う
+	No desktop answered. Type its address, or start it with `--announce`.	デスクトップが応答しません。アドレスを入力するか、`--announce` を付けて起動してください。
+	No desktop could be heard: {reason}	デスクトップを受信できませんでした: {reason}
 	Desktop address	デスクトップのアドレス
 	Port	ポート
 	Fingerprint	フィンガープリント

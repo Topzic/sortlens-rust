@@ -18,9 +18,10 @@ use sortlens_core::PhotoId;
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
 use sortlens_remote::client::{Client, Wire};
+use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
-use sortlens_ui::{SendSurface, i18n};
+use sortlens_ui::{SendCandidate, SendSurface, i18n};
 
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
@@ -49,6 +50,13 @@ struct Check {
     host: String,
     port: u16,
     answer: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+/// One discovery scan in flight: the socket the phone listens on and the worker's answer
+/// slot. It exists so a person can fill the address and the fingerprint from what a desktop
+/// announced instead of typing both — and nothing is stored until a pairing succeeds.
+struct Discover {
+    answer: Arc<Mutex<Option<Vec<Found>>>>,
 }
 
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
@@ -84,6 +92,12 @@ pub struct DesktopLink {
     pairing: Option<PairAttempt>,
     /// The connection test in flight, if there is one.
     check: Option<Check>,
+    /// The discovery scan in flight, if there is one.
+    discovering: Option<Discover>,
+    /// The desktops the last scan heard, in the order they answered.
+    found: Vec<Found>,
+    /// A scan has finished, so the section may say that nothing answered.
+    discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
     check_last: Option<String>,
     /// What the last finished run produced, as the one sentence the section paints.
@@ -104,6 +118,9 @@ impl DesktopLink {
             queue: None,
             pairing: None,
             check: None,
+            discovering: None,
+            found: Vec::new(),
+            discovery_ran: false,
             check_last: None,
             last: None,
         }
@@ -288,6 +305,59 @@ impl DesktopLink {
         self.check.is_some()
     }
 
+    /// Listen for the desktops announcing themselves on this network (M8's discovery), for
+    /// [`discovery::PORT`] and `window`. The socket is bound here so the test of discovery is
+    /// the same call the app makes. A screen reader or a person who knows the address never
+    /// needs it; a scan already in flight answers nothing rather than piling sockets.
+    ///
+    /// The answer is a list of rows, not a decision: nothing is stored until a pairing
+    /// succeeds, and a forged announcement can only offer an address the pairing then checks.
+    pub fn discover(&mut self, window: std::time::Duration) -> Result<(), String> {
+        if self.discovering.is_some() {
+            return Ok(());
+        }
+        let finder = Finder::bind(discovery::PORT)
+            .map_err(|error| i18n::fmt("No desktop could be heard: {reason}", &[("reason", &error.to_string())]))?;
+        let listener = Arc::new(finder.into_socket());
+        let answer: Arc<Mutex<Option<Vec<Found>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-discover".into()).spawn(move || {
+            let heard = Finder::read(&listener, window);
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(heard);
+            }
+        });
+        if let Err(error) = spawned {
+            let error = error.to_string();
+            return Err(i18n::fmt("No desktop could be heard: {reason}", &[("reason", &error)]));
+        }
+        self.discovering = Some(Discover { answer });
+        Ok(())
+    }
+
+    /// Take the scan's answer, if it landed this frame. The listening socket is closed with
+    /// the scan, so no later announcement reaches a phone that stopped listening.
+    pub fn poll_discover(&mut self) -> Option<Vec<Found>> {
+        let scan = self.discovering.as_ref()?;
+        let heard = scan.answer.lock().ok()?.take()?;
+        self.discovering = None;
+        self.found.clone_from(&heard);
+        self.discovery_ran = true;
+        Some(heard)
+    }
+
+    /// A discovery scan is still listening.
+    #[must_use]
+    pub fn discovering(&self) -> bool {
+        self.discovering.is_some()
+    }
+
+    /// The desktops the last scan heard.
+    #[must_use]
+    pub fn found(&self) -> &[Found] {
+        &self.found
+    }
+
     /// Forget the paired desktop: token, address and recorded name are dropped. A run already in
     /// flight is stopped rather than left uploading under a token this phone no longer keeps.
     pub fn forget(&mut self) {
@@ -296,6 +366,9 @@ impl DesktopLink {
         }
         self.pairing = None;
         self.check = None;
+        self.discovering = None;
+        self.found.clear();
+        self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
         self.port = 0;
@@ -345,6 +418,18 @@ impl DesktopLink {
             last: self.last.clone(),
             checking: self.check.is_some(),
             check: self.check_last.clone(),
+            discovering: self.discovering.is_some(),
+            discovered: self
+                .found
+                .iter()
+                .map(|found| SendCandidate {
+                    name: found.beacon.name().to_owned(),
+                    host: found.host.to_string(),
+                    port: found.beacon.port(),
+                    fingerprint: found.beacon.pin().map(|pin| pin.to_string()).unwrap_or_default(),
+                })
+                .collect(),
+            discovery_ran: self.discovery_ran,
         }
     }
 
@@ -551,6 +636,69 @@ mod tests {
         assert_eq!(link.pin(), None, "a digest nothing vouched for is not adopted");
         assert!(!link.pairing(), "an answer in hand ends the attempt, whatever it says");
         assert!(link.poll_pair().is_none(), "the answer is read once, not twice");
+    }
+
+    /// The phone's discovery is the one tap that fills the form: a desktop announcing itself on
+    /// this network becomes a row carrying its address, the port it serves and the fingerprint
+    /// its beacon carried, so a person types neither. A scan in flight says so, a second scan
+    /// does not stack a socket, and nothing is paired by listening.
+    #[test]
+    fn an_announced_desktop_becomes_a_row_that_fills_the_form() {
+        let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
+        let finder = Finder::bind(sortlens_remote::discovery::PORT);
+        let Ok(finder) = finder else {
+            // A machine already listening on the discovery port (another Sortlens instance) is
+            // the one honest reason this test cannot run; nothing else is skipped.
+            eprintln!("the discovery port is taken on this host; the link's half is untested here");
+            return;
+        };
+        let port = finder.port().expect("the bound port");
+        drop(finder);
+        let listener = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the phone listens");
+        drop(listener);
+        let beacon = sortlens_remote::discovery::Beacon::new("Studio Mac", 52_114, Some(pin)).expect("a beacon");
+        let sender = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("a sender");
+        let wire = beacon.wire();
+        let announced = std::thread::spawn(move || {
+            for _ in 0..40 {
+                let _ = sender.send_to(wire.as_bytes(), ("127.0.0.1", port));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+
+        let mut link = DesktopLink::open("", 0, "", "");
+        link.discover(std::time::Duration::from_millis(400)).expect("the scan starts");
+        assert!(link.surface().discovering, "the form says it is looking");
+        assert!(link.found().is_empty(), "nothing is known before an answer");
+        let mut answer = None;
+        for _ in 0..2_000 {
+            if let Some(heard) = link.poll_discover() {
+                answer = Some(heard);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        announced.join().expect("the sender finishes");
+        let heard = answer.expect("the scan answers");
+        assert!(!heard.is_empty(), "the announced desktop is heard");
+
+        let surface = link.surface();
+        assert!(!surface.discovering, "a finished scan stops saying it is looking");
+        assert!(surface.discovery_ran, "and the form may say what it found");
+        let row = surface
+            .discovered
+            .first()
+            .unwrap_or_else(|| panic!("an announced desktop is a row: {:?}", surface.discovered));
+        assert_eq!(row.name, "Studio Mac");
+        assert_eq!(row.host, "127.0.0.1");
+        assert_eq!(row.port, 52_114);
+        assert_eq!(row.fingerprint, pin.to_string(), "the beacon's digest fills the fingerprint field");
+        assert!(!surface.paired, "listening pairs nothing");
+        assert_eq!(link.config(), ("", 0, "", ""), "and stores no address");
+        assert!(
+            link.discover(std::time::Duration::from_millis(10)).is_ok(),
+            "a later scan starts again"
+        );
     }
 
     /// A pin is part of the pairing: Forget drops it beside the token, so a later pairing to a

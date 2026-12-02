@@ -50,6 +50,12 @@
 	Revoke	취소
 	Send to desktop	데스크톱으로 보내기
 	Forget this desktop	이 데스크톱 잊기
+	Find nearby desktops	근처 데스크톱 찾기
+	Listens on this network for a desktop started with `--announce`	`--announce`로 시작한 데스크톱을 이 네트워크에서 찾습니다
+	Looking for a desktop on this network…	이 네트워크에서 데스크톱을 찾는 중…
+	Use {name}	{name} 사용
+	No desktop answered. Type its address, or start it with `--announce`.	응답한 데스크톱이 없습니다. 주소를 입력하거나 `--announce`로 시작하세요.
+	No desktop could be heard: {reason}	데스크톱을 들을 수 없습니다: {reason}
 	Desktop address	데스크톱 주소
 	Port	포트
 	Fingerprint	지문

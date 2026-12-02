@@ -50,6 +50,12 @@
 	Revoke	إبطال
 	Send to desktop	الإرسال إلى سطح المكتب
 	Forget this desktop	نسيان سطح المكتب هذا
+	Find nearby desktops	البحث عن أجهزة سطح مكتب قريبة
+	Listens on this network for a desktop started with `--announce`	يستمع على هذه الشبكة إلى جهاز سطح مكتب بدأ باستخدام `--announce`
+	Looking for a desktop on this network…	جارٍ البحث عن جهاز سطح مكتب على هذه الشبكة…
+	Use {name}	استخدام {name}
+	No desktop answered. Type its address, or start it with `--announce`.	لم يستجب أي جهاز سطح مكتب. اكتب عنوانه، أو شغّله باستخدام `--announce`.
+	No desktop could be heard: {reason}	تعذّر سماع أي جهاز سطح مكتب: {reason}
 	Desktop address	عنوان سطح المكتب
 	Port	المنفذ
 	Fingerprint	بصمة الجهاز

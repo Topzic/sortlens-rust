@@ -385,6 +385,9 @@ pub enum Action {
     },
     /// Forget the paired desktop: the stored token is dropped and the link is unpaired.
     SendForget,
+    /// Listen for desktops announcing themselves on this network (M8's discovery). The host
+    /// runs the scan on its own thread; the section paints the rows it heard.
+    SendDiscover,
     /// Send the chosen photographs to the paired desktop over the resumable upload
     /// (SL-J04); `remove` is the keep-or-remove choice (SL-J05), carried out per photograph
     /// only when the server's ack confirms it holds the bytes.
@@ -469,6 +472,27 @@ pub struct SendSurface {
     /// What the last connection test answered, as the one sentence the section paints. It
     /// names the address it tested, which need not be the paired one.
     pub check: Option<String>,
+    /// A discovery scan is listening for desktops announcing themselves on this network.
+    pub discovering: bool,
+    /// The desktops the last scan heard, in the order they answered. A row fills the address,
+    /// port and fingerprint a person would otherwise type; it pairs nothing by itself.
+    pub discovered: Vec<SendCandidate>,
+    /// A scan has finished, so an empty list may say that nothing answered rather than staying
+    /// quiet before the person has asked.
+    pub discovery_ran: bool,
+}
+
+/// One desktop heard on the local network (M8's discovery), named the way its beacon names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendCandidate {
+    /// The desktop's own label for itself.
+    pub name: String,
+    /// The address the announcement arrived from.
+    pub host: String,
+    /// The port the desktop serves.
+    pub port: u16,
+    /// The `sha256:…` line its announcement carried, empty for a plaintext desktop.
+    pub fingerprint: String,
 }
 
 /// What Apply does with rejected photos.
@@ -18147,6 +18171,51 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
             .size(10.5)
             .color(t.text_faint),
         );
+        // Discovery comes before the address fields because it is what fills them: a desktop
+        // started with `--announce` is one tap away, and a person who knows the address never
+        // needs the button. Nothing is sent by listening.
+        ui.horizontal(|ui| {
+            let find = ui
+                .add_enabled(
+                    !send.discovering,
+                    Button::new(RichText::new(tl!("Find nearby desktops")).size(12.0)),
+                )
+                .on_hover_text(tl!("Listens on this network for a desktop started with `--announce`"));
+            if find.clicked() {
+                actions.push(Action::SendDiscover);
+            }
+            if send.discovering {
+                ui.label(
+                    RichText::new(tl!("Looking for a desktop on this network…"))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+            }
+        });
+        for candidate in &send.discovered {
+            ui.horizontal(|ui| {
+                let use_it = ui.add(Button::new(
+                    RichText::new(crate::i18n::fmt("Use {name}", &[("name", &candidate.name)])).size(12.0),
+                ));
+                ui.label(
+                    RichText::new(format!("{}:{}", candidate.host, candidate.port))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+                if use_it.clicked() {
+                    state.send_host.clone_from(&candidate.host);
+                    state.send_port = candidate.port.to_string();
+                    state.send_fingerprint.clone_from(&candidate.fingerprint);
+                }
+            });
+        }
+        if send.discovery_ran && !send.discovering && send.discovered.is_empty() {
+            ui.label(
+                RichText::new(tl!("No desktop answered. Type its address, or start it with `--announce`."))
+                    .size(10.5)
+                    .color(t.text_faint),
+            );
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(tl!("Desktop address")).size(11.0));
             ui.add(TextEdit::singleline(&mut state.send_host).desired_width(140.0));
@@ -36891,6 +36960,135 @@ mod tests {
                 .iter()
                 .any(|a| matches!(a, Action::ServerRevoke(token) if token == "a1b2c3d4")),
             "the exact token goes to the host, so the exact row goes"
+        );
+    }
+
+    /// M8's discovery in the form: the section offers a button that asks the host to listen,
+    /// says it is looking while the scan runs, paints a heard desktop as a row with its address
+    /// and pinned digest, and fills the address, port and fingerprint from one tap. Nothing
+    /// pairs from the row and a finished scan that heard nothing says so.
+    #[test]
+    fn the_send_section_finds_a_desktop_and_fills_the_form_from_it() {
+        let t = ThemeKind::Charcoal.tokens();
+        let engine_cell = std::cell::RefCell::new(Engine::new());
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 2400.0));
+        let one_frame = |state: &mut UiState, input: egui::RawInput| {
+            state.settings_open = true;
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_dialog(ui, state, &t, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let frame = |state: &mut UiState, input: egui::RawInput| {
+            let _ = one_frame(state, input.clone());
+            let _ = one_frame(state, input.clone());
+            one_frame(state, input)
+        };
+        let press = |at: egui::Pos2| egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        let release = |at: egui::Pos2| egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let text_rect = |output: &egui::FullOutput, needle: &str| {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().contains(needle) => Some(text.galley.rect.translate(text.pos.to_vec2())),
+                _ => None,
+            })
+        };
+        let exact_rect = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text.galley.rect.translate(text.pos.to_vec2())),
+                _ => None,
+            })
+        };
+        let tap = |state: &mut UiState, at: egui::Pos2| {
+            let _ = one_frame(state, press(at));
+            let _ = one_frame(state, release(at));
+        };
+
+        let pin = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.narrow = true;
+
+        // The section offers the listener, and the tap asks the host for one scan.
+        let output = frame(
+            &mut state,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..egui::RawInput::default()
+            },
+        );
+        let find = exact_rect(&output, "Find nearby desktops").unwrap_or_else(|| panic!("the section offers a listening button"));
+        tap(&mut state, find.center());
+        assert!(
+            actions_cell.borrow().iter().any(|a| matches!(a, Action::SendDiscover)),
+            "the button asks the host to listen"
+        );
+
+        // A scan in flight says so.
+        state.send.discovering = true;
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            text_rect(&output, "Looking for a desktop on this network").is_some(),
+            "a scan in flight says so"
+        );
+
+        // A heard desktop is a row: its name, the address it answered from and the port it
+        // serves; one tap fills the three facts a pairing needs.
+        state.send.discovering = false;
+        state.send.discovery_ran = true;
+        state.send.discovered = vec![SendCandidate {
+            name: "Studio Mac".into(),
+            host: "192.168.1.10".into(),
+            port: 52_114,
+            fingerprint: pin.into(),
+        }];
+        let output = frame(&mut state, egui::RawInput::default());
+        let row = exact_rect(&output, "Use Studio Mac").unwrap_or_else(|| panic!("a heard desktop is a row"));
+        assert!(
+            text_rect(&output, "192.168.1.10:52114").is_some(),
+            "the row names the address the pairing would use"
+        );
+        actions_cell.borrow_mut().clear();
+        tap(&mut state, row.center());
+        assert_eq!(state.send_host, "192.168.1.10", "the row fills the address");
+        assert_eq!(state.send_port, "52114", "and the port");
+        assert_eq!(state.send_fingerprint, pin, "and the digest, so the wire is pinned");
+        assert!(
+            !actions_cell.borrow().iter().any(|a| matches!(a, Action::SendPair { .. })),
+            "the row fills the form; it pairs nothing and spends no code"
+        );
+
+        // A finished scan that heard nothing says so.
+        state.send.discovered.clear();
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            text_rect(&output, "No desktop answered").is_some(),
+            "a finished empty scan says nothing answered"
         );
     }
 

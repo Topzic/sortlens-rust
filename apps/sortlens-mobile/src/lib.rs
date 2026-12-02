@@ -759,6 +759,10 @@ impl App {
                 }
                 Err(reason) => self.ui.notice(fingerprint_reason(&reason)),
             },
+            Action::SendDiscover => match self.link.discover(std::time::Duration::from_millis(1200)) {
+                Ok(()) => self.ui.notice(i18n::tr("Looking for a desktop on this network…")),
+                Err(reason) => self.ui.notice(reason),
+            },
             Action::SendForget => {
                 self.link.forget();
                 self.save_link();
@@ -942,6 +946,9 @@ impl App {
             self.ui.notice(sentence);
             ctx.request_repaint();
         }
+        if self.link.poll_discover().is_some() {
+            ctx.request_repaint();
+        }
         if let Some(outcome) = self.link.take_outcome() {
             let removal = send::remove_from_phone(&mut self.engine, &outcome, sortlens_cull::trash::Mode::Trash);
             let mut text = send::sentence(&outcome);
@@ -955,6 +962,9 @@ impl App {
         self.ui.send = self.link.surface();
         if self.ui.send.sending {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.ui.send.discovering {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 }

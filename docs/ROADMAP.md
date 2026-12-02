@@ -2328,7 +2328,11 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     so a reinstall replaces the old credential instead of leaving it valid (2026-12-01; `MOBILE_PLAN.md`, M8).
     A `--bind lan` start now serves the pinned TLS identity the server prints unless `--allow-plaintext-lan`
     asks for plain HTTP, and every start prints one `deployment` line naming what it exposes, so a LAN link
-    is never mistaken for one reachable from the Internet (2026-12-01; `MOBILE_PLAN.md`, M8).
+    is never mistaken for one reachable from the Internet (2026-12-01; `MOBILE_PLAN.md`, M8). A
+    `--announce` start now sends one UDP beacon on port 51827 carrying its name, served port and pinned
+    digest, and the phone's pairing form lists what it heard and fills the address, port and fingerprint
+    from one tap; discovery is opt-in on the server, the beacon is never a credential, and a paired digest
+    is still the wire's authority (2026-12-01; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
@@ -2336,7 +2340,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     A loopback transport is plaintext unless the server is started with `--tls`; a `--bind lan` start is
     TLS unless `--allow-plaintext-lan` names the plaintext wire. Neither mode is safe to expose to the
-    Internet, and the server now prints that limit on every start while M8's discovery work is unfinished.
+    Internet, and the server now prints that limit on every start while M8's DNS, NAT and reconnect work is unfinished.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.

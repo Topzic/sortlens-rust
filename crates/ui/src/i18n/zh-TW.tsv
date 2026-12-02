@@ -50,6 +50,12 @@
 	Revoke	撤銷
 	Send to desktop	傳送到電腦
 	Forget this desktop	忘記這台電腦
+	Find nearby desktops	尋找附近的電腦
+	Listens on this network for a desktop started with `--announce`	在此網路上監聽以 `--announce` 啟動的電腦
+	Looking for a desktop on this network…	正在此網路上尋找電腦…
+	Use {name}	使用 {name}
+	No desktop answered. Type its address, or start it with `--announce`.	沒有電腦回應。請輸入其位址，或以 `--announce` 啟動。
+	No desktop could be heard: {reason}	無法接收任何電腦: {reason}
 	Desktop address	電腦位址
 	Port	連接埠
 	Fingerprint	指紋

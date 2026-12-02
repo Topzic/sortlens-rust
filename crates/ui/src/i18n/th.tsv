@@ -50,6 +50,12 @@
 	Revoke	เพิกถอน
 	Send to desktop	ส่งไปยังเดสก์ท็อป
 	Forget this desktop	ลืมเดสก์ท็อปนี้
+	Find nearby desktops	ค้นหาเดสก์ท็อปใกล้เคียง
+	Listens on this network for a desktop started with `--announce`	รอฟังเดสก์ท็อปที่เริ่มด้วย `--announce` ในเครือข่ายนี้
+	Looking for a desktop on this network…	กำลังค้นหาเดสก์ท็อปในเครือข่ายนี้…
+	Use {name}	ใช้ {name}
+	No desktop answered. Type its address, or start it with `--announce`.	ไม่มีเดสก์ท็อปตอบกลับ พิมพ์ที่อยู่ หรือเริ่มเดสก์ท็อปด้วย `--announce`
+	No desktop could be heard: {reason}	ไม่สามารถรับฟังเดสก์ท็อปได้: {reason}
 	Desktop address	ที่อยู่เดสก์ท็อป
 	Port	พอร์ต
 	Fingerprint	ลายนิ้วมือ

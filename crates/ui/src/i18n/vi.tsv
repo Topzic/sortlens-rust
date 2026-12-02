@@ -50,6 +50,12 @@
 	Revoke	Thu hồi
 	Send to desktop	Gửi tới máy tính
 	Forget this desktop	Quên máy tính này
+	Find nearby desktops	Tìm máy tính để bàn gần đây
+	Listens on this network for a desktop started with `--announce`	Lắng nghe trên mạng này một máy tính để bàn khởi động với `--announce`
+	Looking for a desktop on this network…	Đang tìm máy tính để bàn trên mạng này…
+	Use {name}	Dùng {name}
+	No desktop answered. Type its address, or start it with `--announce`.	Không có máy tính để bàn nào trả lời. Hãy nhập địa chỉ, hoặc khởi động nó với `--announce`.
+	No desktop could be heard: {reason}	Không thể nghe máy tính để bàn nào: {reason}
 	Desktop address	Địa chỉ máy tính
 	Port	Cổng
 	Fingerprint	Dấu vân tay

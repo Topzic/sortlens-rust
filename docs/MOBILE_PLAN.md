@@ -2509,12 +2509,40 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     exit 0. `cargo xtask screenshots` was also run: it differs in 24 of 31 scenes on this machine, with and
     without the craft fonts embedded, and no UI source, font or baseline is in this diff, so that run
     reports the rasteriser rather than the slice.
-    **Still open:** discovery (an address is still typed), DNS/NAT/reconnect behaviour, the on-device pass
-    over a `--tls` desktop, Android's Keystore bridge (needs an Android host project) and the login and
-    People screens. The LAN change is deliberate for anyone who served a trusted LAN in plaintext:
-    `--allow-plaintext-lan` restores that wire in one word, and the printed line says what it costs.
-    Next: server discovery, or the on-device pass if a person and an unlocked paired phone become available.
-- [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
+    **Still open:** DNS/NAT/reconnect behaviour, the on-device discovery pass (iOS asks for local-network
+    access the first time the form listens), the on-device pass over a `--tls` desktop, Android's Keystore
+    bridge (needs an Android host project) and the login and People screens. The LAN change is deliberate for
+    anyone who served a trusted LAN in plaintext: `--allow-plaintext-lan` restores that wire in one word, and
+    the printed line says what it costs. Next: the on-device discovery pass if a person and an unlocked paired
+    phone become available, otherwise reconnect behaviour for an interrupted send; the Android Keystore bridge
+    still waits on an Android host project.
+  - **Progress (2026-12-01, M8's discovery): a desktop announces itself, and the pairing form lists what it heard and fills itself from one tap.**
+    The previous entry's next step, and the plan's last transport item before the client: an address was still
+    typed. `crates/remote/src/discovery.rs` is the wire — one UDP datagram on port 51827, `SORTLENS/1`, the served
+    port, the `sha256:…` digest (empty for a plaintext server) and a bounded name — with `Beacon::wire`/`parse`
+    (a foreign packet, another version, a missing field, a bad port, an empty/too-long/control-bearing name and a
+    non-digest fingerprint are each their own error), `Finder` (bind, read a window, collapse repeats, skip
+    strangers) and `Announcer` (broadcast plus a loopback copy, stopped when dropped). The beacon is
+    unauthenticated by design and carries no token, no library path and no file name: a forged beacon can only
+    offer an address the pairing handshake then checks, and a pinned digest is still the wire's authority.
+    `apps/sortlens-server/src/main.rs` gained `--announce` and `--name NAME`, prints `discovery udp 51827 as
+    <name>` when it starts announcing, and names the flag in its usage and its pinned `deployment` line; the
+    announcement is off unless asked for, because broadcasting a library's presence is the owner's choice.
+    `apps/sortlens-mobile/src/send.rs` gained `DesktopLink::discover`/`poll_discover`/`found` on their own thread
+    (the engine's way: the frame never blocks), `crates/ui/src/shell.rs` gained `SendSurface::discovering`,
+    `discovered` and `discovery_ran` with `SendCandidate`, `Action::SendDiscover` and the form's `Find nearby
+    desktops` button, `Use <name>` rows with their `address:port` and the no-answer sentence, rows in all six
+    catalogues, and the desktop host answers the action with the sentence that names the phone app.
+    Tests: `a_beacon_round_trips_and_names_what_a_phone_needs`, `a_stray_or_broken_datagram_is_not_a_desktop`,
+    `a_listening_phone_hears_the_desktop_that_announced_itself` (a stranger's packet first, then the desktop,
+    one collapsed row at the datagram's own source address); `an_announcing_start_is_heard_with_its_name_and_served_port`
+    (`apps/sortlens-server/tests/deployment.rs`: the real process started with `--announce`, a `Finder` on the
+    discovery port hearing it, the beacon's port equal to the port the `listening` line printed);
+    `an_announced_desktop_becomes_a_row_that_fills_the_form` (the phone's link: discovering, the row's name, host,
+    port and `sha256:…`, nothing paired and nothing stored); `the_send_section_finds_a_desktop_and_fills_the_form_from_it`
+    (the shell: the button hands `Action::SendDiscover`, the looking sentence, the row fills address, port and
+    digest, no `SendPair`, and the no-answer sentence).
+  - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
 ## Next slice and execution rules
@@ -2619,11 +2647,14 @@ pairing again replaces the old credential instead of leaving it valid; other ins
 rows. **M8's deployment limits landed 2026-12-01** (the newest M8 progress above): a `--bind lan` start
 serves the pinned TLS identity unless `--allow-plaintext-lan` asks for plain HTTP by name, and every start
 prints one `deployment` line naming what it exposes, so a phone never reads a LAN link as an Internet one.
-The remote client, login and People screens wait on M8's remaining threat-model item (server discovery,
-with DNS/NAT/reconnect) and on the on-device pass, not on the storage, the wire, revocation or deployment.
-Next: Android's Keystore bridge only after an Android host project is decided — there is no Java/Kotlin
-layer in this repo to land a JNI bridge in — otherwise server discovery; the on-device pass goes ahead of
-both when a person and an unlocked paired phone are available.
+**M8's discovery landed 2026-12-01** (the newest M8 progress above): a `--announce` desktop sends one UDP
+beacon on port 51827 carrying its name, served port and pinned digest, and the pairing form lists what it heard
+and fills the address, port and fingerprint from one tap; the beacon carries no token, path or file name and is
+never a credential. The remote client, login and People screens wait on M8's remaining threat-model item
+(DNS/NAT/reconnect) and on the on-device pass, not on the storage, the wire, revocation, deployment or discovery.
+Next: the on-device discovery pass when a person and an unlocked paired phone are available, otherwise reconnect
+behaviour for an interrupted send; Android's Keystore bridge only after an Android host project is decided —
+there is no Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once
