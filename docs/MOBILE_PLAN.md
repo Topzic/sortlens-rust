@@ -3181,6 +3181,43 @@ Gates: the table's evidence paths were re-read in `docs/FEATURES.md`, the named 
 layers/roots/assets/fonts/version/attribution/a11y/docs/templates/workflows checks) were run after the edit.
 Next: M10's migration and rollback rung, or the on-device pass when a phone is available.
 
+**Progress (2026-12-02, M10's migration and rollback rung: the rollback copy keeps no credential).** The rung's
+first half is the settings upgrade path that already exists and is now measured rather than assumed.
+`craft_settings` (pinned at `23acc70`) writes `schema_version`, upgrades a file one step at a time through
+`Settings::migrate`, makes a store read-only when the file is newer than the build or a step fails (never
+overwriting it), moves an unparsable file aside as `config.broken-<ts>.toml` and keeps the previous good
+file as `config.toml.bak` before every save. This build's document is at `schema_version = 1` and has never
+needed a step, so the unknown-key and hand-edit preservation is `craft-settings`'s tested contract, not
+something this repo proves; what this repo could not trust was the **rollback copy**. The launch's credential
+adoption (`secret::adopt`, `adopt_pin`) rewrites exactly the file an older build wrote the bearer token into,
+and that rewrite refreshed `config.toml.bak` with the token still in it; a token-only upgrade (the pin is
+already in the vault, or was never written) leaves that copy on disk holding the secret, so "the token no longer
+lives in `config.toml`" was false for the file one directory away. Closed: the settings rewrite after a secret
+moved out now also removes the two credential fields (`[desktop] token`, `tls`) from `config.toml.bak`,
+leaving the person's other choices there so an older build can still be rolled back to; only a non-empty field
+is rewritten over, a missing or damaged copy is left alone, and the copy is written through a `0600`
+owner-only temporary that is renamed into place. The vault's `0600` fallback file now uses the same writer
+rather than its second copy of it. **Checked and left alone by this slice:** `Library backup…` and
+`Restore into a folder…` are painted on the phone too, because the page is the shared `settings_body`; the
+phone host does not implement either (`apps/sortlens-mobile/src/lib.rs` falls through to "That is not available
+on the phone yet"), while the desktop's `Action::Backup` / `Action::RestoreBackup` use the verified one-file
+`Engine::export_backup` / `import_backup`. So the independent export exists on the desktop, and the phone has
+no export or restore of its own — the next step is the phone half, and a restore must keep the desktop's
+restore-into-a-separate-folder safety rather than write the open library. **Gaps, explicit:** Android's Keystore bridge is still absent, so its token sits in the
+fallback file inside the app sandbox (unchanged by this slice); and the bundle-identity/reinstall question (what
+a new bundle id sees of the old container) remains the owner's signing decision, recorded under M10 rather than
+decided here. Tests (fail-then-pass): `a_token_only_upgrade_keeps_no_token_in_the_rollback_copy` and
+`the_upgrades_rollback_copy_keeps_the_settings_but_not_the_secrets` failed against the previous build with the
+token and `tls = "sha256:…"` printed from `config.toml.bak`, and pass now. Files: `apps/sortlens-mobile/src/secret.rs`, this doc, `docs/ROADMAP.md` (SL-J10) and `CHECKPOINT.md`.
+Gates: `cargo test -p sortlens-mobile --lib` (107), `cargo clippy -p sortlens-mobile --all-targets -- -D warnings`,
+`cargo fmt --all`, `cargo xtask ci` (exit 0), `cargo xtask docs` (ok) and `cargo xtask mobile` for both phone
+targets (exit 0, with `ANDROID_NDK_HOME` naming NDK 26.3.11579264; Xcode 27.2 and an iPhone 17 simulator were
+present). Not run: the on-device pass (it needs a person and an unlocked paired phone), `cargo xtask deny` (the
+known AppleDouble advisory-cache parse failure on this machine, unchanged), and `cargo xtask screenshots` (the
+known font-gap baseline; this slice paints nothing). Next: the rest of M10's replacement readiness — a phone
+restore path that keeps the desktop's restore-into-a-folder safety, then repeatable signing/device testing and
+release packaging — or the on-device pass when a phone is available.
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -3321,8 +3358,12 @@ not resolve says "the desktop's name … could not be found on this network" ins
 refusal, and the pinned digest — never the name — still decides trust, so a VPN or tailnet address
 works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with
 pinning rather than adopted; NAT traversal without a VPN is not implemented, and the duplicate
-discovery row the 2026-12-02 dedupe progress above removed is fixed. Next: M10's migration and rollback rung — the settings/data upgrade path and an independent export — then
-its signing/release packaging and an independently observed acceptance pass. The feature-comparison claim
+discovery row the 2026-12-02 dedupe progress above removed is fixed. M10's migration and rollback rung is
+half landed: the settings upgrade path and its rollback copy are measured and the copy no longer keeps the
+adopted token or pin (the newest M10 progress entry above). The independent export exists as the
+desktop's verified one-file library backup; the phone paints its two shared rows but its host refuses them, so a
+phone-side export/restore that keeps the desktop's restore-into-a-separate-folder safety is still open. After that: M10's
+signing/release packaging and an independently observed acceptance pass. The feature-comparison claim
 check landed 2026-12-02 (the newest progress entry above: 12 claims backed, 2 partial, 5 unsupported and 2
 honest absences, recorded as the handoff's claim rather than this build's parity), and the reversible
 local-data clear (the reference's `clearLocalAppData` key list) landed the same day. M9's write surface is

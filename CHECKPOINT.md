@@ -11295,6 +11295,37 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** M10's first rung: the handoff's `docs/feature-comparison.md` checked claim by claim, and the
   reversible local-data clear the settings audit names (`clearLocalAppData`'s key list); the on-device pass
   whenever a person and an unlocked paired phone are available.
+
+## 2026-12-02 (hundred-and-ninety-ninth) — an upgrade's rollback copy keeps the settings, not the credential
+
+- **Slice.** M10's migration and rollback rung: the settings upgrade path `craft-settings` already provides was
+  measured, and the rollback copy it leaves was made safe. The launch's credential adoption rewrites exactly the
+  file an older build wrote the plaintext bearer token into, and the store refreshes `config.toml.bak` from the
+  file it is about to replace — so the copy kept for a rollback still held the token (a token-only upgrade) or
+  the pinned fingerprint.
+- **What shipped.** `apps/sortlens-mobile/src/secret.rs`: `flush_after_secret` now flushes an adoption and then
+  scrubs `[desktop] token` and `tls` from the rollback copy, keeping every other key, comment and the person's
+  choices so an older build can still roll back to; only a non-empty field triggers the rewrite, and a missing or
+  damaged copy is left alone. Both owner-only writes (the copy and the vault's `0600` fallback file) now share one
+  temporary-and-rename writer.
+- **Checked, not changed.** `Library backup…` / `Restore into a folder…` are painted on the phone by the shared
+  settings page, but the phone host refuses both; the desktop's verified one-file backup is the independent
+  export, and a phone-side export/restore that keeps the restore-into-a-separate-folder safety remains open.
+- **Tests (fail-then-pass).** `a_token_only_upgrade_keeps_no_token_in_the_rollback_copy` and
+  `the_upgrades_rollback_copy_keeps_the_settings_but_not_the_secrets` failed against the previous build with the
+  token and `tls = "sha256:…"` printed from `config.toml.bak`, and pass now; the second also proves
+  `theme = "paper"` still rolls back.
+- **Gates.** `cargo test -p sortlens-mobile --lib` (107), `cargo clippy -p sortlens-mobile --all-targets -- -D
+  warnings`, `cargo fmt --all`, `cargo xtask ci` (exit 0), `cargo xtask docs` (ok) and `cargo xtask mobile` for
+  both phone targets (exit 0, `ANDROID_NDK_HOME` naming NDK 26.3.11579264; Xcode 27.2 and an iPhone 17
+  simulator present). Not run: the on-device pass (needs a person and an unlocked paired phone),
+  `cargo xtask deny` (the known AppleDouble advisory-cache parse failure on this machine), and
+  `cargo xtask screenshots` (the known font-gap baseline; this slice paints nothing).
+- **Files.** `apps/sortlens-mobile/src/secret.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** The rest of M10's replacement readiness: a phone restore path for a verified library backup (never
+  writing the open library), then repeatable signing/device testing and release packaging, or the on-device pass
+  when a phone is available.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

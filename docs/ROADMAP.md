@@ -3574,7 +3574,19 @@ unbacked row.
     rather than an absent key, which the settings document cannot represent. Tests:
     `clearing_the_local_data_forgets_the_searches_the_grid_and_the_desktop` (`apps/sortlens-mobile`) and
     `clearing_the_phones_local_data_asks_first_and_raises_the_hosts_action` (`crates/ui`).
-  - **Still open:** the albums page's People & Places section, its create/upload/auto-upload menu and
+  - **The upgrade's rollback copy keeps no credential (2026-12-02, M10's migration and rollback rung):**
+    `craft-settings` keeps the previous settings file as `config.toml.bak` before every save, and the launch's
+    token/pin adoption rewrites exactly the file an older build wrote the credential into — so the copy kept for a
+    rollback still held the bearer token (a token-only upgrade) or the pinned fingerprint. The rewrite after a
+    secret moved out now removes `[desktop] token` and `tls` from the copy, keeps every other choice so an older
+    build can still roll back, leaves a missing or damaged copy alone, and writes it through one owner-only `0600`
+    temporary (the vault's fallback file shares the writer). Tests, failing first:
+    `a_token_only_upgrade_keeps_no_token_in_the_rollback_copy` and
+    `the_upgrades_rollback_copy_keeps_the_settings_but_not_the_secrets` (`apps/sortlens-mobile/src/secret.rs`).
+    `Library backup…` / `Restore into a folder…` are painted on the phone by the shared settings page, but the phone
+    host refuses both; the independent export is the desktop's verified one-file backup, and a phone-side
+    export/restore that keeps the restore-into-a-separate-folder safety is still open.
+  - **Still open:** a phone-side restore path for a verified library backup; the albums page's People & Places section, its create/upload/auto-upload menu and
     the server client; running the targets on a device (a machine with the
     Android NDK and Xcode; CI's runners check both targets compile); the timeline's live rubber-band
     scale and its position scrubber, and the rest of M4; the rest of M3 (a limited selection that reaches past the newest page,

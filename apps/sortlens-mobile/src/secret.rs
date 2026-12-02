@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use craft_settings::SettingsStore;
+use craft_settings::{SettingsStore, document, recovery};
 
 use crate::prefs::PhonePrefs;
 
@@ -71,8 +71,87 @@ pub fn adopt(store: &mut SettingsStore<PhonePrefs>, vault: &dyn Vault) -> bool {
     store.update(|prefs| prefs.desktop.token.clear());
     // The file is rewritten now, not at the next save: a crash before that save must not leave the
     // secret on disk after the vault already has it.
-    store.flush().ok();
+    flush_after_secret(store);
     true
+}
+
+/// Rewrite the settings after a secret moved out, then take the same secret out of the rollback
+/// copy the rewrite just refreshed.
+///
+/// The store keeps the file it replaces as `config.toml.bak`, and adoption replaces exactly the
+/// file an older build wrote the credential into. A rollback copy is a rollback path, not a second
+/// secret store: it keeps the person's other choices, so an older build can still be rolled back
+/// to, but never the bearer token or the pinned fingerprint.
+fn flush_after_secret(store: &mut SettingsStore<PhonePrefs>) {
+    store.flush().ok();
+    scrub_rollback(store);
+}
+
+/// Remove the two credential fields from the settings store's rollback copy.
+///
+/// Only a non-empty one is rewritten over, so a launch that adopted nothing does not churn the
+/// file; a missing or unparsable copy is left alone rather than guessed at.
+fn scrub_rollback(store: &SettingsStore<PhonePrefs>) -> bool {
+    let Some(path) = store.path() else {
+        return false;
+    };
+    let backup = recovery::backup_path(path);
+    let Ok(text) = std::fs::read_to_string(&backup) else {
+        return false;
+    };
+    let Ok(mut doc) = document::parse(&text) else {
+        return false;
+    };
+    let Some(desktop) = doc.get_mut("desktop").and_then(|item| item.as_table_mut()) else {
+        return false;
+    };
+    let mut changed = false;
+    for field in ["token", "tls"] {
+        let holds = desktop
+            .get(field)
+            .and_then(|item| item.as_str())
+            .is_some_and(|value| !value.is_empty());
+        if holds && desktop.remove(field).is_some() {
+            changed = true;
+        }
+    }
+    if !changed {
+        return false;
+    }
+    write_private(&backup, document::render(&doc).as_bytes())
+}
+
+/// Write `bytes` to `path` through an owner-only temporary in the same directory.
+///
+/// Both writers here (the vault's fallback file and the settings rollback copy) hold material that
+/// must not be readable by anyone else, so the temporary is created `0600` on Unix and renamed
+/// over the target, which leaves neither a half-written file nor a looser one.
+fn write_private(path: &Path, bytes: &[u8]) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let Ok(mut file) = options.open(&tmp) else {
+        return false;
+    };
+    use std::io::Write as _;
+    if file.write_all(bytes).is_err() {
+        return false;
+    }
+    drop(file);
+    std::fs::rename(&tmp, path).is_ok()
 }
 
 /// Write the pairing's token and clear the legacy copy the settings file may still hold.
@@ -85,7 +164,7 @@ pub fn remember(data_dir: &Path, store: &mut SettingsStore<PhonePrefs>, token: &
     }
     if !store.get().desktop.token.is_empty() {
         store.update(|prefs| prefs.desktop.token.clear());
-        store.flush().ok();
+        flush_after_secret(store);
     }
 }
 
@@ -113,7 +192,7 @@ pub fn adopt_pin(store: &mut SettingsStore<PhonePrefs>, vault: &dyn Vault) -> bo
         return false;
     }
     store.update(|prefs| prefs.desktop.tls.clear());
-    store.flush().ok();
+    flush_after_secret(store);
     true
 }
 
@@ -152,29 +231,7 @@ impl FileVault {
         let Ok(text) = serde_json::to_string_pretty(values) else {
             return false;
         };
-        let Some(parent) = self.path.parent() else {
-            return false;
-        };
-        if std::fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let Ok(mut file) = options.open(&tmp) else {
-            return false;
-        };
-        use std::io::Write as _;
-        if file.write_all(text.as_bytes()).is_err() {
-            return false;
-        }
-        drop(file);
-        std::fs::rename(&tmp, &self.path).is_ok()
+        write_private(&self.path, text.as_bytes())
     }
 }
 
@@ -320,6 +377,60 @@ mod tests {
         assert_eq!(pin(fixture.root()), PIN);
         let text = std::fs::read_to_string(prefs::path(fixture.root())).expect("the file is readable");
         assert!(!text.contains(PIN), "the fingerprint must not survive in config.toml: {text}");
+    }
+
+    /// The store keeps the file it is about to replace as `config.toml.bak`. Adoption replaces
+    /// exactly the file an older build wrote the token into, so that rollback copy would otherwise
+    /// hold the bearer token the upgrade exists to take out of plaintext. A token-only upgrade is
+    /// the case where nothing overwrites that copy afterwards.
+    #[test]
+    fn a_token_only_upgrade_keeps_no_token_in_the_rollback_copy() {
+        let fixture = Fixture::new("phone-secret-rollback-token");
+        let (mut store, _) = prefs::open(fixture.root());
+        store.update(|prefs: &mut crate::prefs::PhonePrefs| {
+            prefs.desktop = DesktopPrefs {
+                host: "192.168.1.10".into(),
+                port: 52_114,
+                token: TOKEN.into(),
+                device: "phone".into(),
+                tls: String::new(),
+            };
+        });
+        store.flush().expect("the settings file is writable");
+        let vault = FileVault::new(fixture.root().join("secrets.json"));
+        assert!(adopt(&mut store, &vault), "the legacy token moved");
+        let backup = craft_settings::recovery::backup_path(&prefs::path(fixture.root()));
+        let text = std::fs::read_to_string(&backup).expect("the upgrade left a rollback copy");
+        assert!(!text.contains(TOKEN), "the rollback copy must not hold the token: {text}");
+    }
+
+    /// The rollback copy is a rollback path, not a secret store: after both upgrades it keeps the
+    /// person's choices but neither credential, so it can still restore the settings without
+    /// handing a reader the pairing.
+    #[test]
+    fn the_upgrades_rollback_copy_keeps_the_settings_but_not_the_secrets() {
+        const PIN: &str = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let fixture = Fixture::new("phone-secret-rollback-both");
+        let (mut store, _) = prefs::open(fixture.root());
+        store.update(|prefs: &mut crate::prefs::PhonePrefs| {
+            prefs.appearance.theme = "paper".into();
+            prefs.desktop = DesktopPrefs {
+                host: "192.168.1.10".into(),
+                port: 52_114,
+                token: TOKEN.into(),
+                device: "phone".into(),
+                tls: PIN.into(),
+            };
+        });
+        store.flush().expect("the settings file is writable");
+        let vault = FileVault::new(fixture.root().join("secrets.json"));
+        assert!(adopt(&mut store, &vault), "the legacy token moved");
+        assert!(adopt_pin(&mut store, &vault), "the legacy fingerprint moved");
+        let backup = craft_settings::recovery::backup_path(&prefs::path(fixture.root()));
+        let text = std::fs::read_to_string(&backup).expect("the upgrade left a rollback copy");
+        assert!(!text.contains(TOKEN), "the rollback copy must not hold the token: {text}");
+        assert!(!text.contains(PIN), "nor the pinned fingerprint: {text}");
+        assert!(text.contains("paper"), "but it still rolls the person's theme back: {text}");
     }
 
     /// Forgetting the desktop clears the fingerprint with the token: a pin left behind would
