@@ -161,6 +161,47 @@ fn a_pinned_client_pairs_and_holds_the_library_over_tls() {
     );
 }
 
+/// A server reached by a name, the way a person's VPN names it rather than a typed LAN address:
+/// the name resolves, the handshake runs through that connection, and the answer is trusted only
+/// because the certificate was the pinned one. A name is not an identity: the same name answering
+/// with a certificate nobody minted is refused, so being reachable by name adds no trust.
+#[test]
+fn a_pinned_desktop_is_reached_by_name_not_only_by_its_typed_address() {
+    let library = Library::build("tls-by-name");
+    let server = Server::spawn(&library);
+    assert!(
+        server.addr.starts_with("127.0.0.1:"),
+        "the fixture server serves loopback, so `localhost` is a name for the same host: {}",
+        server.addr
+    );
+    let port = server.addr.rsplit_once(':').expect("an address with a port").1;
+    // A name the system resolves, not the digits the server printed. `localhost` is the one
+    // name every test host has; the wire does not care which name a second network gives it,
+    // because the pinned digest is the authority.
+    let named = format!("localhost:{port}");
+    let typed = format!("127.0.0.1:{port}");
+
+    let mut device = Client::new(TlsTransport::new(&named, server.pin()));
+    device.health().unwrap_or_else(|error| panic!("health by name: {error}"));
+    device
+        .pair(&server.code, "phone")
+        .expect("pair over the pinned wire, reached by name");
+    let by_name = device.snapshot().expect("the library by name");
+
+    let mut typed_device = Client::new(TlsTransport::new(&typed, server.pin()));
+    typed_device.pair(&server.code, "phone").expect("pair over the typed address");
+    let by_address = typed_device.snapshot().expect("the library by address");
+
+    assert_eq!(by_name, by_address, "the name and the typed address reach one desktop");
+
+    let mut wrong = Client::new(TlsTransport::new(named, Pin::of_der(b"an identity nobody minted")));
+    let error = wrong.health().expect_err("a name is not an identity");
+    assert!(
+        error.to_string().contains("pinned"),
+        "a name that answers with the wrong identity is refused: {error}"
+    );
+}
+
 /// Two servers mint different identities, and a device that pinned one refuses the other before
 /// any HTTP byte is trusted — the case a host impersonating the pinned desktop produces.
 #[test]

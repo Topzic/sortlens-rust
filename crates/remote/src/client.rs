@@ -9,6 +9,8 @@
 
 use serde_json::{Value, json};
 use std::fmt;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
 
 use crate::tls::TlsTransport;
 
@@ -23,6 +25,13 @@ pub enum ClientError {
     Server { status: u16, message: String },
     /// The transport could not reach the server at all.
     Connection(String),
+    /// The address was a name this phone could not resolve on the network it is on (M8). It is
+    /// its own answer, not a connection refusal: a person can fix a missing name, and a desktop
+    /// reached from a second network by name is exactly what a typed LAN address cannot cover.
+    Address {
+        /// The host half of the address, without its port.
+        host: String,
+    },
     /// The server presented a certificate this device did not pin (M8), so the connection was
     /// ended before any request carried the bearer token. The digests say who answered.
     Identity {
@@ -40,6 +49,7 @@ impl fmt::Display for ClientError {
         match self {
             Self::Server { status, message } => write!(f, "the server answered {status}: {message}"),
             Self::Connection(reason) => write!(f, "could not reach the server: {reason}"),
+            Self::Address { host } => write!(f, "the desktop's name \u{201c}{host}\u{201d} could not be found on this network"),
             Self::Identity { pinned, seen, reason } => write!(
                 f,
                 "the server's identity is not the pinned one: pinned {pinned}, saw {seen} ({reason})"
@@ -226,10 +236,44 @@ impl Response {
     }
 }
 
+/// Connect to `addr`, trying every address the system returns for a host name.
+///
+/// A desktop reached from a second network is usually *named* — a MagicDNS name in a tailnet,
+/// a `.local` name on a LAN — and one name may carry several addresses (IPv6 and IPv4, or a
+/// round-robin record). The first address that accepts within `timeout` wins, so a name that
+/// caches one stale address beside a live one still reaches the desktop instead of failing on
+/// the stale one alone. A name the system cannot resolve is its own answer
+/// ([`ClientError::Address`]), not a connection refusal: the person can fix a missing name.
+pub fn connect(addr: &str, timeout: Duration) -> Result<TcpStream, ClientError> {
+    let candidates = addr.to_socket_addrs().map_err(|_| ClientError::Address { host: host_of(addr) })?;
+    let mut last = None;
+    for candidate in candidates {
+        match TcpStream::connect_timeout(&candidate, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(ClientError::Connection(
+        last.map_or_else(|| format!("{addr} named no address"), |error| error.to_string()),
+    ))
+}
+
+/// The host half of `host:port`, for the sentence a failed name lookup earns. The app always
+/// builds the address as a host and a port; a bare IPv6 literal is left whole rather than
+/// split at one of its own colons.
+fn host_of(addr: &str) -> String {
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            host.trim_start_matches('[').trim_end_matches(']').to_string()
+        }
+        _ => addr.to_string(),
+    }
+}
+
 /// The native transport: a blocking TCP connection per request, over `std::net` only.
 pub struct TcpTransport {
     addr: String,
-    timeout: std::time::Duration,
+    timeout: Duration,
 }
 
 impl TcpTransport {
@@ -237,14 +281,14 @@ impl TcpTransport {
     pub fn new(addr: impl Into<String>) -> Self {
         Self {
             addr: addr.into(),
-            timeout: std::time::Duration::from_secs(15),
+            timeout: Duration::from_secs(15),
         }
     }
 }
 
 impl Transport for TcpTransport {
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
-        let mut stream = std::net::TcpStream::connect(&self.addr).map_err(|error| ClientError::Connection(error.to_string()))?;
+        let mut stream = connect(&self.addr, self.timeout)?;
         stream
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
@@ -872,6 +916,32 @@ mod tests {
             assert!(wire.request("GET", "/health", &[], &[]).is_err());
         });
         assert_eq!(&plain, b"GET", "without a pin the request is the plain HTTP one");
+    }
+
+    /// A desktop on a second network is reached by name, and a name this phone cannot resolve is
+    /// one sentence that names the desktop rather than the resolver's own words (M8's second-network
+    /// route). The red case is the old transport, which passed the resolver error through as a
+    /// connection refusal.
+    #[test]
+    fn a_desktop_name_that_cannot_be_resolved_is_its_own_sentence() {
+        let error = connect("sortlens.invalid:52114", Duration::from_millis(250)).expect_err("a reserved name resolves nowhere");
+        match &error {
+            ClientError::Address { host } => {
+                assert_eq!(host, "sortlens.invalid", "the typed host is kept, without its port");
+            }
+            other => panic!("a name that does not resolve is not a refused connection: {other:?}"),
+        }
+        let sentence = error.to_string();
+        assert!(sentence.contains("sortlens.invalid"), "the sentence names the desktop: {sentence}");
+        assert!(
+            sentence.contains("could not be found on this network"),
+            "the sentence says what is missing: {sentence}"
+        );
+        assert!(!sentence.contains("52114"), "the port is not part of the name: {sentence}");
+        assert!(
+            !sentence.contains("lookup address"),
+            "the resolver's words are not a phone sentence: {sentence}"
+        );
     }
 
     /// The chunk plan covers the file exactly once, contiguously, ending one byte short of

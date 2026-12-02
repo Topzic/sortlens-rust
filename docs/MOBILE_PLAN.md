@@ -2771,9 +2771,57 @@ of `cargo xtask mobile`, which fails at cc-rs looking for `aarch64-linux-android
 PATH has no NDK (the known, environment-only gap), and `cargo xtask screenshots`, the known font-gap baseline.
 **Still open, by the audit:** the handoff's search is server-side with semantic (CLIP) results and a
 per-card thumbnail search; the phone has neither a local index (M5) nor semantic search (M9's server work).
-**Next: M0's remaining audit** — the handoff's data model, settings storage and migration path — then M8's
-DNS/NAT behaviour for a desktop reached from a second network; the on-device pass waits for a person and an
-unlocked phone, and background sending plus Android's Keystore bridge follow only after their host decisions.
+**Next (2026-12-02, after M8's named second-network route):** M8's transport is closed except for
+evidence a tick cannot take alone. The next slice is **M9's first rung — remote rating and flagging
+from the phone's remote viewer through the paired token's write scope** (the desktop's `library.annotate`
+family in `crates/remote/src/allowlist.rs`), unless a person and an unlocked paired phone arrive first
+for the on-device discovery/viewer pass. M0's remaining audit stays the handoff's data model, settings
+storage and migration path; NAT traversal without a VPN is out of scope, and background sending plus
+Android's Keystore bridge follow only after their host decisions.
+
+**Progress (2026-12-02, M8's named second-network route).** The previous entry left DNS/NAT
+behaviour open. The audit of the handoff's own route is source reading of `docs/MOBILE_TAILSCALE.md`:
+the reference exposes its backend with `tailscale serve --bg https / http://127.0.0.1:8000`, so
+Tailscale terminates TLS with a tailnet certificate and proxies plaintext to the loopback API, while
+a username/password login issues a 30–90-day bearer token. That route cannot be adopted as-is here:
+this phone pins the server's self-minted certificate and refuses every other identity before a
+request byte is written, so a third-party TLS terminator answering with its own certificate is
+exactly the case `ClientError::Identity` exists to refuse. The equivalent is the pinned TLS server
+reached at its private or VPN address — a tailnet `100.x` address or a LAN address, with
+`--announce` only useful on the same segment — never a port forward. NAT traversal across a router
+without a VPN is **not** implemented and is not a goal: the discovery beacon is a UDP broadcast that
+does not cross a router, and forwarding the port is forbidden by the plan's security constraint.
+The limit is recorded rather than claimed as parity.
+
+What this tick changed is the name half. `crates/remote/src/client.rs` gained `connect(addr,
+timeout)`: it resolves the typed host with `to_socket_addrs`, tries every address the system returns
+with `TcpStream::connect_timeout` (the transport's own 15-second timeout now bounds the connect as
+it already bounded reads and writes), and returns the first that accepts, so a name with an IPv6 and
+an IPv4 address or a round-robin record is walked rather than sent only to the first candidate. A
+name the system cannot resolve is `ClientError::Address { host }`, whose sentence names the desktop —
+"the desktop's name “<host>” could not be found on this network" — instead of passing the resolver's
+"failed to lookup address information…" through as a connection refusal. The name never authorises
+anything: `TlsTransport` resolves through the same helper and the pinned digest still decides trust,
+so the connection test, pairing, the shelf's pages, thumbnails and the preview all reached by name get
+one behaviour and one sentence. Tests, red first: with the old mapping restored the unit test failed
+with `Connection("failed to lookup address information: nodename nor servname provided, or not
+known")`; `a_desktop_name_that_cannot_be_resolved_is_its_own_sentence` now reads the typed host
+without its port and the network sentence. `a_pinned_desktop_is_reached_by_name_not_only_by_its_typed_address`
+(`apps/sortlens-server/tests/tls.rs`) runs the real server, pairs and snapshots by
+`localhost:<port>` and by `127.0.0.1:<port>`, sees the same library both ways, and refuses the same
+name when it presents an identity that was not pinned.
+
+Gates, all exit 0: the two tests above; `cargo test -p sortlens-remote -p sortlens-mobile --lib`
+(57 remote and 92 phone tests); `cargo test -p sortlens-server --test tls` (6); clippy for the touched
+crates with `-D warnings`; `cargo fmt --all -- --check`; and the full `cargo xtask ci` (workspace
+clippy and tests plus the layering, roots, assets, fonts, version, attribution, a11y, docs, templates
+and workflows checks). Not run: the on-device pass (`xcrun devicectl list devices` still reports both
+physical iPhones `unavailable` on 2026-12-02, while the iPhone 17 simulator is booted),
+`cargo xtask mobile android` without an NDK, and `cargo xtask screenshots` (the known font-gap
+baseline). **Next:** the on-device pass when a person and an unlocked paired phone are available;
+otherwise M9's first rung — remote rating/flagging from the phone's remote viewer through the token's
+write scope — because M8's transport is now closed except for that on-device evidence and Android's
+Keystore bridge, which still waits for an Android host project.
 
 ## Next slice and execution rules
 
@@ -2906,10 +2954,16 @@ behaviour and the on-device pass. **The grid's query and layout reached the sour
 newest M8 progress above): `library.page` now carries the portable half of the grid's `Filter` and its
 `Sort` (never the phone's root, folder, collection or ids), a held page is re-read when the question
 changes, and the shelf packs by the phone's square ladder or the grid's justified rows instead of a fixed
-two columns. Next: the on-device discovery and
-viewer pass when a person and an unlocked paired phone are available, otherwise DNS/NAT
-behaviour for a desktop reached from a second network; background sending and Android's Keystore bridge
-follow only after their host decisions — there is no Java/Kotlin layer in this repo to land a JNI bridge in.
+two columns. **M8's named second-network route landed 2026-12-02** (the newest M8 progress above):
+every transport resolves the typed host and walks each address the system returns, a name that does
+not resolve says "the desktop's name … could not be found on this network" instead of a resolver
+refusal, and the pinned digest — never the name — still decides trust, so a VPN or tailnet address
+works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with
+pinning rather than adopted; NAT traversal without a VPN is not implemented. Next: the on-device
+discovery and viewer pass when a person and an unlocked paired phone are available, otherwise M9's
+first rung (remote rating/flags from the remote viewer through the token's write scope); background
+sending and Android's Keystore bridge follow only after their host decisions — there is no
+Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

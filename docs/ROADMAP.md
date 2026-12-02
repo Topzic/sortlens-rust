@@ -2362,7 +2362,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
  portable half of the phone's filter and its sort — never the phone's root, folder, collection or ids —
  so the rows and the `{position} of {total}` count are the desktop's filtered library, a held page is
  re-read when the question changes, and the shelf packs by the phone's square column ladder or the
- grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). Its search now matches what the handoff's server matches (2026-12-02): `Filter::text` reads a keyword as well as the file name and path, so the phone's Search screen — and the desktop's search field — find a photograph by a word it was tagged with, which the audit of `browse.py`'s unified search had left out of the earlier mapping (`MOBILE_PLAN.md`, M0 and M5). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
+ grid's justified rows rather than a fixed two-column page (`MOBILE_PLAN.md`, M8). Its search now matches what the handoff's server matches (2026-12-02): `Filter::text` reads a keyword as well as the file name and path, so the phone's Search screen — and the desktop's search field — find a photograph by a word it was tagged with, which the audit of `browse.py`'s unified search had left out of the earlier mapping (`MOBILE_PLAN.md`, M0 and M5). A paired phone now reaches a named desktop as well as a typed one (2026-12-02): every transport resolves the typed host, walks each address the system returns inside its own connect timeout, and a name it cannot resolve answers "the desktop's name … could not be found on this network" instead of a resolver refusal; the pinned digest, not the name, still decides trust, so a VPN or tailnet address works while the handoff's `tailscale serve` TLS-termination route is recorded as incompatible with pinning rather than adopted, and NAT traversal without a VPN is not implemented (`MOBILE_PLAN.md`, M8). The on-device pass remains open (2026-12-02; `MOBILE_PLAN.md`, M8).
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
@@ -2370,7 +2370,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
     not a complete feature inventory. The entries below record the existing implementation, not completion of the replacement.
     A loopback transport is plaintext unless the server is started with `--tls`; a `--bind lan` start is
     TLS unless `--allow-plaintext-lan` names the plaintext wire. Neither mode is safe to expose to the
-    Internet, and the server now prints that limit on every start while M8's DNS, NAT and reconnect work is unfinished.
+    Internet; the server now prints that limit on every start, reconnect and named-address resolution have landed, and NAT traversal without a VPN remains unimplemented and is recorded as a limit rather than a feature.
   - **Shipped 2026-11-24:** the crate (`cdylib` + `staticlib` + `rlib`), the shared `App`, the Android
     (`android_main`) and iOS (`sortlens_ios_main`) entry points, where the library and the camera roll live,
     `cargo xtask mobile`, and a CI job per platform. Verified: the crate builds and its tests pass on the host.

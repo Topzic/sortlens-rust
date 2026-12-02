@@ -172,7 +172,10 @@ impl Transport for TlsTransport {
             .map_err(|error| ClientError::Connection(format!("the handshake name is not a DNS name: {error}")))?;
         let connection = ClientConnection::new(config, name)
             .map_err(|error| ClientError::Connection(format!("the TLS client could not start: {error}")))?;
-        let stream = TcpStream::connect(&self.addr).map_err(|error| ClientError::Connection(error.to_string()))?;
+        // A desktop reached from a second network is named, not typed: the name resolves
+        // here, every address it carries is tried, and the certificate that answers must
+        // still be the pinned one — the name never authorises anything.
+        let stream = client::connect(&self.addr, self.timeout)?;
         stream
             .set_read_timeout(Some(self.timeout))
             .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
