@@ -12,6 +12,7 @@
 pub mod activation;
 pub mod appearance;
 pub mod back;
+pub mod backup;
 pub mod entry;
 pub mod launch;
 pub mod page_cache;
@@ -661,6 +662,49 @@ impl App {
     }
 
     /// The actions a phone answers; the desktop-only ones say so rather than doing nothing.
+    /// Write a backup into the folder the phone exposes, without replacing an earlier one.
+    fn back_up_library(&mut self) {
+        let folder = backup::folder(&self.data_dir);
+        match backup::export(&mut self.engine, &folder) {
+            Ok(report) => {
+                let files = i18n::count(report.files as u64);
+                let name = report
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.ui.notice(i18n::fmt(
+                    "Backed up {files} file(s) to {folder}",
+                    &[("files", &files), ("folder", &name)],
+                ));
+            }
+            Err(error) => self.ui.notice(error),
+        }
+    }
+
+    /// Unpack the newest backup into a folder of its own; the open library is not written.
+    fn restore_library(&mut self) {
+        let folder = backup::folder(&self.data_dir);
+        let Some(source) = backup::latest(&folder) else {
+            self.ui.notice(i18n::tr("No backup file is in the phone's backup folder."));
+            return;
+        };
+        match backup::restore(&source, &folder) {
+            Ok(report) => {
+                let files = i18n::count(report.files as u64);
+                let name = report
+                    .directory
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.ui.notice(i18n::fmt(
+                    "Restored {files} file(s) into {folder} — open that folder to use it",
+                    &[("files", &files), ("folder", &name)],
+                ));
+            }
+            Err(error) => self.ui.notice(error),
+        }
+    }
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // Every appearance or order choice is written to the document before it is shown, so the
         // next launch opens the way this one ended: the OS may end the process at any moment, and
@@ -774,6 +818,9 @@ impl App {
                 self.ui
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
+            Action::Backup => self.ui.phone_backup = true,
+            Action::BackupNow => self.back_up_library(),
+            Action::RestoreBackupNow => self.restore_library(),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
                 // forgetting it writes the emptied address and drops the vault's pair. The
@@ -1359,6 +1406,9 @@ mod tests {
             "No answer from {host}:{port}: {reason}",
             "the pairing thread could not start: {error}",
             "the test thread could not start: {error}",
+            "Backed up {files} file(s) to {folder}",
+            "Restored {files} file(s) into {folder} — open that folder to use it",
+            "No backup file is in the phone's backup folder.",
         ] {
             assert!(keys.iter().any(|seen| seen == key), "the listing lost {key:?}");
         }

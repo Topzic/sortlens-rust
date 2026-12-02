@@ -540,7 +540,7 @@ impl App {
                     i18n::tr("Update checks switched off")
                 });
             }
-            Action::Backup => {
+            Action::Backup | Action::BackupNow => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(i18n::tr("Back up the Sortlens library"))
                     .set_file_name("sortlens-library.backup")
@@ -555,7 +555,7 @@ impl App {
                     }
                 }
             }
-            Action::RestoreBackup => {
+            Action::RestoreBackup | Action::RestoreBackupNow => {
                 let Some(path) = rfd::FileDialog::new()
                     .set_title(i18n::tr("Choose a Sortlens backup"))
                     .add_filter(i18n::tr("Sortlens backup"), &["backup"])

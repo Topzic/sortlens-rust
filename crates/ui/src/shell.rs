@@ -305,13 +305,18 @@ pub enum Action {
     SetSidecars(bool),
     /// The grid order changed and should be remembered.
     SetSort(Sort),
-    /// Write a verified backup of the catalog somewhere the host chooses.
+    /// Open the phone's own backup page; on a desktop the host opens its save dialog instead.
     Backup,
+    /// Write the phone's verified backup into the folder the host keeps for it.
+    BackupNow,
+    /// Unpack the phone's newest backup into a fresh folder beside it.
+    RestoreBackupNow,
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
     SetUpdateConsent(bool),
-    /// Verify an archive and unpack it into a folder the host chooses.
+    /// Verify an archive and unpack it into a folder the host chooses (a desktop host opens the
+    /// phone's backup page instead, because a phone has no folder picker).
     RestoreBackup,
     /// Repoint an indexed root, which the host asks a folder for.
     RemapRoot(String),
@@ -1654,6 +1659,10 @@ pub struct UiState {
     /// Insights view's three columns. Reached from `More`'s `Insights` row; the page stands the
     /// shell down like every other phone page.
     pub phone_stats: bool,
+    /// Whether the phone's Backup page is up. The shared settings row still offers the two
+    /// desktop buttons, but a phone has no save or folder dialog; this page says where the file
+    /// goes and that a restore always lands in a new folder beside it.
+    pub phone_backup: bool,
     /// Whether the paired desktop's library is the screen: the browse surface M8's page makes
     /// possible, reached from `More` and standing the local shell down. `None` means the desktop
     /// has not been asked yet; the host reads its first page when this opens.
@@ -1892,6 +1901,7 @@ impl UiState {
             phone_places: false,
             phone_map_cluster: None,
             phone_stats: false,
+            phone_backup: false,
             phone_place: None,
             phone_map_centre: None,
             phone_map_zoom: None,
@@ -2633,6 +2643,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // flag outlived the phone's width.
     if state.phone_stats {
         phone_stats_page(ui, state, t, engine);
+    }
+    // The Backup page is the phone's answer to the shared settings row: a save dialog and a
+    // folder picker do not exist here, so the page names the folder and the safe destination.
+    if state.phone_backup {
+        phone_backup_page(ui, state, t, actions);
     }
     // The paired desktop's library is its own screen rather than a page behind a Close: it names
     // the phone's library as the way back, so a visitor always knows whose photographs are on the
@@ -18114,6 +18129,57 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     }
 }
 
+/// The phone's Backup page: the shared settings row without the desktop's two dialogs.
+///
+/// A phone cannot save into a folder it chose or open a folder picker, and it cannot open a
+/// second library. The page therefore writes into the folder the app already exposes in Files and
+/// restores into a fresh folder beside the archive, so the open catalog is never rewritten by an
+/// older backup. Both buttons stay ordinary shared `Action`s; only this host decides where they
+/// land.
+fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.phone_backup;
+    dialog_page(ui, t, tl!("Backup"), "phone_backup", &mut open, |ui| {
+        ui.label(
+            RichText::new(tl!(
+                "Photos are never copied, so a backup holds the index and the review state, not pixels."
+            ))
+            .size(11.0)
+            .color(t.text_faint),
+        );
+        ui.add_space(10.0);
+        if ui.button(RichText::new(tl!("Back up library…")).size(13.0)).clicked() {
+            actions.push(Action::BackupNow);
+        }
+        ui.label(
+            RichText::new(tl!("The backup is written to the phone's own backup folder."))
+                .size(10.5)
+                .color(t.text_faint),
+        );
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tl!("Unpack a backup as a separate library; the open one is untouched"))
+                .size(11.0)
+                .color(t.text_faint),
+        );
+        ui.add_space(6.0);
+        if ui.button(RichText::new(tl!("Restore into a folder…")).size(13.0)).clicked() {
+            actions.push(Action::RestoreBackupNow);
+        }
+        ui.label(
+            RichText::new(tl!(
+                "The newest backup is restored into a new folder beside it; the open library is not touched."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    });
+    state.phone_backup = open;
+}
 /// The phone's Stats page: the handoff's `stats.tsx` as one scrolling column of cards.
 ///
 /// The reference is a server-backed dashboard: `Overview` chips, a `Highlights` grid, then one

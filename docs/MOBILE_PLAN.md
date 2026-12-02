@@ -3218,9 +3218,43 @@ known font-gap baseline; this slice paints nothing). Next: the rest of M10's rep
 restore path that keeps the desktop's restore-into-a-folder safety, then repeatable signing/device testing and
 release packaging — or the on-device pass when a phone is available.
 
+**Progress (2026-12-02, M10's phone backup and restore: the archive goes to a folder of its own).** The
+shared Settings page painted `Back up library…` and `Restore into a folder…` on the phone, but the host's
+wildcard answered "That is not available on the phone yet": the desktop's `rfd` save and folder pickers do
+not exist here. The phone now has a path that keeps the desktop's safety rule without pretending to have a
+picker. `apps/sortlens-mobile/src/backup.rs` writes through `Engine::export_backup` into a stamped
+`…-sortlens-library.backup` under the Documents folder on iOS (the Files-visible one) and `data_dir/Backups`
+elsewhere, never replacing an earlier backup; `latest` orders the folder's `.backup` files, and `restore` calls
+`Engine::import_backup` into a fresh `Restored <stamp>` folder beside the archive. The open catalog is never
+written, no second archive format is introduced, and the checksum check still runs before any byte is
+unpacked. `crates/ui/src/shell.rs` adds the phone-only `Backup` page (`UiState::phone_backup`,
+`phone_backup_page`) with the two existing Settings rows, the pixels-not-copied note and the separate-folder
+rule; the host opens it from `Action::Backup` and does the work for `BackupNow`/`RestoreBackupNow`. The
+desktop's arms accept the two new actions but still open their own dialogs. Tests (fail-then-pass):
+`a_backup_is_a_new_file_each_time_in_the_phones_folder` (failed against the stub with `first backup: "not
+implemented"`; now two files exist, the first is unchanged, and `latest` is the second) and
+`a_restore_unpacks_beside_the_library_and_leaves_the_open_catalog_alone` (failed with `backup: "not
+implemented"`; now the open library keeps the after-backup 1-star change, the restored folder reopens at the
+backup's 4 stars, and a second restore gets its own folder). The phone's routed-key audit and all six
+catalogues carry the three host sentences and the page's two notes. Files: `apps/sortlens-mobile/src/backup.rs`,
+`apps/sortlens-mobile/src/lib.rs`, `apps/sortlens-mobile/Cargo.toml`, `crates/ui/src/shell.rs`, the six
+`crates/ui/src/i18n/*.tsv` files, this doc and `docs/ROADMAP.md` (SL-J10). Gates: `cargo test -p sortlens-mobile
+--lib` (109), `cargo test -p sortlens-ui --lib i18n` (6), `cargo clippy -p sortlens-mobile -p sortlens-ui
+--all-targets -- -D warnings`, and `cargo xtask ci` (exit 0). Not run: `cargo xtask mobile` (this slice changes
+no host bridge), `cargo xtask screenshots` (no painted desktop change) and the on-device pass (it needs the
+owner, an unlocked phone and the signing identity). Next: M10's repeatable signing and device-testing pass and
+release packaging, then the independently observed on-device acceptance; the phone restore path itself is now
+implemented and tested on the host, but a real iPhone's Files/Documents round trip remains unproven.
+
 ## Next slice and execution rules
 
-**Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
+**Latest (2026-12-02): the phone's backup and restore landed (M10).** `apps/sortlens-mobile/src/backup.rs`
+writes a stamped archive into the phone's own backup folder and restores the newest one into a fresh
+`Restored <stamp>` folder beside it, never into the open catalog; the phone's `Backup` page opens from
+Settings' `Back up library…` row. The next slice is M10's repeatable signing/device testing and release
+packaging (or the on-device acceptance pass when a phone is available).
+
+**Priority (owner decision, 2026-11-29, now complete): the phone's photo viewer comes before the remaining dialog pages.**
 Decision 6 above is the direction: keep the browsing shell, replace the viewing surface. Take the viewer in
 slices that each land with a test — **(1) done 2026-11-29** — opening a photo on a phone stands the shell's bars down and
 fits the photograph inside the safe area on a black field (the M2 progress above); **(2) done 2026-11-29** —

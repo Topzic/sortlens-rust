@@ -2457,7 +2457,24 @@ and culling are backed, "separate local accounts" is not, and "iOS browsing and 
 backed. The table is recorded as the handoff's claim, not this replacement's parity, so M10 does not repeat an
 unbacked row.
 
-    Its on-device pass is still open. M4's implementation is
+   **The phone gets its own backup and restore, into a folder of its own (2026-12-02; `MOBILE_PLAN.md`, M10).**
+The shared Settings page painted `Back up library…`/`Restore into a folder…` on a phone, but the host's
+wildcard answered "That is not available on the phone yet" because the desktop's `rfd` save and folder
+pickers have no phone counterpart. `apps/sortlens-mobile/src/backup.rs` now writes through the desktop's own
+`Engine::export_backup` into a stamped `…-sortlens-library.backup` in the phone's backup folder (Documents on
+iOS, `data_dir/Backups` elsewhere), never replacing an earlier archive; `latest` orders the folder and
+`restore` calls `Engine::import_backup` into a fresh `Restored <stamp>` folder beside it, so the open catalog
+is never written and the desktop's restore-into-a-folder safety is kept. The shell gained the phone-only
+`Backup` page (the two Settings rows, the pixels-not-copied note and the separate-folder rule), opened from
+`Action::Backup` and driven by `BackupNow`/`RestoreBackupNow`. Tests, red first:
+`a_backup_is_a_new_file_each_time_in_the_phones_folder` (failed against the stub with `first backup: "not
+implemented"`; now two files, the first untouched, `latest` the second) and
+`a_restore_unpacks_beside_the_library_and_leaves_the_open_catalog_alone` (failed with `backup: "not
+implemented"`; now the open library keeps its later rating while the restored folder reopens at the backup's,
+and a second restore gets its own folder). Six catalogues carry the new sentences. `cargo xtask ci` is green;
+the on-device Files/Documents round trip remains open.
+
+ Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The
     screenshots are visual evidence,

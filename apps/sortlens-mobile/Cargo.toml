@@ -31,6 +31,9 @@ craft-settings = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 serde = { workspace = true }
+# The one-file backup format (`backup`) is the catalog crate's, so the phone writes the archive
+# the desktop's `Engine::export_backup` writes rather than a second format of its own.
+sortlens-catalog = { workspace = true }
 # The paired token's fallback vault is one small JSON map (`secret`); the real store is the Keychain.
 serde_json = { workspace = true }
 

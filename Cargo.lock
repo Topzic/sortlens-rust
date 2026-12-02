@@ -6907,6 +6907,7 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+ "sortlens-catalog",
  "sortlens-core",
  "sortlens-cull",
  "sortlens-engine",

@@ -966,6 +966,11 @@
 	Choose a Sortlens backup	เลือกข้อมูลสำรอง Sortlens
 	Where should the restored library go?	จะวางไลบรารีที่กู้คืนไว้ที่ใด
 	Restored {files} file(s) into {folder} — open that folder to use it	กู้คืน {files} ไฟล์ไปยัง {folder} — เปิดโฟลเดอร์นั้นเพื่อใช้งาน
+	Backed up {files} file(s) to {folder}	สำรองข้อมูล {files} ไฟล์ไว้ที่ {folder} แล้ว
+	Restored {files} file(s) into {folder}	กู้คืน {files} ไฟล์ไปยัง {folder} แล้ว
+	No backup file is in the phone's backup folder.	ไม่มีไฟล์สำรองข้อมูลในโฟลเดอร์สำรองข้อมูลของโทรศัพท์
+	The backup is written to the phone's own backup folder.	ไฟล์สำรองข้อมูลจะถูกเขียนลงในโฟลเดอร์สำรองข้อมูลของโทรศัพท์
+	The newest backup is restored into a new folder beside it; the open library is not touched.	ไฟล์สำรองข้อมูลล่าสุดจะถูกกู้คืนลงในโฟลเดอร์ใหม่ข้าง ๆ โดยไม่แตะคลังภาพที่เปิดอยู่
 	Serving the library — the pairing code is in Settings → Sync & devices	กำลังให้บริการไลบรารี — รหัสจับคู่อยู่ในการตั้งค่า → ซิงก์และอุปกรณ์
 	The server is stopped; the library's write lock is free again	เซิร์ฟเวอร์หยุดแล้ว ล็อกการเขียนของไลบรารีว่างอีกครั้ง
 	The device's token is removed; it cannot call this library any more	นำโทเค็นของอุปกรณ์ออกแล้ว อุปกรณ์นั้นเรียกไลบรารีนี้ไม่ได้อีก

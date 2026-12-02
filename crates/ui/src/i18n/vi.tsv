@@ -964,6 +964,11 @@
 	Choose a Sortlens backup	Chọn bản sao lưu Sortlens
 	Where should the restored library go?	Đặt thư viện đã khôi phục ở đâu?
 	Restored {files} file(s) into {folder} — open that folder to use it	Đã khôi phục {files} tệp vào {folder} — mở thư mục đó để dùng
+	Backed up {files} file(s) to {folder}	Đã sao lưu {files} tệp vào {folder}
+	Restored {files} file(s) into {folder}	Đã khôi phục {files} tệp vào {folder}
+	No backup file is in the phone's backup folder.	Không có tệp sao lưu nào trong thư mục sao lưu của điện thoại.
+	The backup is written to the phone's own backup folder.	Bản sao lưu được ghi vào thư mục sao lưu riêng của điện thoại.
+	The newest backup is restored into a new folder beside it; the open library is not touched.	Bản sao lưu mới nhất được khôi phục vào một thư mục mới bên cạnh nó; thư viện đang mở không bị ảnh hưởng.
 	Serving the library — the pairing code is in Settings → Sync & devices	Đang phục vụ thư viện — mã ghép nối nằm trong Cài đặt → Đồng bộ & thiết bị
 	The server is stopped; the library's write lock is free again	Máy chủ đã dừng; khóa ghi của thư viện đã được giải phóng
 	The device's token is removed; it cannot call this library any more	Đã xóa mã thông báo của thiết bị; thiết bị không thể gọi thư viện này nữa
