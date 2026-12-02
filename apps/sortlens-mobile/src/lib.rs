@@ -801,12 +801,13 @@ impl App {
                 }
             }
             Action::SendThumbnail(id) => self.link.want_thumbnail(sortlens_core::PhotoId(id)),
-            Action::OpenRemotePhoto(_) => {
-                // A remote photograph has no local file to open: the viewer reads the phone's own
-                // library, and a cell from the desktop is not in it. Saying so is better than a
-                // screen that opens onto nothing.
-                self.ui
-                    .notice(i18n::tr("Opening the desktop’s photos on this phone is not ready yet"));
+            Action::OpenRemotePhoto(id) => {
+                // The desktop's row becomes the phone's viewer, and the host reads the preview the
+                // viewer's edge needs. The shelf stays underneath, so back returns to the same page.
+                self.ui.open_remote_photo(id);
+                if self.ui.phone_remote_photo.as_ref().is_some_and(|view| view.id == id) {
+                    self.link.read_preview(sortlens_core::PhotoId(id));
+                }
             }
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
@@ -999,6 +1000,24 @@ impl App {
             }
             ctx.request_repaint();
         }
+        // The viewer's preview is a read of its own at the detail edge: the shell opens the row it
+        // was tapped on, and the host hands back the decoded picture or the sentence the desktop
+        // gave. A decode failure is the phone's refusal too, never a blank viewer.
+        while let Some(answer) = self.link.poll_preview() {
+            match answer {
+                Ok((id, bytes)) => match sortlens_thumbs::decode_image(&bytes, send::PREVIEW_EDGE) {
+                    Ok(preview) => {
+                        let image =
+                            egui::ColorImage::from_rgba_unmultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
+                        let texture = ctx.load_texture(format!("preview-{}", id.value()), image, egui::TextureOptions::LINEAR);
+                        self.ui.remote_preview(id.value(), Ok(texture));
+                    }
+                    Err(error) => self.ui.remote_preview(id.value(), Err(error.to_string())),
+                },
+                Err((id, reason)) => self.ui.remote_preview(id.value(), Err(reason)),
+            }
+            ctx.request_repaint();
+        }
         self.ui.send = self.link.surface();
         if self.ui.send.sending {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -1007,6 +1026,9 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if self.ui.phone_shelf && (self.link.reading_page() || self.link.page().is_none()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.ui.phone_remote_photo.as_ref().is_some_and(|view| view.loading) || self.link.reading_preview() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
     }

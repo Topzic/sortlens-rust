@@ -2654,7 +2654,43 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
      (`CRAFT_FONTS_DIR` unset), so no baseline was rewritten and this slice claims no visual pass. Not done here: a remote
      photograph still opens a notice rather than the viewer, and the desktop is reached through `More` rather
      than chosen as the bar's source; both are named next.
-  - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
+  - **Progress (2026-12-02, M8's remote viewer): a desktop photograph opens on the phone's black field, with its source named.**
+The previous entry's next step. A tap on a desktop row is now `Action::OpenRemotePhoto(id)`, and the host turns
+that row into `UiState::phone_remote_photo: Option<RemoteView>`: the row's id, name, pixel size and preview, plus
+its one-based place in the desktop's *whole filtered* library (`page.offset + index + 1` of `page.total`), so the
+strip counts the way the shelf's header does rather than restarting at each page. The viewer reuses the local
+viewer's language — black field, fitted frame, glass `Back` pill — and keeps its 64-point top strip up on every
+frame instead of the local three-second hide, because a remote photograph has no Info sheet or filmstrip to bring
+it back. The strip names the file, `Paired with <host>:<port>` and `{position} of {total}`; its `Back` is labelled
+`Desktop library` and clears only the viewer, returning to the shelf page held underneath with no refetch. The
+system back does the same before it leaves the shelf. While the viewer is up the shelf is not painted at all, so
+its rows are not reachable in the accessibility tree under the photograph.
+
+`apps/sortlens-mobile/src/send.rs` reads the preview over the same pinned, paired wire as the page:
+`read_preview` starts one `sortlens-preview` worker for `GET /thumb/<id>/<edge>` with
+`PREVIEW_EDGE = sortlens_thumbs::DETAIL` (1024, the largest edge the desktop serves, so a camera original never
+travels to fill a 402-point screen), `poll_preview` returns the row and its bytes or the row and its reason,
+`reading_preview` keeps the loading sentence repainted, and `clear_shelf`/`forget` drop the preview with the page. The host decodes the bytes with
+`sortlens_thumbs::decode_image` and uploads `preview-<id>`; a decode refusal is the same sentence as the wire's
+refusal. `UiState::remote_preview(id, answer)` drops an answer whose id is no longer the open row, so a slow read
+for a photograph the person has left cannot paint on the next one. Public pieces: `RemoteView`,
+`UiState::open_remote_photo`, `UiState::remote_preview`, `PREVIEW_EDGE`, `DesktopLink::read_preview`/
+`poll_preview`/`reading_preview`. The new refusal sentence
+`The desktop's photo could not be opened: {error}` has rows in all six translated catalogues. Tests:
+`a_desktop_photo_opens_the_phones_viewer_and_back_returns_to_its_shelf` (the tap is `OpenRemotePhoto(8)`, the view
+holds row 22 of 412, no local tab bar survives, the strip names the source and count, a refused preview is a
+sentence and does not close the viewer, a late answer for row 8 is dropped from row 9, and both the strip's back
+and the system back return to the shelf's `21 of 412` before a second back leaves it) and
+`the_phone_reads_a_desktop_photo_at_the_viewers_edge` (a stub desktop sees `/thumb/9/1024` and `/thumb/10/1024`
+under the paired token, the first answers bytes untouched, the second is a 404 carried as a sentence, and
+`PREVIEW_EDGE` is the desktop's detail tier). `cargo test -p sortlens-ui` (379) and `cargo test -p
+sortlens-mobile` (92) pass; `cargo xtask ci` (fmt, clippy, every test, layers, roots, assets, fonts) and `cargo
+xtask docs` pass, and `cargo xtask mobile` passes with `ANDROID_NDK_HOME` naming NDK 26.3. Without that variable
+the gate fails in `cc-rs` looking for `aarch64-linux-android-clang`, which is the host's missing NDK path rather
+than this slice; with it, both the iOS and Android checks finish. No simulator, device or screenshot run was taken:
+the viewer is covered by the shell's frame harness. Not done here: the desktop is still reached through `More`
+rather than chosen as the bar's source, and the on-device pass still needs a person and an unlocked phone.
+- [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
 ## Next slice and execution rules
@@ -2773,14 +2809,17 @@ empty library. **M8's remote browse screen landed 2026-12-02**: `More` opens the
 screen with the phone's own library as its way back, the desktop's host:port as its source, a two-column grid
 whose cells ask for `GET /thumb/<id>/<edge>` only while they are painted, and bounded caches on both sides of the
 wire (64 rows of bytes, 64 textures, 128 queued requests, all FIFO); reading, refusal and empty pages are
-sentences, `Load more photos` is a page request, and back keeps the page for the next visit. What M8 still
-lacks is a remote *viewer* (a cell's tap is a notice), forcing the remote library as the bar's chosen source,
-the DNS/NAT behaviour, and the on-device pass. Next: open a remote photograph (a bounded preview at the
-viewer's edge, with the top strip naming the desktop), then make the source a choice the bar keeps rather than a
-page under `More`; the on-device discovery pass follows when a person and an unlocked paired phone are available,
-otherwise DNS/NAT behaviour for a desktop reached from a second network; background sending and Android's
-Keystore bridge follow only after their host decisions — there is no Java/Kotlin layer in this repo to land a
-JNI bridge in.
+sentences, `Load more photos` is a page request, and back keeps the page for the next visit. **M8's remote viewer
+landed 2026-12-02**: a cell's tap opens the phone's black field onto a bounded 1024-edge preview read over the
+same pinned wire, the strip names the file, `Paired with <host>:<port>` and `{position} of {total}` against the
+desktop's whole filtered library, a refusal is a sentence that does not close the photograph, and back returns to
+the shelf page kept underneath. What M8 still lacks is the source as a choice the bar keeps (the desktop still
+lives under `More`), the DNS/NAT behaviour, and the on-device pass. Next: make the paired desktop one of the bar's
+sources, so the grid and its count name the desktop without a page under `More`, and keep the phone's own library
+as the default; the on-device discovery and viewer pass follows when a person and an unlocked paired phone are
+available, otherwise DNS/NAT behaviour for a desktop reached from a second network; background sending and
+Android's Keystore bridge follow only after their host decisions — there is no Java/Kotlin layer in this repo to
+land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both
 physical iPhones `unavailable`, so the pass still needs a person and an unlocked phone, and no tick has
 taken it. `cargo xtask mobile android` also passed once

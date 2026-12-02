@@ -1254,3 +1254,4 @@
 	This desktop’s library is empty.	คลังของเดสก์ท็อปนี้ว่างเปล่า
 	Loading desktop photos…	กำลังโหลดภาพจากเดสก์ท็อป…
 	Opening the desktop’s photos on this phone is not ready yet	การเปิดภาพจากเดสก์ท็อปบนโทรศัพท์นี้ยังไม่พร้อม
+	The desktop’s photo could not be opened: {error}	เปิดภาพจากเดสก์ท็อปไม่ได้: {error}

@@ -84,6 +84,11 @@ pub const REMOTE_THUMB_EDGE: u32 = 320;
 /// pictures in the phone's memory as it pages.
 pub const REMOTE_THUMB_CACHE: usize = 64;
 
+/// The edge the phone reads a desktop photograph's preview at in the viewer: the host's detail
+/// tier, which is also the largest edge its thumbnail route serves. A viewer that asked for a
+/// full-size frame would carry a camera's original over a LAN wire to fill a 402-point screen.
+pub const PREVIEW_EDGE: u32 = sortlens_thumbs::DETAIL;
+
 /// One thumbnail read in flight: the id it asked for and the worker's answer slot. It rides the
 /// same paired wire as the page and the send queue, one at a time, so a browse cannot open a
 /// connection per cell.
@@ -95,8 +100,22 @@ struct Atlas {
     answer: Answer,
 }
 
+/// One row's bytes, or the row and the sentence a failed read leaves. The id travels inside the
+/// error too, so a failure is forgotten for that row only rather than for the whole page.
+type RowedAnswer = Result<(PhotoId, Vec<u8>), (PhotoId, String)>;
+
 /// What one thumbnail worker answered: its row and its bytes, or its row and the sentence.
-type Answer = Arc<Mutex<Option<Result<(PhotoId, Vec<u8>), (PhotoId, String)>>>>;
+type Answer = Arc<Mutex<Option<RowedAnswer>>>;
+
+/// One preview read in flight for the phone's viewer: the row it asked for and the worker's
+/// answer slot. It rides the same paired wire as the page and the thumbnails, so opening a
+/// desktop photograph cannot be a second, unpinned connection.
+struct Focus {
+    /// The photograph the worker is fetching.
+    id: PhotoId,
+    /// The bytes it answered, or the row and the sentence the viewer paints.
+    answer: Answer,
+}
 
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
@@ -156,6 +175,8 @@ pub struct DesktopLink {
     thumb_failed: HashSet<PhotoId>,
     /// The one thumbnail read in flight.
     atlas: Option<Atlas>,
+    /// The one viewer preview read in flight, if there is one.
+    focus: Option<Focus>,
     /// A scan has finished, so the section may say that nothing answered.
     discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
@@ -188,6 +209,7 @@ impl DesktopLink {
             thumb_wanted: VecDeque::new(),
             thumb_failed: HashSet::new(),
             atlas: None,
+            focus: None,
             discovery_ran: false,
             check_last: None,
             last: None,
@@ -738,6 +760,54 @@ impl DesktopLink {
             .map(|(held, bytes)| (*held, bytes.clone()))
     }
 
+    /// Ask the desktop for the photograph the viewer has open at [`PREVIEW_EDGE`]. One read at a
+    /// time on the paired wire; a row already in flight asks for nothing, so a frame loop cannot
+    /// become a request loop. A row the viewer has since left is replaced rather than queued: the
+    /// picture on the glass is the only one the host needs.
+    pub fn read_preview(&mut self, id: PhotoId) {
+        if self.token.is_none() || self.focus.as_ref().is_some_and(|focus| focus.id == id) {
+            return;
+        }
+        let Some(token) = self.token.clone() else { return };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Answer = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-preview".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let result = client
+                .thumbnail(id, PREVIEW_EDGE)
+                .map(|bytes| (id, bytes))
+                .map_err(|error| (id, error.to_string()));
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err((id, error.to_string())));
+        }
+        // Only one preview worker at a time, like the thumbnails: a new open replaces the old
+        // read, and the answer carries the row it belongs to, so the viewer can drop a late one.
+        self.focus = Some(Focus { id, answer });
+    }
+
+    /// Take a landed preview, if this frame had one. The answer keeps its row so the viewer can
+    /// drop one that belongs to a photograph the person has left, and a refusal is a sentence the
+    /// viewer paints rather than a blank field.
+    pub fn poll_preview(&mut self) -> Option<RowedAnswer> {
+        let focus = self.focus.as_ref()?;
+        let answer = focus.answer.lock().ok()?.take()?;
+        self.focus = None;
+        Some(answer)
+    }
+
+    /// Whether a viewer preview is in flight, so the shell can keep its loading sentence up.
+    #[must_use]
+    pub fn reading_preview(&self) -> bool {
+        self.focus.is_some()
+    }
     /// One held thumbnail's bytes, for a host that keeps its own decoded copy.
     #[must_use]
     pub fn thumbnail(&self, id: PhotoId) -> Option<&[u8]> {
@@ -761,6 +831,7 @@ impl DesktopLink {
         self.thumb_wanted.clear();
         self.thumb_failed.clear();
         self.atlas = None;
+        self.focus = None;
     }
 
     /// The finished run's result, once. The host carries [`SendOutcome::to_remove`] out through
@@ -1727,5 +1798,101 @@ mod tests {
         // Asking again for a held picture starts no worker: the answer is already on the phone.
         link.want_thumbnail(PhotoId(wanted as u64 - 1));
         assert!(link.poll_thumbnail().is_none(), "a held row asks the desktop for nothing");
+    }
+
+    /// The phone reads a desktop photograph at the viewer's edge, not the grid's: one read on
+    /// the paired wire, the edge the desktop's detail tier serves, a refusal kept as a sentence,
+    /// and an answer for a row the viewer has left dropped rather than carried to the next one.
+    #[test]
+    fn the_phone_reads_a_desktop_photo_at_the_viewers_edge() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the preview port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = seen.clone();
+        let refused = Arc::new(AtomicBool::new(false));
+        let refuse = refused.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("a preview client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let authorised = head
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("authorization: bearer tok-preview"));
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push(format!("{} {}", path, if authorised { "authorised" } else { "unauthenticated" }));
+                }
+                // The first read answers with PNG bytes; the second is the desktop's refusal,
+                // so both the picture and the sentence it leaves behind are exercised.
+                if refuse.swap(true, Ordering::SeqCst) {
+                    let body = "no such photo";
+                    let head = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n", body.len());
+                    stream.write_all(head.as_bytes()).expect("the refusal head");
+                    stream.write_all(body.as_bytes()).expect("the refusal body");
+                } else {
+                    let body = b"\x89PNG\r\n\x1a\npreview".to_vec();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).expect("the answer head");
+                    stream.write_all(&body).expect("the answer body");
+                }
+            }
+        });
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-preview", DEVICE);
+        link.read_preview(PhotoId(9));
+        let mut landed = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_preview() {
+                landed = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (id, bytes) = landed.expect("the preview answers").expect("the desktop serves it");
+        assert_eq!(id, PhotoId(9), "the answer is the row that asked");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\npreview".to_vec(), "the bytes travel untouched");
+        assert!(!link.reading_preview(), "the read is over");
+
+        link.read_preview(PhotoId(10));
+        let mut refused = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_preview() {
+                refused = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (id, error) = refused
+            .expect("the refusal answers")
+            .expect_err("a desktop that cannot serve the picture says so");
+        assert_eq!(id, PhotoId(10), "the refusal names its row");
+        assert!(!error.is_empty(), "the sentence is the viewer's to paint");
+        server.join().expect("the fake desktop finishes");
+        let seen = seen.lock().expect("the requests").clone();
+        assert_eq!(
+            seen,
+            vec![
+                format!("/thumb/9/{} authorised", PREVIEW_EDGE),
+                format!("/thumb/10/{} authorised", PREVIEW_EDGE),
+            ],
+            "each read asks the wire's own thumbnail route at the viewer's edge, under the paired token"
+        );
+        assert_eq!(
+            PREVIEW_EDGE,
+            sortlens_thumbs::DETAIL,
+            "the desktop's detail tier is the largest edge it serves"
+        );
     }
 }

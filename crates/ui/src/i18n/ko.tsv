@@ -1252,3 +1252,4 @@
 	This desktop’s library is empty.	이 데스크톱 보관함은 비어 있습니다.
 	Loading desktop photos…	데스크톱 사진을 불러오는 중…
 	Opening the desktop’s photos on this phone is not ready yet	데스크톱 사진을 이 휴대폰에서 여는 기능은 아직 준비 중입니다
+	The desktop’s photo could not be opened: {error}	데스크톱 사진을 열 수 없습니다: {error}

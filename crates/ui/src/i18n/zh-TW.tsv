@@ -1252,3 +1252,4 @@
 	This desktop’s library is empty.	此桌機的圖庫是空的。
 	Loading desktop photos…	正在載入桌機照片…
 	Opening the desktop’s photos on this phone is not ready yet	在此手機上開啟桌機照片的功能尚未準備好
+	The desktop’s photo could not be opened: {error}	無法開啟桌機照片：{error}

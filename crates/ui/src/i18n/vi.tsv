@@ -1252,3 +1252,4 @@
 	This desktop’s library is empty.	Thư viện của máy tính này trống.
 	Loading desktop photos…	Đang tải ảnh từ máy tính…
 	Opening the desktop’s photos on this phone is not ready yet	Tính năng mở ảnh từ máy tính trên điện thoại này chưa sẵn sàng
+	The desktop’s photo could not be opened: {error}	Không mở được ảnh từ máy tính: {error}
