@@ -15,6 +15,7 @@ pub mod back;
 pub mod entry;
 pub mod launch;
 pub mod page_cache;
+pub mod pending;
 pub mod photos;
 pub mod photos_cache;
 pub mod photos_page;
@@ -854,24 +855,34 @@ impl App {
             Action::RateRemote(id, stars) => {
                 // The viewer paints the desktop's answer, not the tap: the write only starts
                 // when the shell opened a bar for this row and nothing else is in flight, and
-                // `poll_annotation` hands the desktop's own answer straight back to it.
+                // `poll_annotation` hands the desktop's own answer straight back to it. A
+                // desktop that cannot be reached holds the change instead of dropping it.
                 if self.ui.remote_annotation_started(id) {
-                    self.link.write_rating(sortlens_core::PhotoId(id), stars);
+                    let outcome = self.link.write_rating(sortlens_core::PhotoId(id), stars);
+                    self.remote_answered(id, outcome);
                 }
             }
             Action::FlagRemote(id, flag) => {
                 if self.ui.remote_annotation_started(id) {
-                    self.link.write_flag(sortlens_core::PhotoId(id), flag);
+                    let outcome = self.link.write_flag(sortlens_core::PhotoId(id), flag);
+                    self.remote_answered(id, outcome);
                 }
             }
             Action::LabelRemote(id, label) => {
                 if self.ui.remote_annotation_started(id) {
-                    self.link.write_label(sortlens_core::PhotoId(id), label);
+                    let outcome = self.link.write_label(sortlens_core::PhotoId(id), label);
+                    self.remote_answered(id, outcome);
                 }
             }
             Action::KeywordRemote(id, tag, add) => {
+                // A blank word is not a write, so the bar is never left saying it is saving for
+                // one the desktop would refuse.
+                if tag.trim().is_empty() {
+                    return;
+                }
                 if self.ui.remote_annotation_started(id) {
-                    self.link.write_keyword(sortlens_core::PhotoId(id), tag, add);
+                    let outcome = self.link.write_keyword(sortlens_core::PhotoId(id), tag, add);
+                    self.remote_answered(id, outcome);
                 }
             }
             Action::RemoteInfo => {
@@ -999,6 +1010,17 @@ impl App {
         }
     }
 
+    /// Paint what one remote write did when the tap itself already knows: a started write is the
+    /// shell's own in-flight state and `poll_annotation` will paint the stored fact, a held write
+    /// says the phone is waiting for the desktop, and a refusal is the desktop's sentence.
+    fn remote_answered(&mut self, id: u64, outcome: send::AnnotationOutcome) {
+        match outcome {
+            send::AnnotationOutcome::Started | send::AnnotationOutcome::Stored => {}
+            send::AnnotationOutcome::Held => self.ui.remote_saved(id, &RemoteSaved::Held),
+            send::AnnotationOutcome::Refused(reason) => self.ui.remote_saved(id, &RemoteSaved::Refused(reason)),
+        }
+    }
+
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
@@ -1088,15 +1110,19 @@ impl App {
         }
         // A remote rating or flag is the desktop's to confirm: the row the viewer shows only
         // moves here, from the answer the paired token's scope allowed (M9's first rung).
-        while let Some((id, wrote, answer)) = self.link.poll_annotation() {
-            let saved = match answer {
-                Ok(()) => match wrote {
+        while let Some((id, wrote, outcome)) = self.link.poll_annotation() {
+            let saved = match outcome {
+                // A write the desktop could not be reached for is still the person's change: it
+                // waits in the queue, and the bar says so instead of the row pretending it moved.
+                send::AnnotationOutcome::Held => RemoteSaved::Held,
+                send::AnnotationOutcome::Refused(reason) => RemoteSaved::Refused(reason),
+                send::AnnotationOutcome::Stored => match wrote {
                     send::AnnotationWrite::Rated(stars) => RemoteSaved::Rated(stars),
                     send::AnnotationWrite::Flagged(flag) => RemoteSaved::Flagged(flag),
                     send::AnnotationWrite::Labelled(label) => RemoteSaved::Labelled(label),
                     send::AnnotationWrite::Keyword(tag, add) => RemoteSaved::Keyword(tag, add),
                 },
-                Err(reason) => RemoteSaved::Refused(reason),
+                send::AnnotationOutcome::Started => continue,
             };
             self.ui.remote_saved(id.value(), &saved);
             ctx.request_repaint();

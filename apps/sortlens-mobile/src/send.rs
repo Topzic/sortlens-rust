@@ -18,13 +18,14 @@ use std::sync::{Arc, Mutex};
 use sortlens_core::PhotoId;
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, RemotePage, Wire};
+use sortlens_remote::client::{Client, ClientError, RemotePage, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
 use sortlens_ui::{RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
 use crate::page_cache;
+use crate::pending;
 
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
@@ -133,27 +134,45 @@ struct Focus {
     answer: Answer,
 }
 
-/// What a finished remote annotation write changed, so the viewer repaints the exact fact the
-/// desktop stored rather than the button that was tapped (M9's first rung).
+/// The fact one remote write asked the desktop to store, and the unit its queue holds. It is
+/// re-exported from the queue's own module so a held edit and a fresh one are the same value.
+pub use crate::pending::AnnotationWrite;
+
+/// How one annotation write ended, for the host that started it and for the queued edit the
+/// link retries. `Held` is a write the desktop never answered: the phone keeps it rather than
+/// painting a change the desktop did not store (M9's pending writes).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnnotationWrite {
-    /// The desktop now holds these stars.
-    Rated(u8),
-    /// The desktop now holds this pick/reject mark.
-    Flagged(sortlens_core::Flag),
-    /// The desktop now holds this colour label, or none when it was cleared.
-    Labelled(Option<sortlens_core::ColorLabel>),
-    /// The desktop now holds this keyword, added or removed. The word is the one the viewer
-    /// asked with; the desktop's canonisation is its own and the answer's count is the proof.
-    Keyword(String, bool),
+pub enum AnnotationOutcome {
+    /// The worker is asking the desktop now; the answer arrives through [`poll_annotation`].
+    Started,
+    /// The desktop stored the fact. The row the desktop holds is the one the viewer paints.
+    Stored,
+    /// The desktop could not be reached, so the phone holds the change for a later answer.
+    Held,
+    /// The desktop refused the write and said why — or the phone cannot hold another change.
+    Refused(String),
 }
 
 /// One annotation write in flight: the row it names, the fact it asked the desktop to store,
-/// and the worker's answer slot. It rides the same paired wire as the page, one at a time.
+/// whether it came from the queue, and the worker's answer slot. It rides the same paired wire
+/// as the page, one at a time.
 struct Annotation {
     id: PhotoId,
     kind: AnnotationWrite,
-    answer: Arc<Mutex<Option<Result<(), String>>>>,
+    /// The write was the head of the queue rather than a fresh tap, so a failure puts it back
+    /// at the front and keeps the person's order.
+    queued: bool,
+    answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
+}
+
+/// Why the desktop did not store a write, as the queue needs to know it: a transport failure is
+/// held and retried, while a refusal is the desktop's own answer and is never retried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AnnotationFailure {
+    /// The desktop could not be reached at all.
+    Held(String),
+    /// The desktop answered and would not store the change.
+    Refused(String),
 }
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
@@ -223,6 +242,12 @@ pub struct DesktopLink {
     focus: Option<Focus>,
     /// The one annotation write in flight, if there is one (M9's first rung).
     annotation: Option<Annotation>,
+    /// The changes the desktop has not confirmed, oldest first (M9's pending writes). A write
+    /// that cannot reach the desktop waits here and is retried, in order, when one answers.
+    edits: VecDeque<pending::Edit>,
+    /// Where the held edits are kept between launches: the page cache's folder, the same small
+    /// JSON discipline. `None` keeps them in memory only, as a test link does.
+    edits_path: Option<PathBuf>,
     /// A scan has finished, so the section may say that nothing answered.
     discovery_ran: bool,
     /// What the last connection test answered, as the one sentence the section paints.
@@ -259,6 +284,8 @@ impl DesktopLink {
             atlas: None,
             focus: None,
             annotation: None,
+            edits: VecDeque::new(),
+            edits_path: None,
             discovery_ran: false,
             check_last: None,
             last: None,
@@ -275,9 +302,20 @@ impl DesktopLink {
 
     /// Keep the last answered page at `path`, so a phone that reopens with no network paints the
     /// rows it last read (under the sentence that says the desktop could not be read).
+    ///
+    /// The queue of unconfirmed edits lives beside it, in the same folder: a change held before
+    /// the OS ended the process is still the person's change at the next launch.
     #[must_use]
     pub fn with_page_cache(mut self, path: impl Into<PathBuf>) -> Self {
-        self.page_cache = Some(path.into());
+        let path = path.into();
+        let edits = path.with_file_name(pending::NAME);
+        if let Some(snapshot) = pending::load(&edits)
+            && snapshot.answers(&self.host, self.port)
+        {
+            self.edits = snapshot.edits.into();
+        }
+        self.edits_path = Some(edits);
+        self.page_cache = Some(path);
         self
     }
 
@@ -364,6 +402,15 @@ impl DesktopLink {
         let pin = attempt.pin;
         self.pairing = None;
         if let Ok((token, device)) = &answer {
+            // A queue held for another desktop is never spent on this one: the rows it names are
+            // that desktop's catalogue, and its ids mean nothing here.
+            if self.host != host || self.port != port {
+                self.edits.clear();
+                self.remember_edits();
+                // The write in flight is the old desktop's, and its failure must not refill the
+                // queue this pairing just emptied.
+                self.annotation = None;
+            }
             // The token and the address it belongs to land together: a settings file with one and
             // not the other would reopen paired against nothing.
             self.host = host;
@@ -607,6 +654,8 @@ impl DesktopLink {
         }
         if answer.is_ok() {
             self.page_query = Some(query);
+            // The desktop answered: a change the phone held while it was away may go now.
+            self.flush_edits();
         }
         Some(answer)
     }
@@ -718,6 +767,16 @@ impl DesktopLink {
             // A cache that cannot be removed is a cache, not a state: the next read overwrites it.
             let _ = std::fs::remove_file(path);
         }
+        // Held changes name this desktop's rows. A later pairing must not send them to another
+        // library, and a change the desktop never received cannot be replayed against a stranger.
+        self.edits.clear();
+        if let Some(path) = self.edits_path.as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
+        // A write already on the wire belongs to the desktop being left. Dropping it means a
+        // failure that arrives afterwards cannot put the change back into a queue this phone
+        // just emptied.
+        self.annotation = None;
         self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
@@ -945,6 +1004,10 @@ impl DesktopLink {
         let focus = self.focus.as_ref()?;
         let answer = focus.answer.lock().ok()?.take()?;
         self.focus = None;
+        if answer.is_ok() {
+            // The desktop answered the viewer, so it is back: held changes may go now.
+            self.flush_edits();
+        }
         Some(answer)
     }
 
@@ -955,42 +1018,63 @@ impl DesktopLink {
     }
     /// Ask the desktop to store stars on one of its photographs (M9's first rung). The write is
     /// the registry's `photo.rate` under the paired token's `annotate` scope; it runs on its own
-    /// worker and one write is in flight at a time, so a tapped bar cannot overtake itself.
-    pub fn write_rating(&mut self, id: PhotoId, stars: u8) {
-        if stars > sortlens_remote::client::MAX_STARS {
-            return;
-        }
-        self.write_annotation(id, AnnotationWrite::Rated(stars));
+    /// worker and one write is in flight at a time, so a tapped bar cannot overtake itself. A
+    /// desktop the write cannot reach holds it in the queue instead of losing it (M9's pending
+    /// writes).
+    pub fn write_rating(&mut self, id: PhotoId, stars: u8) -> AnnotationOutcome {
+        // The bar never offers more than five, so a larger number is a caller's slip rather
+        // than a person's ask: it is clamped rather than refused, the same way the client bounds it.
+        let stars = stars.min(sortlens_remote::client::MAX_STARS);
+        self.write_annotation(id, AnnotationWrite::Rated(stars))
     }
 
     /// Ask the desktop to store a pick/reject mark on one of its photographs, or `Flag::None` to
     /// clear it — the registry's `photo.flag`, the same scope and the same one-at-a-time rule.
-    pub fn write_flag(&mut self, id: PhotoId, flag: sortlens_core::Flag) {
-        self.write_annotation(id, AnnotationWrite::Flagged(flag));
+    pub fn write_flag(&mut self, id: PhotoId, flag: sortlens_core::Flag) -> AnnotationOutcome {
+        self.write_annotation(id, AnnotationWrite::Flagged(flag))
     }
 
     /// Ask the desktop to store a colour label on one of its photographs, or `None` to clear
     /// it — the registry's `photo.label`, the same paired scope and the same one-at-a-time rule
     /// (M9's label and keyword rung).
-    pub fn write_label(&mut self, id: PhotoId, label: Option<sortlens_core::ColorLabel>) {
-        self.write_annotation(id, AnnotationWrite::Labelled(label));
+    pub fn write_label(&mut self, id: PhotoId, label: Option<sortlens_core::ColorLabel>) -> AnnotationOutcome {
+        self.write_annotation(id, AnnotationWrite::Labelled(label))
     }
 
     /// Ask the desktop to add or remove one keyword on one of its photographs — the registry's
     /// `photo.keyword`, the same scope and the same one write in flight.
-    pub fn write_keyword(&mut self, id: PhotoId, tag: String, add: bool) {
-        self.write_annotation(id, AnnotationWrite::Keyword(tag, add));
+    pub fn write_keyword(&mut self, id: PhotoId, tag: String, add: bool) -> AnnotationOutcome {
+        self.write_annotation(id, AnnotationWrite::Keyword(tag, add))
     }
 
-    /// Both halves of the remote bar's write, differing only in the registry call.
-    fn write_annotation(&mut self, id: PhotoId, kind: AnnotationWrite) {
-        if self.token.is_none() || self.annotation.is_some() {
-            return;
+    /// Both halves of the remote bar's write, differing only in the registry call. A tap made
+    /// while another write is in flight, or while the phone already holds an unconfirmed one,
+    /// joins the queue instead of overtaking it: two edits to one row must reach the desktop in
+    /// the order they were made.
+    fn write_annotation(&mut self, id: PhotoId, kind: AnnotationWrite) -> AnnotationOutcome {
+        if self.token.is_none() {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
         }
-        let Some(token) = self.token.clone() else { return };
+        if self.annotation.is_some() || !self.edits.is_empty() {
+            return if self.hold(id, &kind) {
+                AnnotationOutcome::Held
+            } else {
+                AnnotationOutcome::Refused(i18n::tr("This phone is holding too many changes for the desktop").to_owned())
+            };
+        }
+        self.start_annotation(id, kind, false)
+    }
+
+    /// Start the one annotation worker for this fact. `queued` says the write came from the head
+    /// of the queue, so a transport failure puts it back where it was instead of behind newer
+    /// taps.
+    fn start_annotation(&mut self, id: PhotoId, kind: AnnotationWrite, queued: bool) -> AnnotationOutcome {
+        let Some(token) = self.token.clone() else {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
+        };
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
-        let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
+        let answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let asked = kind.clone();
         let spawned = std::thread::Builder::new().name("sortlens-annotate".into()).spawn(move || {
@@ -1006,7 +1090,7 @@ impl DesktopLink {
             // never stored.
             let result = call.and_then(|changed| {
                 if changed == 0 {
-                    Err(sortlens_remote::client::ClientError::Server {
+                    Err(ClientError::Server {
                         status: 200,
                         message: i18n::tr("The desktop did not change that photograph").to_owned(),
                     })
@@ -1014,7 +1098,13 @@ impl DesktopLink {
                     Ok(())
                 }
             });
-            let result = result.map_err(|error| error.to_string());
+            // A desktop that cannot be reached is not a refusal: its change is held and tried
+            // again when it answers. A refusal — a bad scope, a row it no longer holds, an
+            // identity this phone did not pin — is the desktop's own answer and is never queued.
+            let result = result.map_err(|error| match error {
+                ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                other => AnnotationFailure::Refused(other.to_string()),
+            });
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1022,36 +1112,119 @@ impl DesktopLink {
         if let Err(error) = spawned
             && let Ok(mut slot) = answer.lock()
         {
-            *slot = Some(Err(error.to_string()));
+            *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
         }
-        self.annotation = Some(Annotation { id, kind, answer });
+        self.annotation = Some(Annotation { id, kind, queued, answer });
+        AnnotationOutcome::Started
     }
 
     /// Take a landed annotation write, if this frame had one. The answer carries the row and the
     /// fact that was asked for, so the viewer repaints only what the desktop stored — and the
-    /// held page's row is updated in place, so the shelf shows the new stars on the way back.
-    pub fn poll_annotation(&mut self) -> Option<(PhotoId, AnnotationWrite, Result<(), String>)> {
+    /// held page's row is updated in place, so the shelf shows the change on the way back. A
+    /// write the desktop could not be reached for is held in the queue instead.
+    pub fn poll_annotation(&mut self) -> Option<(PhotoId, AnnotationWrite, AnnotationOutcome)> {
         let annotation = self.annotation.as_ref()?;
         let answer = annotation.answer.lock().ok()?.take()?;
-        let (id, kind) = (annotation.id, annotation.kind.clone());
+        let (id, kind, queued) = (annotation.id, annotation.kind.clone(), annotation.queued);
         self.annotation = None;
-        if answer.is_ok()
-            && let Some(page) = self.page.as_mut()
-            && let Some(row) = page.photos.iter_mut().find(|photo| photo.id == id)
-        {
-            match &kind {
-                AnnotationWrite::Rated(stars) => row.rating = *stars,
-                AnnotationWrite::Flagged(flag) => row.flag = flag.id().to_string(),
-                AnnotationWrite::Labelled(label) => row.label = *label,
-                AnnotationWrite::Keyword(tag, true) => {
-                    if !row.tags.iter().any(|held| held == tag) {
-                        row.tags.push(tag.clone());
-                    }
+        let outcome = match answer {
+            Ok(()) => AnnotationOutcome::Stored,
+            Err(AnnotationFailure::Held(_)) => {
+                if queued {
+                    self.restore_edit(id, kind.clone());
+                } else {
+                    let _ = self.hold(id, &kind);
                 }
-                AnnotationWrite::Keyword(tag, false) => row.tags.retain(|held| held != tag),
+                AnnotationOutcome::Held
             }
+            Err(AnnotationFailure::Refused(reason)) => AnnotationOutcome::Refused(reason),
+        };
+        if outcome == AnnotationOutcome::Stored {
+            if queued && self.edits.front().is_some_and(|edit| edit.id == id && edit.kind == kind) {
+                self.edits.pop_front();
+                self.remember_edits();
+            }
+            if let Some(page) = self.page.as_mut()
+                && let Some(row) = page.photos.iter_mut().find(|photo| photo.id == id)
+            {
+                match &kind {
+                    AnnotationWrite::Rated(stars) => row.rating = *stars,
+                    AnnotationWrite::Flagged(flag) => row.flag = flag.id().to_string(),
+                    AnnotationWrite::Labelled(label) => row.label = *label,
+                    AnnotationWrite::Keyword(tag, true) => {
+                        if !row.tags.iter().any(|held| held == tag) {
+                            row.tags.push(tag.clone());
+                        }
+                    }
+                    AnnotationWrite::Keyword(tag, false) => row.tags.retain(|held| held != tag),
+                }
+            }
+            // The desktop just answered: the next held change may go now.
+            self.flush_edits();
         }
-        Some((id, kind, answer))
+        Some((id, kind, outcome))
+    }
+
+    /// Hold one change for a desktop that cannot be reached. A second tap on the same fact
+    /// replaces the held one rather than queueing twice — three taps on one star mean one star.
+    /// `false` means the queue is full, which the caller says rather than hiding.
+    fn hold(&mut self, id: PhotoId, kind: &AnnotationWrite) -> bool {
+        if let Some(held) = self.edits.iter_mut().find(|edit| edit.id == id && edit.kind.same_fact(kind)) {
+            held.kind = kind.clone();
+        } else if self.edits.len() < pending::MAX_EDITS {
+            self.edits.push_back(pending::Edit { id, kind: kind.clone() });
+        } else {
+            return false;
+        }
+        self.remember_edits();
+        true
+    }
+
+    /// Put a change the worker could not deliver back at the head of the queue, in the place it
+    /// was tried from, so an older edit is never overtaken by a newer one.
+    fn restore_edit(&mut self, id: PhotoId, kind: AnnotationWrite) {
+        if let Some(held) = self.edits.iter_mut().find(|edit| edit.id == id && edit.kind.same_fact(&kind)) {
+            held.kind = kind;
+        } else {
+            if self.edits.len() >= pending::MAX_EDITS {
+                self.edits.pop_back();
+            }
+            self.edits.push_front(pending::Edit { id, kind });
+        }
+        self.remember_edits();
+    }
+
+    /// Keep the queue where the next launch reads it. A file that cannot be written is dropped
+    /// without a word: it must never stand between a person and the change they asked for.
+    fn remember_edits(&self) {
+        let Some(path) = self.edits_path.as_ref() else {
+            return;
+        };
+        let snapshot = pending::Snapshot {
+            host: self.host.clone(),
+            port: self.port,
+            edits: self.edits.iter().cloned().collect(),
+        };
+        let _ = pending::save(path, &snapshot);
+    }
+
+    /// Try the oldest held change again, once the desktop has answered something. The host calls
+    /// this when a page or a preview lands, so a phone that wakes up with the desktop back sends
+    /// what it held instead of waiting for a timer or for another tap.
+    pub fn flush_edits(&mut self) {
+        if self.annotation.is_some() || self.token.is_none() {
+            return;
+        }
+        let Some(next) = self.edits.front().cloned() else {
+            return;
+        };
+        let _ = self.start_annotation(next.id, next.kind, true);
+    }
+
+    /// How many changes the phone is holding for the desktop, for the screen's own sentence.
+    #[must_use]
+    pub fn held_edits(&self) -> usize {
+        self.edits.len()
     }
 
     /// Whether an annotation write is in flight, so the viewer keeps its sentence up.
@@ -2335,21 +2508,23 @@ mod tests {
         let (id, wrote, answer) = poll(&mut link);
         assert_eq!(id, PhotoId(4));
         assert_eq!(wrote, AnnotationWrite::Rated(5));
-        assert!(answer.is_ok(), "the desktop confirmed the write: {answer:?}");
+        assert_eq!(answer, AnnotationOutcome::Stored, "the desktop confirmed the write");
         assert_eq!(link.page.as_ref().expect("the page").photos[0].rating, 5, "the shelf's row moved");
 
         link.write_flag(PhotoId(4), sortlens_core::Flag::Reject);
         let (id, wrote, answer) = poll(&mut link);
         assert_eq!(id, PhotoId(4));
         assert_eq!(wrote, AnnotationWrite::Flagged(sortlens_core::Flag::Reject));
-        assert!(answer.is_ok());
+        assert_eq!(answer, AnnotationOutcome::Stored);
         assert_eq!(link.page.as_ref().expect("the page").photos[0].flag, "reject");
 
         // A count of zero is the desktop saying it changed nothing: the row stays as it was.
         link.write_rating(PhotoId(4), 0);
         let (_, wrote, answer) = poll(&mut link);
         assert_eq!(wrote, AnnotationWrite::Rated(0));
-        let reason = answer.expect_err("a zero count is not a stored rating");
+        let AnnotationOutcome::Refused(reason) = answer else {
+            panic!("a zero count is not a stored rating: {answer:?}");
+        };
         assert!(reason.contains("did not change"), "the shell paints the reason: {reason}");
         assert_eq!(
             link.page.as_ref().expect("the page").photos[0].rating,
@@ -2432,7 +2607,7 @@ mod tests {
         let (id, wrote, answer) = poll(&mut link);
         assert_eq!(id, PhotoId(4));
         assert_eq!(wrote, AnnotationWrite::Labelled(Some(sortlens_core::ColorLabel::Green)));
-        assert!(answer.is_ok(), "the desktop confirmed the label: {answer:?}");
+        assert_eq!(answer, AnnotationOutcome::Stored, "the desktop confirmed the label");
         assert_eq!(
             link.page.as_ref().expect("the page").photos[0].label,
             Some(sortlens_core::ColorLabel::Green),
@@ -2442,7 +2617,7 @@ mod tests {
         link.write_keyword(PhotoId(4), "shoreline".to_string(), true);
         let (_, wrote, answer) = poll(&mut link);
         assert_eq!(wrote, AnnotationWrite::Keyword("shoreline".to_string(), true));
-        assert!(answer.is_ok());
+        assert_eq!(answer, AnnotationOutcome::Stored);
         assert_eq!(
             link.page.as_ref().expect("the page").photos[0].tags,
             vec!["dunes".to_string(), "shoreline".to_string()],
@@ -2452,7 +2627,7 @@ mod tests {
         link.write_keyword(PhotoId(4), "dunes".to_string(), false);
         let (_, wrote, answer) = poll(&mut link);
         assert_eq!(wrote, AnnotationWrite::Keyword("dunes".to_string(), false));
-        assert!(answer.is_ok());
+        assert_eq!(answer, AnnotationOutcome::Stored);
         assert_eq!(
             link.page.as_ref().expect("the page").photos[0].tags,
             vec!["shoreline".to_string()],
@@ -2474,8 +2649,135 @@ mod tests {
         assert_eq!(seen[2].1["add"], false);
     }
 
+    /// M9's pending writes: a change the phone cannot hand to the desktop is kept, survives the
+    /// process ending, and goes when the desktop next answers — in the order it was made, and
+    /// without the row pretending the desktop stored it.
+    ///
+    /// The reference iOS app keeps no annotation queue (its only pending list is deleted photos),
+    /// so this is the plan's own M9 requirement rather than a port: a phone in a tunnel must not
+    /// lose a tap, and must not show a change the desktop never took.
+    #[test]
+    fn a_change_the_desktop_cannot_take_is_held_and_goes_when_it_answers() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the annotate port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for attempt in 0..3 {
+                let (mut stream, _) = listener.accept().expect("a client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push(call["method"].as_str().unwrap_or_default().to_string());
+                }
+                // The first write meets a desktop that has gone away: the connection closes with
+                // no answer at all, which is the transport failing rather than the desktop
+                // refusing. The retry is answered with the one changed row it names.
+                if attempt == 0 {
+                    drop(stream);
+                    continue;
+                }
+                let answer = if attempt == 1 {
+                    r#"{"ok":true,"result":{"total":1,"offset":0,"sort":"natural","photos":[{"id":4,"name":"DSC_0004.jpg","width":6000,"height":4000,"size":12000000,"rating":2,"flag":"none","tags":["dunes"]}]}}"#
+                } else {
+                    r#"{"ok":true,"result":{"changed":1}}"#
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+
+        let fixture = sortlens_testkit::Fixture::new("phone-held-edits");
+        let cache = crate::page_cache::path(fixture.root());
+        let edits_path = cache.with_file_name(pending::NAME);
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE).with_page_cache(&cache);
+        assert!(link.held_edits() == 0, "a fresh phone holds nothing");
+        assert_eq!(
+            link.write_rating(PhotoId(4), 5),
+            AnnotationOutcome::Started,
+            "the desktop looks reachable until the write tries it"
+        );
+        let (id, wrote, outcome) = poll(&mut link);
+        assert_eq!((id, wrote), (PhotoId(4), AnnotationWrite::Rated(5)));
+        assert_eq!(outcome, AnnotationOutcome::Held, "an unreachable desktop holds the change");
+        assert_eq!(link.held_edits(), 1, "and the phone says it is holding one");
+        assert!(link.page().is_none(), "nothing was painted: no row exists yet to move");
+
+        let kept = pending::load(&edits_path).expect("the held change is written where a launch finds it");
+        assert_eq!(kept.host, addr.ip().to_string());
+        assert_eq!(kept.port, addr.port());
+        assert_eq!(kept.edits.len(), 1);
+        assert_eq!(kept.edits[0].id, PhotoId(4));
+        assert!(
+            matches!(kept.edits[0].kind, AnnotationWrite::Rated(5)),
+            "the fact survives, not just its row"
+        );
+
+        // The OS ended the process; the phone comes back while the desktop is still away, reads
+        // its shelf again, and this time the desktop answers the page — which is the phone's cue
+        // to send what it held.
+        drop(link);
+        let mut again = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE).with_page_cache(&cache);
+        assert_eq!(again.held_edits(), 1, "the gained change is still held after the relaunch");
+        again.read_page(0, 24, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
+        let mut landed = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = again.poll_page() {
+                landed = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        landed.expect("the page answers").expect("the desktop answers the shelf");
+        assert_eq!(
+            again.page().expect("the page").photos[0].rating,
+            2,
+            "the held change is not painted as stored: the row keeps the desktop's own state"
+        );
+        let (id, wrote, outcome) = poll(&mut again);
+        assert_eq!((id, wrote), (PhotoId(4), AnnotationWrite::Rated(5)));
+        assert_eq!(outcome, AnnotationOutcome::Stored, "the retry is the same fact, now taken");
+        assert_eq!(
+            again.page().expect("the page").photos[0].rating,
+            5,
+            "and only now does the row move"
+        );
+        assert_eq!(again.held_edits(), 0, "the queue is spent");
+        assert_eq!(
+            pending::load(&edits_path).map(|snapshot| snapshot.edits.len()),
+            Some(0),
+            "and the file says so, so a third launch holds nothing"
+        );
+        server.join().expect("the fake desktop finishes");
+
+        let methods = seen.lock().expect("the calls").clone();
+        assert_eq!(
+            methods,
+            vec!["photo.rate", "library.page", "photo.rate"],
+            "the shelf's answer is the desktop being back, and the retry is the held fact rather than a new tap"
+        );
+        let _ = std::fs::remove_dir_all(fixture.root());
+    }
+
     /// Wait for the one annotation worker to answer, the way the host's frame loop polls it.
-    fn poll(link: &mut DesktopLink) -> (PhotoId, AnnotationWrite, Result<(), String>) {
+    fn poll(link: &mut DesktopLink) -> (PhotoId, AnnotationWrite, AnnotationOutcome) {
         for _ in 0..20_000 {
             if let Some(answer) = link.poll_annotation() {
                 return answer;

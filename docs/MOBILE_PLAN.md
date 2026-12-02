@@ -3063,6 +3063,52 @@ mobile android` without an NDK, and `cargo xtask screenshots` (the known font-ga
 the on-device pass: M10's remaining evidence rows.
 
 
+**Progress (2026-12-02, M9's pending writes: a change the desktop cannot take is held, not lost).**
+M9's unchecked box was offline editing. The reference app has no annotation queue at all — its only pending
+list is `sortlens_pending_photo_deletes` in `clearLocalAppData.ts`, a record of what it has already deleted — so
+this is the plan's own M9 requirement rather than a port: a phone in a tunnel must not lose a tap, and must
+not paint a change the desktop never stored. `apps/sortlens-mobile/src/pending.rs` (new) is the queue:
+`AnnotationWrite` moved there so a held edit and a fresh one are one value, `Edit { id, kind }` with
+`same_fact` (two ratings are one fact; a rating and a keyword are not), `Snapshot { host, port, edits }` bounded
+at `MAX_EDITS = 32` by dropping the oldest, and `save`/`load` over `Cache/remote-edits.json` — a temp file and a
+rename, no token and no photograph, a torn file reading as no snapshot, the same discipline as the page cache.
+`send.rs` now separates what the desktop did from what the wire could not do: `AnnotationFailure::{Held, Refused}`
+classifies `ClientError::Connection` and `ClientError::Address` as *unreachable* (held and retried) and every other
+answer — a denied scope, a zero changed count, an identity that does not match the pin — as the desktop's own
+refusal (never queued). A fresh tap while a write is in flight, or while anything is held, joins the queue instead
+of overtaking it, and a second tap on the same fact replaces the held one rather than queueing twice, so three taps
+on one star mean one star and two edits to one row keep their order. The queue is flushed by the desktop coming
+back rather than by a timer: a landed page, a landed preview, or a stored write is the cue, and the head of the
+queue is then tried with `queued: true`, so a write that fails again goes back to the front where it was instead of
+behind newer taps. `with_page_cache` loads the queue beside the page only when `answers(host, port)` holds — a
+queue for another desktop is another library's row ids — `forget` and a re-pairing to a different desktop clear it
+with the token, and the queue is re-written after every change so the OS ending the process costs nothing.
+The shell gained `RemoteSaved::Held` and `RemoteView::held`: the row keeps the desktop's last known state (it does not
+move on the tap), the bar says `Waiting for the desktop…` in place of `Saving on the desktop…` in both the portrait
+strip and the landscape fit, and a stored answer clears it and moves the row. A tap that cannot be queued at all
+(pairing unknown, or the queue full at 32) answers `Refused` with its own sentence rather than silently doing nothing.
+Files: `apps/sortlens-mobile/src/pending.rs` (new), `send.rs`, `lib.rs` (`remote_answered`, the four action arms,
+the poll's outcome mapping, a blank keyword is not a write), `crates/ui/src/shell.rs`, and the two new sentences in
+all six catalogues. Tests, red first: `a_change_the_desktop_cannot_take_is_held_and_goes_when_it_answers` failed on
+`left: Refused("could not reach the server: the answer had no header terminator") / right: Held` and now proves a
+first write against a closing socket is `Held`, that the held fact (not just its row) is on disk, that a relaunch
+still holds it, that a page that lands while the change is held leaves the row on the desktop's own 2 stars, that
+the retry is the held fact (`photo.rate` again, never a new tap), that the row then moves to 5 and the file says the
+queue is spent; `a_held_change_says_the_phone_is_waiting_instead_of_moving_the_row` covers the shell's sentence and
+the unmoved row; `pending::tests` covers the round trip, the torn file, the 32-edit bound and same-fact replacement.
+Gates this tick: `cargo fmt --all`; `cargo test -p sortlens-mobile --lib` (105); `cargo test -p sortlens-ui --lib`
+(389, including `catalogs_load_and_routed_keys_have_rows`); `cargo clippy -p sortlens-ui -p sortlens-mobile
+--all-targets -- -D warnings`; and `cargo xtask mobile ios`. Full `cargo xtask ci` is **not green**, for a reason
+outside this slice: it stops on `crates/remote`'s
+`discovery::tests::a_listening_phone_hears_the_desktop_that_announced_itself`, which fails identically in a clean
+`HEAD` worktree on this machine — the announcer's broadcast is heard on `lo` and on `en0`, so one beacon becomes two
+`Found` rows (`127.0.0.1` and `192.168.0.175`) and the test's `found.len() == 1` fails; fmt, workspace clippy and the
+workspace tests before it are green, and the docs/templates/workflows checks behind the failing test did not run.
+Not run: the on-device pass (both physical iPhones `unavailable` on 2026-12-02), `cargo xtask mobile android`
+without an NDK, and `cargo xtask screenshots` (the known font-gap baseline). Next: that duplicate — collapse an
+announcement by what was said rather than by which local interface heard it, and make the test
+interface-independent — then M10's feature-comparison claim check or the on-device pass when a phone is available.
+
 ## Next slice and execution rules
 
 **Priority (owner decision, 2026-11-29): the phone's photo viewer comes before the remaining dialog pages.**
@@ -3207,7 +3253,8 @@ discovery and viewer pass when a person and an unlocked paired phone are availab
 second rung — the handoff's `docs/feature-comparison.md` claim check over this catalogue, since the
 reversible local-data clear (the reference's `clearLocalAppData` key list) landed 2026-12-02 and is
 recorded in the newest progress above — because M9's write surface is closed except for its on-device
-evidence; background
+evidence, and its last unchecked item landed 2026-12-02: a change the desktop cannot take is held in a
+queue that survives the process and is flushed when the desktop answers (the newest progress entry above); background
 sending and Android's Keystore bridge follow only after their host decisions — there is no
 Java/Kotlin layer in this repo to land a JNI bridge in.
 Still owed inside M4/M6/M7 is the on-device pass. Today `xcrun devicectl list devices` reports both

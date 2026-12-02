@@ -2415,6 +2415,26 @@ Test, red first: `the_phones_viewer_chrome_fits_a_landscape_frame` (the desktop 
 grid` on the first run; now the portrait sizes, a 32-point pill, a 36-point overflow and a 40-point thumb in
 a 60/48-point band on an 874×402 frame, the position still `1 of 3`, and a tap on a thumb paging to `2 of 3`).
 The on-device landscape pass remains open.
+**A remote change the desktop cannot take is held on the phone, not lost (2026-12-02; `MOBILE_PLAN.md`, M9).**
+M9's last unchecked item was offline editing, and the reference app has no annotation queue to port
+(`sortlens_pending_photo_deletes` in `clearLocalAppData.ts` records deletions only), so this is the plan's own
+requirement. `apps/sortlens-mobile/src/pending.rs` holds at most 32 `Edit { id, kind }` values in
+`Cache/remote-edits.json` — a fact per row, no token and no photograph, written with a temp file and a rename,
+bounded by dropping the oldest, and read back only for the desktop it was made against. `send.rs` now tells a
+desktop that could not be reached (`ClientError::Connection`/`Address`, held and retried) from one that refused
+(every other answer, including a zero changed count, never retried); a tap while a write is in flight or while
+anything is held joins the queue, a second tap on the same fact replaces the held one, and the queue flushes when
+the desktop answers a page, a preview or a write — the head is retried with its own order kept, so a change that
+fails again returns to the front rather than behind newer taps. `forget` and re-pairing to another desktop clear
+it. The shell gained `RemoteSaved::Held` and `RemoteView::held`: the row keeps the desktop's last known state,
+the bar says `Waiting for the desktop…` in both the portrait strip and the landscape fit, and only a stored answer
+moves the row. Tests, red first: `a_change_the_desktop_cannot_take_is_held_and_goes_when_it_answers` (it failed
+with `Refused("could not reach the server…")` before the hold; now a closing socket is `Held`, the fact is on
+disk, a relaunch still holds it, a page that lands leaves the row on the desktop's 2 stars, the retry is the held
+`photo.rate`, then the row moves to 5 and the file says the queue is spent), `a_held_change_says_the_phone_is_waiting_instead_of_moving_the_row`,
+and `pending`'s round trip, torn file, 32-edit bound and same-fact replacement. Six catalogues carry
+`Waiting for the desktop…` and the queue-full sentence. The on-device pass remains open.
+
     Its on-device pass is still open. M4's implementation is
     complete; its on-device pass over the four levels, the pinch and the scrubber is still open, and M6's remaining halves (the on-device pass and
     the cross-device and pending-write rules) follow. The

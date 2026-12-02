@@ -615,6 +615,9 @@ pub struct RemoteView {
     /// `error`: a preview that could not be read and a rating that could not be stored are
     /// different facts and each is said where it belongs.
     pub save_error: Option<String>,
+    /// A change on this row the desktop has not confirmed yet: the phone holds it and will try
+    /// again when the desktop answers (M9's pending writes). The row deliberately does not move.
+    pub held: bool,
     /// The preview decoded at the viewer's edge, once the desktop has answered.
     pub preview: Option<egui::TextureHandle>,
     /// A preview is in flight, so the field says it is loading rather than that it failed.
@@ -638,6 +641,9 @@ pub enum RemoteSaved {
     Keyword(String, bool),
     /// The desktop refused the write and said why.
     Refused(String),
+    /// The desktop could not be reached, so the phone holds the change and will try again. The
+    /// row keeps the desktop's last known state rather than the tap.
+    Held,
 }
 
 /// A row's mark as the wire spells it, read the same way the browse rows are read.
@@ -658,6 +664,7 @@ impl std::fmt::Debug for RemoteView {
             .field("rating", &self.rating)
             .field("flag", &self.flag)
             .field("saving", &self.saving)
+            .field("held", &self.held)
             .field("save_error", &self.save_error)
             .field("preview", &self.preview.is_some())
             .field("loading", &self.loading)
@@ -5952,6 +5959,7 @@ impl UiState {
             label: row.label,
             tags: row.tags.clone(),
             saving: false,
+            held: false,
             save_error: None,
             preview: None,
             loading: true,
@@ -6032,7 +6040,7 @@ impl UiState {
                     }
                 }
                 RemoteSaved::Keyword(tag, false) => row.tags.retain(|held| held != tag),
-                RemoteSaved::Refused(_) => {}
+                RemoteSaved::Refused(_) | RemoteSaved::Held => {}
             }
         }
         let Some(view) = self.phone_remote_photo.as_mut() else {
@@ -6042,6 +6050,11 @@ impl UiState {
             return;
         }
         view.saving = false;
+        // A stored fact clears any change this row was holding. A held one leaves the row as the
+        // desktop holds it and says the phone is still waiting; a refusal paints its sentence.
+        if !matches!(answer, RemoteSaved::Held | RemoteSaved::Refused(_)) {
+            view.held = false;
+        }
         match answer {
             RemoteSaved::Rated(stars) => {
                 view.rating = *stars;
@@ -6066,6 +6079,10 @@ impl UiState {
                 view.save_error = None;
             }
             RemoteSaved::Refused(reason) => view.save_error = Some(reason.clone()),
+            RemoteSaved::Held => {
+                view.held = true;
+                view.save_error = None;
+            }
         }
     }
 
@@ -17572,6 +17589,9 @@ fn remote_annotation_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, view: &Re
     }
     let status: Option<(String, Color32)> = if view.saving {
         Some((tl!("Saving on the desktop…").to_owned(), Color32::from_white_alpha(210)))
+    } else if view.held {
+        // The desktop is away, not unwilling: the change is kept and tried again when it answers.
+        Some((tl!("Waiting for the desktop…").to_owned(), Color32::from_white_alpha(180)))
     } else {
         view.save_error.as_ref().map(|reason| {
             (
@@ -17668,6 +17688,8 @@ fn phone_remote_info_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions:
         });
         let status: Option<(String, Color32)> = if view.saving {
             Some((tl!("Saving on the desktop…").to_owned(), t.text_muted))
+        } else if view.held {
+            Some((tl!("Waiting for the desktop…").to_owned(), t.text_muted))
         } else {
             view.save_error.as_ref().map(|reason| {
                 (
@@ -24998,6 +25020,73 @@ mod tests {
         // above only ever touched their own row.
         let stored = state.send.remote.as_ref().expect("the page").rows.clone();
         assert_eq!((stored[1].rating, stored[1].flag.as_str()), (5, "pick"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change the desktop cannot take is still the person's change: the bar says the phone is
+    /// waiting for the desktop, the row keeps the desktop's own state rather than the tap, and the
+    /// stored answer that follows is what moves it (M9's pending writes).
+    #[test]
+    fn a_held_change_says_the_phone_is_waiting_instead_of_moving_the_row() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.20".to_string(),
+            port: 8787,
+            remote: Some(crate::RemoteBrowse {
+                rows: vec![crate::RemoteRow {
+                    id: 7,
+                    name: "DSC_0042.jpg".to_string(),
+                    width: 6000,
+                    height: 4000,
+                    rating: 1,
+                    flag: "none".to_string(),
+                    label: None,
+                    tags: Vec::new(),
+                }],
+                total: 1,
+                offset: 0,
+                reading: false,
+                may_read_more: false,
+                error: None,
+            }),
+            ..SendSurface::default()
+        };
+        state.phone_shelf = true;
+        state.open_remote_photo(7);
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Held);
+        let (held, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&held, "Waiting for the desktop…"),
+            "the phone says it is still waiting: {:?}",
+            spoken_labels(&held)
+        );
+        assert!(!says(&held, "Saving on the desktop…"), "the write is no longer in flight");
+        assert_eq!(state.remote_rating(), Some(1), "the row keeps the stars the desktop holds");
+        assert!(!state.phone_remote_photo.as_ref().expect("still open").saving);
+        assert!(
+            state.phone_remote_photo.as_ref().expect("still open").held,
+            "and the view knows a change is waiting"
+        );
+
+        // The desktop comes back and stores it: the sentence goes and the row moves.
+        assert!(state.remote_annotation_started(7));
+        state.remote_saved(7, &crate::RemoteSaved::Rated(5));
+        let (stored, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(!says(&stored, "Waiting for the desktop…"), "nothing is waiting any more");
+        assert_eq!(state.remote_rating(), Some(5));
+        assert!(!state.phone_remote_photo.as_ref().expect("still open").held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
