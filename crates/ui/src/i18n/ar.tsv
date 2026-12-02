@@ -52,6 +52,10 @@
 	Forget this desktop	نسيان سطح المكتب هذا
 	Desktop address	عنوان سطح المكتب
 	Port	المنفذ
+	Fingerprint	بصمة الجهاز
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	اختياري: الصق سطر `sha256:…` الذي يطبعه سطح المكتب؛ بوجوده يُشفَّر الاتصال ويُرفض أي شهادة أخرى
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	البصمة 64 رقماً ست عشرياً، بعد `sha256:` اختيارية
+	That fingerprint is not a SHA-256 digest: {reason}	تلك البصمة ليست بصمة SHA-256: {reason}
 	Pairing code	رمز الاقتران
 	Pair	اقتران
 	Test connection	اختبار الاتصال

@@ -52,6 +52,10 @@
 	Forget this desktop	このデスクトップを忘れる
 	Desktop address	デスクトップのアドレス
 	Port	ポート
+	Fingerprint	フィンガープリント
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	任意: デスクトップが表示する `sha256:…` の行を貼り付けてください。あると接続は暗号化され、別の証明書は拒否されます
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	フィンガープリントは 64 桁の 16 進数で、任意で `sha256:` を前に付けます
+	That fingerprint is not a SHA-256 digest: {reason}	そのフィンガープリントは SHA-256 のダイジェストではありません: {reason}
 	Pairing code	ペアリングコード
 	Pair	ペアリング
 	Test connection	接続テスト

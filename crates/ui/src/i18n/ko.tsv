@@ -52,6 +52,10 @@
 	Forget this desktop	이 데스크톱 잊기
 	Desktop address	데스크톱 주소
 	Port	포트
+	Fingerprint	지문
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	선택 사항: 데스크톱이 출력하는 `sha256:…` 줄을 붙여 넣으세요. 있으면 연결이 암호화되고 다른 인증서는 거부됩니다
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	지문은 16진수 64자리이며 앞에 `sha256:`을 붙일 수 있습니다
+	That fingerprint is not a SHA-256 digest: {reason}	그 지문은 SHA-256 다이제스트가 아닙니다: {reason}
 	Pairing code	페어링 코드
 	Pair	페어링
 	Test connection	연결 테스트

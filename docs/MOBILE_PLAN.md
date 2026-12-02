@@ -2401,6 +2401,43 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     "sha256:…"` into the settings document before launch (the adopt path a field will reuse); no device
     or simulator run over a TLS desktop was taken, because the test frames have no TLS desktop.
     Next: the pairing form's fingerprint field, then the on-device pass, then Android's Keystore bridge.
+  - **Progress (2026-12-01, M8's pairing form): the phone's form carries the desktop's printed fingerprint, so a pinned wire is typed on a screen, not written into a file.**
+    The previous entry's next step: `crates/ui/src/shell.rs`'s send section asked for an address, a port and a
+    code, and a pin could only be set by writing `tls = "sha256:…"` into `config.toml` before launch. The form
+    now asks for the fingerprint between the port and `Test connection`, with rows in all six catalogues;
+    `fingerprint_ready` treats empty as the plain link and keeps `Test connection` and `Pair` disabled, in the
+    reject colour, with the sentence that says what a fingerprint is, while the typed digits are not 64
+    hexadecimal digits after an optional `sha256:` — so a typo costs no attempt. `Action::SendPair` and
+    `Action::SendTest` carry the text trimmed; `apps/sortlens-mobile/src/send.rs` adds `typed_pin` (empty means
+    none, otherwise `Pin::parse` is the wire's authority) and `DesktopLink::pair`/`test` take the pin, so a
+    pairing's first byte is the TLS handshake and a failed attempt adopts no digest — `poll_pair` keeps the
+    typed pin only beside the token it carried, and the existing `save_link`/`remember_pin` path writes it to
+    the vault with that token, so the next launch reopens pinned. The connection test takes the same pin, so a
+    `--tls` desktop is no longer reported unreachable by a plaintext probe.
+    Tests: `the_typed_fingerprint_is_the_wire_pin_or_the_reason_it_is_not` (empty, whitespace, the printed
+    line, bare uppercase hex, a short digest and non-hex digits); `a_typed_fingerprint_puts_tls_on_the_wires_first_byte`,
+    a listener that reads one byte and closes: with the pin it is a TLS handshake record, without one it is the
+    plain `POST` — the wire choice proved without minting a certificate, which `sortlens_remote` already does for
+    the verifier; `a_paired_fingerprint_lands_beside_the_token`, which gives `poll_pair` a successful answer
+    carrying a pin and proves the digest, token and device land together; and `a_failed_pairing_stores_nothing`,
+    which now also proves a refusal adopts no pin.
+    The shell's `the_send_section_pairs_sends_and_forgets` gained the field, the trimmed hand-over and the
+    malformed case; it cannot pass against the pre-slice form, which has no `Fingerprint` label or
+    `send_fingerprint` field (`git show HEAD:crates/ui/src/shell.rs` has neither).
+    Gates this tick: `cargo fmt --all -- --check`; `cargo clippy -p sortlens-ui -p sortlens-mobile
+    --all-targets -- -D warnings`; the phone's six fingerprint/secret tests and the shell's
+    `the_send_section_pairs_sends_and_forgets`; `cargo xtask snapshot` (5 golden tests, after removing two
+    AppleDouble `._` files this volume had left in the golden folder); `cargo xtask deny` with its advisory
+    cache on APFS, because the repo-local advisory database on this volume gains `._RUSTSEC-…` companions
+    that cargo-deny refuses to parse; `cargo xtask mobile ios`. `cargo xtask mobile android` could not run:
+    `ANDROID_NDK_HOME` is unset and no NDK sits at the Homebrew path, unchanged from the last tick.
+    Full `cargo xtask ci`: passed — workspace clippy and tests, then layers, roots, assets, fonts, version,
+    attribution, a11y, docs, templates and workflows.
+    **Still open:** the on-device pass over a `--tls` desktop (the paired iPhone is reported `unavailable` and
+    the booted iPhone 17 is a simulator, so no phone gesture was taken), and Android's Keystore bridge.
+    Next: the on-device pairing pass, then the Keystore bridge, and then M8's remaining threat-model items
+    (revocation tests, discovery, deployment limits) before any claim of secure access from an untrusted
+    network; plain HTTP stays the default and LAN binding stays unsafe Internet access.
 - [ ] **M9 — Server actions and transfer.** After M8, implement reference-backed remote rating/flagging/culling, multi-server permissions, offline/queued edits and conflict policy; preserve the existing resumable, integrity-checked upload and make keep/remove after acknowledgement explicit. Test interrupted uploads, duplicates, authorization, concurrent edits, retries, re-pair/revoke and no data loss. Clearly distinguish local Photos, cached previews and authoritative server files.
 - [ ] **M10 — Replacement readiness.** Complete the M0 parity matrix; migrate only verified settings/data with a reversible upgrade plan; retain an independent rollback/export path, never overwrite an existing app/data without understanding bundle ID implications. Add repeatable signing, device testing and release packaging; record personal-team limitations, distribution requirements and owner decisions. Run project CI, snapshots, applicable screenshot/mobile/security checks and manual real-iPhone flows, then run an independently observed acceptance pass. Do not claim release readiness until failures and blockers are reported.
 
@@ -2497,9 +2534,12 @@ now draw from the operating system's CSPRNG, a failing source refuses to pair, a
 longer stops at the first wrong digit. **M8's transport and server identity landed 2026-12-01** (the
 newest M8 progress above): a `--tls` server mints one P-256 identity beside the library, prints its
 SHA-256, and serves TLS 1.3, and the shared client refuses any certificate but the pinned one before a
-request is written; plain HTTP remains the default. Next in dependency order is **the phone's half of
-M8** — the pairing flow takes the printed fingerprint, the Keychain vault stores it, and
-`DesktopLink` moves to `TlsTransport` — which the remote client, login and People screens wait on.
+request is written; plain HTTP remains the default. **The phone's half of M8 landed 2026-12-01** (the newest
+M8 progress above): the pairing form takes the printed fingerprint, the platform vault stores it beside the
+token, and `DesktopLink` is TLS-only once it holds one, for pairing, the connection test and every upload.
+The remote client, login and People screens wait on M8's remaining threat-model items (server discovery,
+revocation after re-pairing, deployment limits) and on the on-device pass, not on the storage or the wire.
+Next: the on-device pairing pass, then Android's Keystore bridge, then those M8 items.
 Still owed inside M4/M6/M7 is the on-device pass. The paired iPhone 15 is now reported
 `available (paired)` by `xcrun devicectl`, so the earlier blocker is gone; the pass still needs a
 person at the phone, and no tick has taken it. `cargo xtask mobile android` also passed once

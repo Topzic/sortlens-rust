@@ -52,6 +52,10 @@
 	Forget this desktop	忘記這台電腦
 	Desktop address	電腦位址
 	Port	連接埠
+	Fingerprint	指紋
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	選填：貼上桌面顯示的 `sha256:…` 那一行；有了它，連線會加密，其他憑證會被拒絕
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	指紋是 64 個十六進位數字，前面可加 `sha256:`
+	That fingerprint is not a SHA-256 digest: {reason}	那個指紋不是 SHA-256 摘要：{reason}
 	Pairing code	配對碼
 	Pair	配對
 	Test connection	測試連線

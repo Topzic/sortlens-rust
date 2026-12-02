@@ -368,6 +368,9 @@ pub enum Action {
         port: u16,
         /// The six-digit code, read off the desktop's screen.
         code: String,
+        /// The `sha256:…` line the desktop printed, or empty for the plain link an unpaired
+        /// desktop serves. A non-empty value pins the wire before the code is sent (M8).
+        fingerprint: String,
     },
     /// Ask the desktop at the typed address whether it is there (`GET /health`, no token,
     /// SL-J07), before a pairing code is spent on it. The host runs the test on its own
@@ -377,6 +380,8 @@ pub enum Action {
         host: String,
         /// The port its server announced.
         port: u16,
+        /// The typed fingerprint, so a `--tls` desktop is tested over the wire it serves.
+        fingerprint: String,
     },
     /// Forget the paired desktop: the stored token is dropped and the link is unpaired.
     SendForget,
@@ -1452,6 +1457,9 @@ pub struct UiState {
     pub send_port: String,
     /// What the person typed into the send section's code field, between frames.
     pub send_code: String,
+    /// What the person typed into the send section's fingerprint field, between frames. Empty
+    /// is the plain link; a `sha256:…` value makes the pairing and the connection test TLS-only.
+    pub send_fingerprint: String,
     /// The keep-or-remove toggle (SL-J05) the send section's checkbox holds between frames.
     pub send_remove: bool,
 }
@@ -1633,6 +1641,7 @@ impl UiState {
             send_host: String::new(),
             send_port: String::new(),
             send_code: String::new(),
+            send_fingerprint: String::new(),
             send_remove: false,
             sharpness_percentile: sharpness::DEFAULT_PERCENTILE,
             sharpness_review: None,
@@ -18089,6 +18098,19 @@ fn sync_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
     ui.add_space(8.0);
 }
 
+/// Whether the pairing form's fingerprint is one the link can pin: empty is the plain link an
+/// unpaired desktop serves, and anything else is 64 hexadecimal digits after the optional
+/// `sha256:` prefix the desktop prints. `sortlens_remote::tls::Pin::parse` is the wire's
+/// authority; this is the form's, so a typo is named before a code is spent rather than after.
+fn fingerprint_ready(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Settings → Send to desktop: the phone's half of the same protocol (SL-J04/J05 from the app).
 ///
 /// The desktop's Sync & devices section serves; this is the phone's counterpart, and the two never
@@ -18137,18 +18159,37 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
         // a person who cannot reach the desktop should learn it here, with nothing spent.
         let port = state.send_port.trim().parse::<u16>().ok();
         let address_ready = !state.send_host.trim().is_empty() && port.is_some_and(|p| p > 0);
+        // The fingerprint sits before the test because it is the test's wire: a `--tls` desktop
+        // answers only when the digest is typed, so a form that hid it would call a reachable
+        // server unreachable.
+        ui.label(RichText::new(tl!("Fingerprint")).size(11.0));
+        ui.add(TextEdit::singleline(&mut state.send_fingerprint).desired_width(f32::INFINITY));
+        let fingerprint_ok = fingerprint_ready(&state.send_fingerprint);
+        let fingerprint_sentence = if fingerprint_ok {
+            RichText::new(tl!(
+                "Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused"
+            ))
+            .size(10.5)
+            .color(t.text_faint)
+        } else {
+            RichText::new(tl!("A fingerprint is 64 hexadecimal digits, after an optional `sha256:`"))
+                .size(10.5)
+                .color(t.reject)
+        };
+        ui.label(fingerprint_sentence);
         let test = ui
             .add_enabled(
-                address_ready && !send.checking,
+                address_ready && fingerprint_ok && !send.checking,
                 Button::new(RichText::new(tl!("Test connection")).size(12.0)),
             )
             .on_hover_text(tl!(
                 "Asks the desktop at that address whether it is there, before a code is spent on it"
             ));
-        if address_ready && !send.checking && test.clicked() {
+        if address_ready && fingerprint_ok && !send.checking && test.clicked() {
             actions.push(Action::SendTest {
                 host: state.send_host.trim().to_owned(),
                 port: port.unwrap_or(0),
+                fingerprint: state.send_fingerprint.trim().to_owned(),
             });
         }
         if send.checking {
@@ -18167,7 +18208,7 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
             ui.label(RichText::new(tl!("Pairing code")).size(11.0));
             ui.add(TextEdit::singleline(&mut state.send_code).desired_width(70.0));
         });
-        let ready = address_ready && !state.send_code.trim().is_empty();
+        let ready = address_ready && fingerprint_ok && !state.send_code.trim().is_empty();
         let pair = ui
             .add_enabled(ready, Button::new(RichText::new(tl!("Pair")).size(12.0)))
             .on_hover_text(tl!("Trades the code for a scoped token; the code itself is never stored"));
@@ -18176,6 +18217,7 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
                 host: state.send_host.trim().to_owned(),
                 port: port.unwrap_or(0),
                 code: state.send_code.trim().to_owned(),
+                fingerprint: state.send_fingerprint.trim().to_owned(),
             });
         }
     }
@@ -36985,10 +37027,45 @@ mod tests {
             actions_cell
                 .borrow()
                 .iter()
-                .any(|a| matches!(a, Action::SendPair { host, port, code }
-                    if host == "192.168.1.10" && *port == 52_114 && code == "448821")),
+                .any(|a| matches!(a, Action::SendPair { host, port, code, fingerprint }
+                    if host == "192.168.1.10" && *port == 52_114 && code == "448821" && fingerprint.is_empty())),
             "Pair hands over the typed address, port and code, trimmed"
         );
+
+        // The fingerprint is the pairing's optional fourth fact. The printed digest travels beside
+        // the code, though nothing requires one, and a malformed one keeps both the connection
+        // test and Pair from being offered — the code is not spent on a digest the wire would
+        // refuse.
+        assert!(text_rect(&output, "Fingerprint").is_some(), "the form asks for the digest");
+        let printed = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        state.send_fingerprint = format!(" {printed} ");
+        let output = frame(&mut state, egui::RawInput::default());
+        let at = button_rect(&output, "Pair").center();
+        tap(&mut state, at);
+        assert!(
+            actions_cell
+                .borrow()
+                .iter()
+                .any(|a| matches!(a, Action::SendPair { fingerprint, .. } if fingerprint == printed)),
+            "the typed fingerprint travels trimmed beside the address and code"
+        );
+        state.send_fingerprint = "sha256:0011".into();
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            text_rect(&output, "64 hexadecimal digits").is_some(),
+            "a malformed fingerprint says what one is"
+        );
+        let before = actions_cell.borrow().len();
+        let at = button_rect(&output, "Pair").center();
+        tap(&mut state, at);
+        let at = button_rect(&output, "Test connection").center();
+        tap(&mut state, at);
+        assert_eq!(
+            actions_cell.borrow().len(),
+            before,
+            "a malformed fingerprint offers neither the test nor a pairing that would spend the code"
+        );
+        state.send_fingerprint.clear();
 
         // The connection test is the step before the code: the address and port alone run it,
         // an empty address answers nothing, and a typed code is never needed for it.
@@ -36997,7 +37074,7 @@ mod tests {
         let at = button_rect(&output, "Test connection").center();
         tap(&mut state, at);
         assert!(
-            actions_cell.borrow().iter().any(|a| matches!(a, Action::SendTest { host, port }
+            actions_cell.borrow().iter().any(|a| matches!(a, Action::SendTest { host, port, .. }
                 if host == "192.168.1.10" && *port == 52_114)),
             "the test runs on the typed address and port, no code spent"
         );

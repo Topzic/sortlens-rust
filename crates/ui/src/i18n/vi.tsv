@@ -52,6 +52,10 @@
 	Forget this desktop	Quên máy tính này
 	Desktop address	Địa chỉ máy tính
 	Port	Cổng
+	Fingerprint	Dấu vân tay
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	Không bắt buộc: dán dòng `sha256:…` mà máy tính in ra; khi có, kết nối được mã hoá và chứng chỉ khác sẽ bị từ chối
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	Dấu vân tay là 64 chữ số thập lục phân, sau `sha256:` không bắt buộc
+	That fingerprint is not a SHA-256 digest: {reason}	Dấu vân tay đó không phải là bản băm SHA-256: {reason}
 	Pairing code	Mã ghép đôi
 	Pair	Ghép đôi
 	Test connection	Kiểm tra kết nối

@@ -37,6 +37,9 @@ struct PairAttempt {
     host: String,
     port: u16,
     answer: Arc<Mutex<Option<PairResult>>>,
+    /// The fingerprint the attempt's wire trusts, adopted only when the desktop answers with a
+    /// token: a failed attempt must not leave the link pinned to a digest nothing vouched for.
+    pin: Option<Pin>,
 }
 
 /// One connection test in flight (`GET /health`, no token, SL-J07): the address it asked and
@@ -46,6 +49,18 @@ struct Check {
     host: String,
     port: u16,
     answer: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+/// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
+/// serves, and anything else is the digest the wire will pin or the reason it is not one.
+/// [`Pin::parse`] stays the authority the wire uses, so a value that passes here cannot fail
+/// after a code is spent.
+pub fn typed_pin(text: &str) -> Result<Option<Pin>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Pin::parse(trimmed).map(Some)
 }
 
 /// The link: the paired desktop's address and token, the queue in flight, and the last run's
@@ -111,8 +126,10 @@ impl DesktopLink {
     }
 
     /// Try to pair: trade the code the desktop printed for a scoped token, on the worker
-    /// thread. Poll [`DesktopLink::poll_pair`] until it answers.
-    pub fn pair(&mut self, host: &str, port: u16, code: &str) {
+    /// thread. `pin` is the fingerprint the form carried — `None` is the plain link, and
+    /// `Some` makes the attempt TLS-only before the code is written. Poll
+    /// [`DesktopLink::poll_pair`] until it answers.
+    pub fn pair(&mut self, host: &str, port: u16, code: &str, pin: Option<Pin>) {
         if self.queue.as_ref().is_some_and(|queue| queue.report().running) || self.pairing.is_some() {
             return;
         }
@@ -120,7 +137,6 @@ impl DesktopLink {
         let worker = answer.clone();
         let address = host.to_owned();
         let worker_host = address.clone();
-        let pin = self.pin;
         let code = code.to_owned();
         let spawned = std::thread::Builder::new().name("sortlens-pair".into()).spawn(move || {
             let mut client = Client::new(Wire::new(format!("{worker_host}:{port}"), pin));
@@ -147,6 +163,7 @@ impl DesktopLink {
             host: address,
             port,
             answer,
+            pin,
         });
     }
 
@@ -161,6 +178,7 @@ impl DesktopLink {
         let answer = attempt.answer.lock().ok()?.take()?;
         let host = attempt.host.clone();
         let port = attempt.port;
+        let pin = attempt.pin;
         self.pairing = None;
         if let Ok((token, device)) = &answer {
             // The token and the address it belongs to land together: a settings file with one and
@@ -169,6 +187,10 @@ impl DesktopLink {
             self.port = port;
             self.token = Some(token.clone());
             self.device = device.clone();
+            // The wire that carried the token is the one the link keeps: a pairing without a
+            // fingerprint clears an old pin, so an unpaired-then-paired link is never vouched
+            // for by a digest the desktop just did not present.
+            self.pin = pin;
             self.last = None;
             // The pairing's own answer is now the truth about this address; the check's
             // sentence would only contradict it.
@@ -187,15 +209,15 @@ impl DesktopLink {
     /// worker thread. Run before a code is spent, because a wrong address fails the pairing
     /// after it and says nothing better. Poll [`DesktopLink::poll_test`] for the sentence;
     /// nothing is stored either way, and a pairing, a send or another test in flight
-    /// answers nothing rather than piling threads on the same server.
-    pub fn test(&mut self, host: &str, port: u16) {
+    /// answers nothing rather than piling threads on the same server. `pin` is the typed
+    /// fingerprint, so a `--tls` desktop is asked over the wire it actually serves.
+    pub fn test(&mut self, host: &str, port: u16, pin: Option<Pin>) {
         if self.pairing.is_some() || self.queue.as_ref().is_some_and(|queue| queue.report().running) || self.check.is_some() {
             return;
         }
         let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
         let worker = answer.clone();
         let addr = format!("{host}:{port}");
-        let pin = self.pin;
         let spawned = std::thread::Builder::new().name("sortlens-check".into()).spawn(move || {
             let mut client = Client::new(Wire::new(addr, pin));
             let result = client.health().map(|_| ()).map_err(|error| error.to_string());
@@ -492,8 +514,9 @@ mod tests {
         });
         let (host, port) = addr.rsplit_once(':').expect("an address with a port");
         let port: u16 = port.parse().expect("a port number");
+        let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
         let mut link = DesktopLink::open("", 0, "", "");
-        link.pair(host, port, "111111");
+        link.pair(host, port, "111111", Some(pin));
         let mut answer = None;
         for _ in 0..20_000 {
             if let Some(result) = link.poll_pair() {
@@ -506,6 +529,7 @@ mod tests {
         let answer = answer.expect("the pairing attempt answers");
         assert!(answer.is_err(), "a closed connection pairs nothing");
         assert!(!link.surface().paired, "a failed pairing leaves the link unpaired");
+        assert_eq!(link.pin(), None, "a digest nothing vouched for is not adopted");
         assert!(!link.pairing(), "an answer in hand ends the attempt, whatever it says");
         assert!(link.poll_pair().is_none(), "the answer is read once, not twice");
     }
@@ -519,6 +543,90 @@ mod tests {
         assert_eq!(link.pin(), Some(pin));
         link.forget();
         assert_eq!(link.pin(), None);
+    }
+
+    /// The form's fingerprint is the wire's pin: an empty field is the plain link, the server's
+    /// printed line and the bare hex are the same digest, and anything else is the reason the
+    /// wire would refuse it — said before a pairing code is spent.
+    #[test]
+    fn the_typed_fingerprint_is_the_wire_pin_or_the_reason_it_is_not() {
+        let printed = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let pin = Pin::parse(printed).expect("the printed digest parses");
+        assert_eq!(typed_pin(""), Ok(None), "an empty field is the plain link");
+        assert_eq!(typed_pin("   "), Ok(None), "whitespace alone is no fingerprint");
+        assert_eq!(typed_pin(&format!(" {printed} ")), Ok(Some(pin)), "the printed line is the digest");
+        let bare = printed.strip_prefix("sha256:").expect("the digest's digits").to_uppercase();
+        assert_eq!(
+            typed_pin(&bare),
+            Ok(Some(pin)),
+            "a digest copied without its prefix, in either case, is the same pin"
+        );
+        let short = typed_pin("sha256:0011").expect_err("a short digest is not a pin");
+        assert!(short.contains("64"), "the reason names the length: {short}");
+        let not_hex = typed_pin(&"z".repeat(64)).expect_err("non-hex digits are not a pin");
+        assert!(not_hex.contains("hexadecimal"), "the reason names the digits: {not_hex}");
+    }
+
+    /// The typed fingerprint is not a decoration: with one, the attempt's first bytes are a TLS
+    /// handshake; without one, the same attempt writes an HTTP request. A listener that records
+    /// only the first byte tells the two wires apart, and closing the connection ends the
+    /// attempt without a desktop to answer it.
+    #[test]
+    fn a_typed_fingerprint_puts_tls_on_the_wires_first_byte() {
+        fn first_byte(pin: Option<Pin>) -> u8 {
+            use std::io::Read as _;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listening port");
+            let addr = listener.local_addr().expect("local addr");
+            let seen = Arc::new(Mutex::new(None::<u8>));
+            let worker = seen.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("a pairing client connects");
+                let mut byte = [0u8; 1];
+                if stream.read(&mut byte).is_ok() {
+                    *worker.lock().expect("the slot") = Some(byte[0]);
+                }
+            });
+            let mut link = DesktopLink::open("", 0, "", "");
+            link.pair(&addr.ip().to_string(), addr.port(), "448821", pin);
+            server.join().expect("the listener finishes");
+            for _ in 0..20_000 {
+                if link.poll_pair().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            seen.lock().expect("the slot").expect("the wire's first byte")
+        }
+
+        let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
+        assert_eq!(
+            first_byte(Some(pin)),
+            0x16,
+            "the typed fingerprint makes the first record a TLS handshake"
+        );
+        assert_eq!(
+            first_byte(None),
+            b'P',
+            "an empty fingerprint leaves the plain POST the unpaired wire serves"
+        );
+    }
+
+    /// The typed pin is kept only beside the token it carried: a pairing's answer adopts it, so
+    /// the next launch reopens on the same wire.
+    #[test]
+    fn a_paired_fingerprint_lands_beside_the_token() {
+        let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
+        let mut link = DesktopLink::open("192.168.1.10", 52_114, "", "");
+        link.pairing = Some(PairAttempt {
+            host: "192.168.1.10".to_owned(),
+            port: 52_114,
+            answer: Arc::new(Mutex::new(Some(Ok(("tok-tls".to_owned(), "phone".to_owned()))))),
+            pin: Some(pin),
+        });
+        let (token, device) = link.poll_pair().expect("the answer lands").expect("the answer pairs");
+        assert_eq!((token.as_str(), device.as_str()), ("tok-tls", "phone"));
+        assert_eq!(link.pin(), Some(pin), "the digest that carried the token is kept with the token");
+        assert_eq!(link.config(), ("192.168.1.10", 52_114, "tok-tls", "phone"));
     }
 
     /// A server that pairs one client: it reads the request head and answers with a token and
@@ -565,7 +673,7 @@ mod tests {
     fn a_pairing_answer_keeps_the_address_it_paired_with() {
         let (addr, server) = fake_pair_server("tok-9", "Ian's phone");
         let mut link = DesktopLink::open("", 0, "", "");
-        link.pair(&addr.ip().to_string(), addr.port(), "448821");
+        link.pair(&addr.ip().to_string(), addr.port(), "448821", None);
         assert!(link.pairing(), "the attempt is in flight");
         let mut answer = None;
         for _ in 0..20_000 {
@@ -763,7 +871,7 @@ mod tests {
         let host = addr.ip().to_string();
         let mut link = DesktopLink::open("", 0, "", "");
         assert!(!link.surface().paired, "the test begins from an unpaired link");
-        link.test(&host, addr.port());
+        link.test(&host, addr.port(), None);
         assert!(link.checking(), "the test is in flight");
         let surface = link.surface();
         assert!(surface.checking, "the surface says the test is running");
@@ -783,7 +891,7 @@ mod tests {
     fn a_desktop_that_answers_nothing_says_so() {
         // Port 1 on loopback is refused; nothing else may be listening there.
         let mut link = DesktopLink::open("", 0, "", "");
-        link.test("127.0.0.1", 1);
+        link.test("127.0.0.1", 1, None);
         let sentence = wait_test(&mut link).expect("the test answers");
         assert!(sentence.starts_with("No answer from 127.0.0.1:1: "), "{sentence}");
         assert!(link.surface().check.as_deref().is_some_and(|s| s.starts_with("No answer from")));
@@ -796,9 +904,9 @@ mod tests {
     fn a_test_does_not_pile_onto_a_pairing_in_flight() {
         let (addr, _server) = fake_pair_server("tok-9", "Ian's phone");
         let mut link = DesktopLink::open("", 0, "", "");
-        link.pair(&addr.ip().to_string(), addr.port(), "448821");
+        link.pair(&addr.ip().to_string(), addr.port(), "448821", None);
         assert!(link.pairing(), "the pairing is in flight");
-        link.test("127.0.0.1", 1);
+        link.test("127.0.0.1", 1, None);
         assert!(!link.checking(), "the test answers nothing while a pairing runs");
         // The pairing itself still lands and is taken, so the fake server's thread finishes.
         for _ in 0..20_000 {

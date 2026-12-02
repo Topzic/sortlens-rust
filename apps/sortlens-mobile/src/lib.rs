@@ -733,16 +733,27 @@ impl App {
                 }
                 Err(error) => self.ui.notice(error.to_string()),
             },
-            Action::SendPair { host, port, code } => {
-                self.link.pair(&host, port, &code);
-                self.ui.notice(i18n::tr("Pairing with the desktop…"));
-            }
-            Action::SendTest { host, port } => {
-                self.link.test(&host, port);
-                let port = port.to_string();
-                self.ui
-                    .notice(i18n::fmt("Testing {host}:{port}…", &[("host", &host), ("port", &port)]));
-            }
+            Action::SendPair {
+                host,
+                port,
+                code,
+                fingerprint,
+            } => match send::typed_pin(&fingerprint) {
+                Ok(pin) => {
+                    self.link.pair(&host, port, &code, pin);
+                    self.ui.notice(i18n::tr("Pairing with the desktop…"));
+                }
+                Err(reason) => self.ui.notice(fingerprint_reason(&reason)),
+            },
+            Action::SendTest { host, port, fingerprint } => match send::typed_pin(&fingerprint) {
+                Ok(pin) => {
+                    self.link.test(&host, port, pin);
+                    let port = port.to_string();
+                    self.ui
+                        .notice(i18n::fmt("Testing {host}:{port}…", &[("host", &host), ("port", &port)]));
+                }
+                Err(reason) => self.ui.notice(fingerprint_reason(&reason)),
+            },
             Action::SendForget => {
                 self.link.forget();
                 self.save_link();
@@ -858,6 +869,13 @@ impl eframe::App for App {
         let _ = self.engine.close();
         let _ = self.store.flush();
     }
+}
+
+/// The sentence a fingerprint the wire cannot use gets, in the reader's language. The reason
+/// comes from the wire's own parser, so a person is told what is wrong with the digits they
+/// pasted rather than only that pairing failed.
+fn fingerprint_reason(reason: &str) -> String {
+    i18n::fmt("That fingerprint is not a SHA-256 digest: {reason}", &[("reason", reason)])
 }
 
 impl App {
@@ -1131,6 +1149,7 @@ mod tests {
             "{n} photo(s) have something to suggest",
             "Paired with the desktop as {device}",
             "Pairing failed: {reason}",
+            "That fingerprint is not a SHA-256 digest: {reason}",
             "Nothing was sent",
             "Sent {n} photo(s): {kept} kept, {removed} to remove",
             "; {n} failed: {reason}",

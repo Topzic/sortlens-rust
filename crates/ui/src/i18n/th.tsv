@@ -52,6 +52,10 @@
 	Forget this desktop	ลืมเดสก์ท็อปนี้
 	Desktop address	ที่อยู่เดสก์ท็อป
 	Port	พอร์ต
+	Fingerprint	ลายนิ้วมือ
+	Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused	ไม่บังคับ: วางบรรทัด `sha256:…` ที่เดสก์ท็อปแสดง หากมี การเชื่อมต่อจะถูกเข้ารหัสและใบรับรองอื่นจะถูกปฏิเสธ
+	A fingerprint is 64 hexadecimal digits, after an optional `sha256:`	ลายนิ้วมือคือเลขฐานสิบหก 64 หลัก ตามด้วย `sha256:` ที่ไม่บังคับ
+	That fingerprint is not a SHA-256 digest: {reason}	ลายนิ้วมือนั้นไม่ใช่แฮช SHA-256: {reason}
 	Pairing code	รหัสจับคู่
 	Pair	จับคู่
 	Test connection	ทดสอบการเชื่อมต่อ
