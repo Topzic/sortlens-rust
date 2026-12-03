@@ -1288,3 +1288,9 @@
 	Album actions	アルバムの操作
 	Delete Album	アルバムを削除
 	From Library, tap Select, choose photos, then Collection to put them here.	ライブラリで「選択」をタップし、写真を選んでから「コレクション」でここに追加します。
+	Restore All	すべて復元
+	Delete All	すべて削除
+	Restore all {n} photo to your library?	{n} 枚の写真をライブラリに戻しますか？
+	Restore all {n} photos to your library?	{n} 枚の写真をすべてライブラリに戻しますか？
+	The photos stay on disk; this only clears their reject flag.	写真はディスクに残り、却下の印だけが消えます。
+	Delete all rejects?	却下した写真をすべて削除しますか？

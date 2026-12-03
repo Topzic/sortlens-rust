@@ -1288,3 +1288,9 @@
 	Album actions	إجراءات الألبوم
 	Delete Album	حذف الألبوم
 	From Library, tap Select, choose photos, then Collection to put them here.	من «المكتبة»، انقر «تحديد»، اختر الصور، ثم «المجموعة» لإضافتها هنا.
+	Restore All	استعادة الكل
+	Delete All	حذف الكل
+	Restore all {n} photo to your library?	هل تريد استعادة الصورة {n} إلى مكتبتك؟
+	Restore all {n} photos to your library?	هل تريد استعادة الصور {n} إلى مكتبتك؟
+	The photos stay on disk; this only clears their reject flag.	تبقى الصور على القرص؛ يُلغى هنا وسم الاستبعاد فقط.
+	Delete all rejects?	هل تريد حذف كل المستبعدات؟

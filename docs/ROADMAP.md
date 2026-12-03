@@ -2367,12 +2367,42 @@ row is not tinted. Still open: the album hero's compressed header, `Show Map` (w
 collection-scoped places read), the recycle bin's `Restore All`/`Delete All` and a Maestro flow for the
 menu.
 
+**The phone's recycle bin restores and deletes all its rejects from its menu (2026-12-03):** the handoff
+passes `mode='recycle'` from the bin (`grid.tsx:852–853`) and `AlbumOverflowMenu` (85–107) swaps its album
+rows for `Restore All` (`arrow-undo-outline`) and the destructive `Delete All` (`trash-outline`), each
+disabled at zero; `restoreAll` (550–584) asks `Restore all {n} rejected photos to your library?` and
+chunks `batchSetFlag(ids,'unflagged')`, while `deleteAll` (587–620) asks `Permanently delete all {n}
+rejected photos from disk?` and chunks `batchDeleteImages`. The phone bin painted only the collection's
+rows, so there was no way to clear or delete its rejects. `phone_album_menu_page` (`crates/ui/src/shell.rs`)
+branches on `state.flag_filter == Some(Flag::Reject)`: the header is `Rejects` with
+`phone_album_count_text`, the rows are `Restore All` (`Icon::Undo`, 46 in `ALL`, over the new
+`assets/icons/undo.svg`) and `Delete All` (`Icon::Trash`), and `Share`/`Add photos`/`Delete Album` are
+withheld, while the grid keeps the ellipsis in the bin (the bin needs it, `grid.tsx:852–853`) and still
+withholds its play control. `Restore All` asks `restore_all_question(total)` with its one/other forms,
+says `The photos stay on disk; this only clears their reject flag.`, runs `Engine::flag(&phone_scope_ids(..),
+Flag::None)` and leaves `restored_notice(n)`; `Delete All` runs the run's own `delete_count`/
+`DeleteMode::ALL`/`changed_on_disk_warning` question over the whole scope and hands it to
+`Engine::delete_photos`, so the audit, the batch record, the Trash move or tag and the receipt are the cull
+pipeline's own and a refused batch keeps the question up. `dismiss_top_window` steps both questions back to
+`Actions`. The six rows (the two labels, both forms of the restore question, the delete question and the
+sentence) are in all six catalogues. Red first:
+`the_phones_recycle_bin_restores_and_deletes_all_its_rejects` failed on the bin's missing `Album actions`
+and then on the absent rows, and now walks the ellipsis, `Rejects`/`3 photos`, `Restore All` → cancel →
+confirm (`Restored 3 photo(s)`, page closed, rejects cleared), `Delete All` → `Tag only, move nothing` →
+`Delete` (`Deleted 3 photos`, a receipt, the files still on disk). Gates: `cargo test -p sortlens-ui --lib`
+(399 passed), `cargo fmt --all -- --check` and `cargo xtask ci` (exit 0); no device or simulator walk this
+tick. Known deviations: the questions ask `Restore all {n} photo(s) to your library?` and `Delete all
+rejects?` where the handoff names rejected photos, the receipt is the shell's `Restored {n} photo(s)`/
+`Deleted {n} photos` rather than the handoff's alert text, and `Delete All` offers the tag-only mode the
+reference lacks. Still open: the album hero's header, `Show Map` and the cover thumbnail.
+
 **The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
 `the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
 headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line
 ending first, and `the_release_workflow_reads_with_windows_line_endings` failed on the unnormalised reader and
 passes now. The `deny` job's yanked `pin-project-lite 0.2.18` landed in the entry above; the remaining red
 is the on-device/simulator pass.
+
   **The device bundle installs (2026-11-30):** `cargo xtask ios device` now asks cargo for the iOS static
   library only (`cargo rustc --crate-type staticlib`), so the Android dylib's Keychain symbols no longer
   fail the link; the signed bundle installs on the paired iPhone with `devicectl`, and its first launch

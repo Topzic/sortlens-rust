@@ -1287,3 +1287,9 @@
 	Album actions	Thao tác trên album
 	Delete Album	Xóa album
 	From Library, tap Select, choose photos, then Collection to put them here.	Từ Thư viện, nhấn Chọn, chọn ảnh, rồi nhấn Bộ sưu tập để đưa chúng vào đây.
+	Restore All	Khôi phục tất cả
+	Delete All	Xóa tất cả
+	Restore all {n} photo to your library?	Khôi phục {n} ảnh về thư viện?
+	Restore all {n} photos to your library?	Khôi phục tất cả {n} ảnh về thư viện?
+	The photos stay on disk; this only clears their reject flag.	Ảnh vẫn nằm trên đĩa; chỉ dấu loại bị xóa.
+	Delete all rejects?	Xóa tất cả ảnh loại?

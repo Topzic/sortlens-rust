@@ -1289,3 +1289,9 @@
 	Album actions	การทำงานของอัลบั้ม
 	Delete Album	ลบอัลบั้ม
 	From Library, tap Select, choose photos, then Collection to put them here.	จากคลังภาพ แตะเลือก เลือกภาพ แล้วแตะคอลเลกชันเพื่อใส่ไว้ที่นี่
+	Restore All	คืนค่าทั้งหมด
+	Delete All	ลบทั้งหมด
+	Restore all {n} photo to your library?	คืนรูป {n} รูปกลับเข้าคลังภาพหรือไม่
+	Restore all {n} photos to your library?	คืนรูปทั้ง {n} รูปกลับเข้าคลังภาพหรือไม่
+	The photos stay on disk; this only clears their reject flag.	รูปภาพยังอยู่บนดิสก์ และจะล้างเฉพาะเครื่องหมายที่ตัดออก
+	Delete all rejects?	ลบรูปที่ตัดออกทั้งหมดหรือไม่

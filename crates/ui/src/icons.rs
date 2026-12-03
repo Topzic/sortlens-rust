@@ -68,6 +68,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("star", include_bytes!("../../../assets/icons/star.svg")),
     ("tag", include_bytes!("../../../assets/icons/tag.svg")),
     ("trash", include_bytes!("../../../assets/icons/trash.svg")),
+    ("undo", include_bytes!("../../../assets/icons/undo.svg")),
     ("wand", include_bytes!("../../../assets/icons/wand.svg")),
     ("warning", include_bytes!("../../../assets/icons/warning.svg")),
     ("wave", include_bytes!("../../../assets/icons/wave.svg")),
@@ -90,6 +91,8 @@ pub enum Icon {
     Health,
     /// Recently deleted.
     Trash,
+    /// Put something back: the bin's `Restore All`.
+    Undo,
     /// The change log.
     History,
     /// Keyboard shortcuts.
@@ -170,7 +173,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
@@ -213,6 +216,7 @@ impl Icon {
         Self::Star,
         Self::Tag,
         Self::Trash,
+        Self::Undo,
         Self::Wand,
         Self::Warning,
         Self::Wave,
@@ -263,6 +267,7 @@ impl Icon {
             Self::Star => "star",
             Self::Tag => "tag",
             Self::Trash => "trash",
+            Self::Undo => "undo",
             Self::Wand => "wand",
             Self::Warning => "warning",
             Self::Wave => "wave",

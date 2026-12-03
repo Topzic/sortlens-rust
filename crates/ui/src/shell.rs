@@ -1254,10 +1254,17 @@ pub enum PhoneSelectionPage {
 /// `Alert.alert` does before `api.deleteCollection`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneAlbumPage {
-    /// The scope's rows: `Share`, `Add photos` and, for a collection, `Delete Album`.
+    /// The scope's rows: `Share`, `Add photos` and, for a collection, `Delete Album`; in the
+    /// rejects bin only `Restore All` and `Delete All`.
     Actions,
     /// The question `Delete Album` asks before it removes the collection; the photos stay.
     Delete,
+    /// The question `Restore All` asks in the rejects bin before it clears every reject flag;
+    /// the photos stay on disk.
+    RestoreAll,
+    /// The question `Delete All` asks in the rejects bin: the count, the modes and the warning,
+    /// with one answer that runs the cull batch's executor over the whole scope.
+    DeleteAll,
 }
 
 /// Everything the shell remembers between frames.
@@ -2894,6 +2901,8 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
         state.phone_album_page = match page {
             PhoneAlbumPage::Actions => None,
             PhoneAlbumPage::Delete => Some(PhoneAlbumPage::Actions),
+            PhoneAlbumPage::RestoreAll => Some(PhoneAlbumPage::Actions),
+            PhoneAlbumPage::DeleteAll => Some(PhoneAlbumPage::Actions),
         };
         return true;
     }
@@ -3111,22 +3120,24 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                         }
                     }
                     // The handoff's grid chrome carries the slideshow's play control on its trailing
-                    // edge, beside the Select pill and its overflow (`grid.tsx:719`, 762–768): offered
+                    // edge, beside the Select pill and its overflow (`grid.tsx:719, 762–768`): offered
                     // while the grid holds photographs and the scope is not the rejects bin. A
                     // selection is the run's own chrome and returns above, so it cannot sit beside
                     // the play control.
-                    if grid_holds_photos && state.flag_filter != Some(Flag::Reject) {
-                        if glyph_button(ui, t, crate::icons::Icon::Play, tl!("Play slideshow"), false).clicked() {
-                            phone_play_slideshow(state, engine, ui.input(|input| input.time));
-                        }
-                        // The handoff's second glyph on that edge is the album's ellipsis (`grid.tsx:779–786`),
-                        // which opens `AlbumOverflowMenu` over the scope: its own share, the sentence that puts
-                        // photographs in it from the Library, and for a collection its delete. It sits beside the
-                        // play control only where the grid is a scope a menu can act on — not in the rejects bin,
-                        // whose own rows (Restore All, Delete All) are still open.
-                        if glyph_button(ui, t, crate::icons::Icon::Ellipsis, tl!("Album actions"), false).clicked() {
-                            state.phone_album_page = Some(PhoneAlbumPage::Actions);
-                        }
+                    if grid_holds_photos
+                        && state.flag_filter != Some(Flag::Reject)
+                        && glyph_button(ui, t, crate::icons::Icon::Play, tl!("Play slideshow"), false).clicked()
+                    {
+                        phone_play_slideshow(state, engine, ui.input(|input| input.time));
+                    }
+                    // The handoff's second glyph on that edge is the album's ellipsis (`grid.tsx:779–786`),
+                    // which opens `AlbumOverflowMenu` over the scope: its own share, the sentence that puts
+                    // photographs in it from the Library, and for a collection its delete. In the recycle
+                    // bin it opens the bin's own rows instead (`AlbumOverflowMenu.tsx:85–107`): Restore All
+                    // and Delete All, which the grid keeps the ellipsis for (`grid.tsx:852–853`) while it
+                    // withholds the play control. The page paints the rows the scope has.
+                    if grid_holds_photos && glyph_button(ui, t, crate::icons::Icon::Ellipsis, tl!("Album actions"), false).clicked() {
+                        state.phone_album_page = Some(PhoneAlbumPage::Actions);
                     }
                     // Every control from here on is a glyph with a name: the bar is what a person looks at
                     // while deciding about a photograph, so it carries no words a picture can carry. The
@@ -4587,6 +4598,32 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     }
 }
 
+/// The question Restore All asks in the rejects bin: the handoff's alert (grid.tsx:550-584)
+/// names the count and where the photos go back to.
+fn restore_all_question(count: usize) -> String {
+    let n = format_count(count as u64);
+    if count == 1 {
+        crate::i18n::fmt("Restore all {n} photo to your library?", &[("n", &n)])
+    } else {
+        crate::i18n::fmt("Restore all {n} photos to your library?", &[("n", &n)])
+    }
+}
+
+/// The receipt a restore raises, the same row the bin's own per-batch Restore leaves.
+fn restored_notice(count: usize) -> String {
+    crate::i18n::fmt("Restored {n} photo(s)", &[("n", &format_count(count as u64))])
+}
+
+/// Every photograph the grid's scope holds, bounded like every other whole-scope read.
+fn phone_scope_ids(state: &UiState, engine: &Engine) -> Vec<PhotoId> {
+    engine
+        .page(&state.filter(), state.sort, 0, MAX_RANGE)
+        .photos
+        .iter()
+        .map(|photo| photo.id)
+        .collect()
+}
+
 /// The card's own name over the phone's grid: the memory's title, the collection's or the
 /// folder's name, and the destination's word only when the grid is the whole library.
 fn phone_album_title(state: &UiState, engine: &Engine) -> String {
@@ -4622,13 +4659,14 @@ fn phone_album_count_text(count: usize) -> String {
 /// `grid.tsx` puts an ellipsis beside the play control (779–786) that opens
 /// `AlbumOverflowMenu` (`ios-app/src/components/AlbumOverflowMenu.tsx`): a header naming the
 /// album with its cover and count, then `Share`, `Add Photos` and `Show Map`, with
-/// `Delete Album` for a collection and `Restore All`/`Delete All` in the recycle bin. This page
-/// carries the rows the local engine backs today — `Share` hands the scope to the system's own
-/// sheet, `Add photos` repeats the handoff's sentence about the Library's Select-then-Collection
-/// road, and a collection's `Delete Album` asks one question before it runs the same
-/// [`delete_collections_now`] executor the multi-row menu uses, so the photos stay in the
-/// library and the receipt says how many collections went. `Show Map`, the recycle bin's two
-/// rows and the header's cover thumbnail are still open.
+/// `Delete Album` for a collection — and, when the grid is the recycle bin, `Restore All` and
+/// `Delete All` instead (85–107). This page carries the rows the local engine backs today:
+/// `Share` hands the scope to the system's own sheet, `Add photos` repeats the handoff's
+/// sentence about the Library's Select-then-Collection road, a collection's `Delete Album`
+/// asks one question before it runs the same [`delete_collections_now`] executor the
+/// multi-row menu uses, and the bin's two rows each ask first: `Restore All` clears every
+/// reject flag through [`Engine::flag`], and `Delete All` runs the cull batch's executor over
+/// the whole scope. `Show Map` and the header's cover thumbnail are still open.
 ///
 /// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open
 /// flag and a page cannot close itself from inside its own body.
@@ -4641,21 +4679,52 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
         return;
     };
     // The handoff's menu belongs to a scope with photographs in it, and the grid offers its
-    // ellipsis only there: a scope that empties under the page — a delete, a rescan — closes it.
+    // ellipsis only there: a scope that empties under the page — a delete, a restore, a
+    // rescan — closes it.
     let total = engine.count(&state.filter());
     if total == 0 {
         state.phone_album_page = None;
         return;
     }
-    let title = phone_album_title(state, engine);
+    // A collection's menu and the rejects bin's are one page with two sets of rows: the handoff
+    // passes mode='recycle' from the bin (grid.tsx:852-853) and AlbumOverflowMenu.tsx (85-107)
+    // swaps the album's share, add and delete for the bin's two, each asking its own question
+    // (grid.tsx:550-626). The scope is the bin when the grid is flagged to rejects — the same
+    // test the run's own page makes for Restore.
+    let recycle = state.flag_filter == Some(Flag::Reject);
+    let title = if recycle {
+        flag_filter_word(Some(Flag::Reject))
+    } else {
+        phone_album_title(state, engine)
+    };
     let mut open = true;
     let mut close = false;
     let mut ask_delete = false;
     let mut delete = false;
     let mut cancelled = false;
+    let mut back = false;
     let mut note = None;
     let mut share = false;
+    let mut ask_restore_all = false;
+    let mut ask_delete_all = false;
+    let mut restore_all = false;
+    let mut delete_all = false;
     match step {
+        PhoneAlbumPage::Actions if recycle => {
+            dialog_page(ui, t, &title, "phone_album_actions", &mut open, |ui| {
+                hint(ui, t, &phone_album_count_text(total));
+                ui.add_space(10.0);
+                // The handoff's bin rows (AlbumOverflowMenu.tsx:87-106): Restore All on its own row,
+                // a divider, then the destructive Delete All.
+                if nav_row(ui, t, crate::icons::Icon::Undo, tl!("Restore All"), "", false).clicked() {
+                    ask_restore_all = true;
+                }
+                ui.add_space(6.0);
+                if nav_row(ui, t, crate::icons::Icon::Trash, tl!("Delete All"), "", false).clicked() {
+                    ask_delete_all = true;
+                }
+            });
+        }
         PhoneAlbumPage::Actions => {
             dialog_page(ui, t, &title, "phone_album_actions", &mut open, |ui| {
                 hint(ui, t, &phone_album_count_text(total));
@@ -4665,8 +4734,8 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
                 }
                 ui.add_space(6.0);
                 if nav_row(ui, t, crate::icons::Icon::FolderPlus, tl!("Add photos"), "", false).clicked() {
-                    // The handoff's `Add Photos` row only explains the road: a library photo
-                    // joins a collection from the Library's own Select, not from inside it.
+                    // The handoff's Add Photos row only explains the road: a library photo joins a
+                    // collection from the Library's own Select, not from inside it.
                     note = Some(tl!("From Library, tap Select, choose photos, then Collection to put them here.").to_owned());
                 }
                 if state.collection_filter.is_some() {
@@ -4708,9 +4777,9 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
                 // notice follow from one answer, and the grid's scope stands down with it.
                 delete_collections_now(state, engine, &[collection.id]);
                 state.phone_album_page = None;
-                // The handoff's `router.back()` lands where the album was opened from; the
-                // phone's grid is scoped by the collection that just left, so Albums is the
-                // honest place to stand rather than an empty grid.
+                // The handoff's router.back() lands where the album was opened from; the phone's
+                // grid is scoped by the collection that just left, so Albums is the honest place
+                // to stand rather than an empty grid.
                 state.phone_albums = true;
                 return;
             }
@@ -4719,21 +4788,100 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
                 return;
             }
         }
+        PhoneAlbumPage::RestoreAll => {
+            dialog_page(ui, t, &restore_all_question(total), "phone_album_restore_all", &mut open, |ui| {
+                // The handoff's alert promises what a restore never does
+                // (AlbumOverflowMenu.tsx:552-554): the reject flag comes off and nothing moves on disk.
+                ui.label(RichText::new(phone_album_count_text(total)).size(13.0).strong());
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tl!("The photos stay on disk; this only clears their reject flag."))
+                        .size(10.5)
+                        .color(t.text_faint),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new(RichText::new(tl!("Restore All")).size(12.0))).clicked() {
+                        restore_all = true;
+                    }
+                    if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+                        back = true;
+                    }
+                });
+            });
+        }
+        PhoneAlbumPage::DeleteAll => {
+            dialog_page(ui, t, tl!("Delete all rejects?"), "phone_album_delete_all", &mut open, |ui| {
+                ui.label(RichText::new(delete_count(total)).size(13.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tl!("What happens to them")).size(11.0).color(t.text_muted));
+                for mode in DeleteMode::ALL {
+                    if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
+                        state.delete_mode = mode;
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new(RichText::new(tl!("Delete")).size(12.0))).clicked() {
+                        delete_all = true;
+                    }
+                    if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+                        back = true;
+                    }
+                });
+            });
+        }
+    }
+    if ask_restore_all {
+        state.phone_album_page = Some(PhoneAlbumPage::RestoreAll);
+        return;
+    }
+    if ask_delete_all {
+        state.phone_album_page = Some(PhoneAlbumPage::DeleteAll);
+        return;
+    }
+    if back {
+        state.phone_album_page = Some(PhoneAlbumPage::Actions);
+        return;
+    }
+    if restore_all {
+        // The handoff's restoreAll (grid.tsx:550-584) clears the reject flag on every frame the
+        // bin scoped, through the cull batch's own flag write, and receives the count it lifted.
+        let ids = phone_scope_ids(state, engine);
+        match engine.flag(&ids, Flag::None) {
+            Ok(count) => state.notice(restored_notice(count)),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
+        state.phone_album_page = None;
+        return;
+    }
+    if delete_all {
+        // The handoff's deleteAll (grid.tsx:587-620) runs the same batch delete the run's own
+        // Delete does, over every frame in the bin: the audit, the batch record and the receipt
+        // follow from one answer, and a refused batch keeps the question up.
+        let ids = phone_scope_ids(state, engine);
+        match engine.delete_photos(&ids, state.delete_mode.mode()) {
+            Ok(report) => {
+                state.notice(delete_notice(report.applied.len(), report.failed.len()));
+                state.phone_album_page = None;
+            }
+            Err(error) => {
+                state.notice_problem(error.to_string());
+                state.phone_album_page = Some(PhoneAlbumPage::DeleteAll);
+            }
+        }
+        return;
     }
     if ask_delete {
         state.phone_album_page = Some(PhoneAlbumPage::Delete);
         return;
     }
     if share {
-        // The same door the run's own `Share` row uses: the whole scope goes to the system's
-        // sheet, and the menu closes behind it.
-        let ids: Vec<PhotoId> = engine
-            .page(&state.filter(), state.sort, 0, MAX_RANGE)
-            .photos
-            .iter()
-            .map(|photo| photo.id)
-            .collect();
-        actions.push(Action::SharePhotos(ids));
+        // The same door the run's own Share row uses: the whole scope goes to the system's sheet,
+        // and the menu closes behind it.
+        actions.push(Action::SharePhotos(phone_scope_ids(state, engine)));
         close = true;
     }
     if let Some(note) = note {
@@ -4743,6 +4891,7 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
         state.phone_album_page = None;
     }
 }
+
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
 fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32, actions: &mut Vec<Action>) {
     let selected = tab.selected(state);
@@ -42694,6 +42843,143 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The handoff's recycle mode: `grid.tsx` keeps the album ellipsis in the bin (779–786), and
+    /// `AlbumOverflowMenu.tsx` (85–107) titles the page with the bin and offers `Restore All` and
+    /// `Delete All` there, each asking its own question first (550–626). The phone's grid drew no
+    /// ellipsis in the rejects scope, so the bin's two rows were unreachable: the only way to put a
+    /// rejected photo back was to tick it and open the run's own page one frame at a time. This test
+    /// walks the bin's page: the two rows and none of an album's, `Restore All` asking before it
+    /// clears every reject flag, a `Cancel` stepping back with the bin intact, and `Delete All`
+    /// asking with the count, the modes and the warning before its answer runs the cull batch's
+    /// executor.
+    #[test]
+    fn the_phones_recycle_bin_restores_and_deletes_all_its_rejects() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-recycle-actions");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        engine.flag(&ids, Flag::Reject).expect("reject all three");
+        state.flag_filter = Some(Flag::Reject);
+        let rejects = Filter {
+            flag: Some(Flag::Reject),
+            ..Filter::default()
+        };
+        assert_eq!(engine.count(&rejects), 3, "the bin holds them");
+
+        // The bin keeps the menu and drops the play control: a rejected frame is not a slideshow.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            spoken_node(&grid, "Album actions").is_some(),
+            "the rejects bin carries the menu: {:?}",
+            spoken_labels(&grid)
+        );
+        assert!(
+            spoken_node(&grid, "Play slideshow").is_none(),
+            "a rejects bin offers no slideshow: {:?}",
+            spoken_labels(&grid)
+        );
+
+        // The page wears the bin's own name and count, and its two rows are the bin's.
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&grid, "Album actions"));
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions), "the tap opens the menu");
+        let spoken = spoken_labels(&menu).iter().map(|label| label.trim().to_owned()).collect::<Vec<_>>();
+        for label in ["Rejects", "3 photos", "Restore All", "Delete All"] {
+            assert!(spoken.iter().any(|said| said == label), "the bin's page names {label}: {spoken:?}");
+        }
+        for label in ["Share", "Add photos", "Delete Album"] {
+            assert!(
+                !spoken.iter().any(|said| said == label),
+                "an album's rows stay on an album's page, not the bin's: {spoken:?}"
+            );
+        }
+
+        // `Restore All` asks the handoff's question first, and a Cancel leaves every reject flagged.
+        let (question, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Restore All"));
+        assert_eq!(
+            state.phone_album_page,
+            Some(PhoneAlbumPage::RestoreAll),
+            "the row asks before it restores"
+        );
+        for label in [
+            "Restore all 3 photos to your library?",
+            "The photos stay on disk; this only clears their reject flag.",
+        ] {
+            assert!(says(&question, label), "the question says {label}: {:?}", spoken_labels(&question));
+        }
+        let (back, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&question, "Cancel"));
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions), "Cancel keeps the menu");
+        assert_eq!(engine.count(&rejects), 3, "and every reject: the question restored nothing");
+
+        // The answer restores them all, and the emptied bin stands the page down.
+        let (asked, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&back, "Restore All"));
+        let (done, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&asked, "Restore All"));
+        assert_eq!(engine.count(&rejects), 0, "every rejected photo is back in the library");
+        assert_eq!(engine.stats().total, 3, "and not one of them left the library");
+        assert_eq!(state.phone_album_page, None, "the bin's page closes over the emptied scope");
+        assert_eq!(
+            state.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some(restored_notice(3).as_str()),
+            "the receipt counts what came back"
+        );
+        assert!(says(&done, "Library"), "the grid's bar is back: {:?}", spoken_labels(&done));
+
+        // The other row: a fresh set of rejects, and `Delete All` asks with the count and the modes.
+        engine.flag(&ids, Flag::Reject).expect("reject three again");
+        let (again, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&again, "Album actions"));
+        let (delete_all, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Delete All"));
+        assert_eq!(
+            state.phone_album_page,
+            Some(PhoneAlbumPage::DeleteAll),
+            "the row asks before it deletes"
+        );
+        for label in ["Delete all rejects?", "3 photo(s)", "Move to the Trash", "Tag only, move nothing"] {
+            assert!(
+                says(&delete_all, label),
+                "the question carries {label}: {:?}",
+                spoken_labels(&delete_all)
+            );
+        }
+
+        // `Tag only, move nothing` runs the executor without moving the fixtures into this machine's
+        // own Trash: the record lands in the bin and every file stays on disk.
+        let (tagged, _) = phone_click(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            middle(&delete_all, "Tag only, move nothing"),
+        );
+        let (deleted, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&tagged, "Delete"));
+        assert!(engine.receipt().is_some(), "the answer leaves the receipt the bin restores from");
+        assert_eq!(state.phone_album_page, None, "the answer closes the bin's page");
+        assert_eq!(
+            state.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some(delete_notice(3, 0).as_str()),
+            "the receipt counts what went"
+        );
+        assert!(
+            says(&deleted, "Batch applied"),
+            "the receipt takes the screen: {:?}",
+            spoken_labels(&deleted)
+        );
+        let files: Vec<std::path::PathBuf> = ids
+            .iter()
+            .map(|id| {
+                let photo = engine.photo(*id).expect("photo");
+                std::path::Path::new(&photo.root).join(&photo.rel)
+            })
+            .collect();
+        assert!(files.iter().all(|path| path.exists()), "tag only moves nothing: {files:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The viewer's date-or-place line is the handoff's pill: a tap opens the Info sheet.
     ///
     /// Slice ten of decision 6. In viewer.tsx (1425–1457) the label sits inside a Pressable whose

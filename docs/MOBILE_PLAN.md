@@ -3502,7 +3502,39 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's grid opens its album's own menu and deletes a collection from it).**
+**Latest (2026-12-03, the phone's recycle bin restores all its rejects and deletes them from its menu).**
+`grid.tsx` passes `mode='recycle'` when the scope is the bin and `AlbumOverflowMenu` (85–107) swaps its
+album rows for `Restore All` (`arrow-undo-outline`) and the destructive `Delete All` (`trash-outline`),
+each disabled at zero; `restoreAll` (550–584) asks `Restore all {n} rejected photos to your library?` and
+chunks `batchSetFlag(ids,'unflagged')`, while `deleteAll` (587–620) asks `Permanently delete all {n}
+rejected photos from disk?` and chunks `batchDeleteImages`. The phone's bin menu painted only the
+collection's rows, so there was no way to clear or delete its rejects. `phone_album_menu_page`
+(`crates/ui/src/shell.rs`) now branches on `state.flag_filter == Some(Flag::Reject)`: the header is
+`Rejects` with `phone_album_count_text`, the rows are `Restore All` (`Icon::Undo`, 46 in `ALL`, over the
+new `assets/icons/undo.svg`) and `Delete All` (`Icon::Trash`), and `Share`/`Add photos`/`Delete Album` are
+withheld; the grid keeps its ellipsis in the bin (the bin needs it, `grid.tsx:852–853`) and still withholds
+its play control. `Restore All` asks `restore_all_question(total)` (`Restore all {n} photo(s) to your
+library?` with its one/other forms), says `The photos stay on disk; this only clears their reject flag.`,
+then runs `Engine::flag(&phone_scope_ids(..), Flag::None)` — the cull batch's own write — and leaves
+`restored_notice(n)`; `Delete All` runs the same `delete_count` / `DeleteMode::ALL` /
+`changed_on_disk_warning` question as the run's Delete over the whole scope and hands it to
+`Engine::delete_photos`, so the audit, the batch record, the Trash move or tag and the receipt are the cull
+pipeline's own and a refused batch keeps the question up. `dismiss_top_window` steps both questions back to
+`Actions` before closing. The six catalogue rows (the two labels, both forms of the restore question, the
+delete question and the sentence) are in all six catalogues. Red first:
+`the_phones_recycle_bin_restores_and_deletes_all_its_rejects` failed on the bin's missing `Album actions`
+and then on the absent rows, and now walks ellipsis → `Rejects`/`3 photos` → `Restore All` → the question
+→ cancel → confirm (`Restored 3 photo(s)`, the page closed, the rejects cleared) → `Delete All` → `Tag
+only, move nothing` → `Delete` (`Deleted 3 photos`, a receipt, the files still on disk), with the grid's
+play control withheld throughout. Gates: `cargo test -p sortlens-ui --lib` (399 passed), `cargo fmt --all
+-- --check` and `cargo xtask ci` (exit 0); no device or simulator walk this tick. Known deviations: the
+restore question reads `Restore all {n} photo(s) to your library?` and the delete question `Delete all
+rejects?` where the handoff names rejected photos, the receipt is the shell's `Restored {n} photo(s)`/
+`Deleted {n} photos` rather than the handoff's alert text, and `Delete All` offers the tag-only mode the
+reference lacks. Still open: the album hero's header, `Show Map` and the cover thumbnail. The previous
+entry follows.
+
+**Previous (2026-12-03, the phone's grid opens its album's own menu and deletes a collection from it).**
 `grid.tsx` gives the chrome's trailing edge a second glyph beside the play control (779–786, drawn while
 `!selectionMode`) whose press opens `AlbumOverflowMenu` (`src/components/AlbumOverflowMenu.tsx`): a header
 naming the album with its count, then the rows `Share`, `Add Photos` and `Show Map`, with a destructive
