@@ -2287,6 +2287,24 @@ the dropped count, and now walks feed → card → grid → back → feed → ca
 and `cargo fmt --all -- --check`; simulator, the physical phones and the remaining M5 chrome (the grid's
 slideshow play button and overflow menu, the album hero's compressed header) stay next.
 
+**The phone's Collections header makes a set of its own (2026-12-03):** `(tabs)/albums.tsx` (267–290) puts
+`+ New Collection` in the Collections section and asks for the name before anything exists, under
+"Collections group photos that are already in your library." with `Cancel`/`Create`, then opens `/grid`
+on the new collection; the phone's page had the list but no way to add to it. `albums_page_body`
+(`crates/ui/src/shell.rs`) now paints the row `+ New Collection…` between the `Collections` heading and its
+rows, and the row's place becomes the form itself — a full-width field hinted `Name` that takes the caret,
+the handoff's sentence beneath it, and `Create`/`Cancel` reachable by name, with Enter as `Create`. The
+page's dispatch calls the same `Engine::create_collection` the desktop row calls, opens the new set's
+empty grid, says `Created {name}` and closes; an empty name is the engine's refusal `a collection needs a
+name` and leaves the form up. `Cancel` and Escape put the form away and keep the list, and any road off
+the page drops it. Both rows are in all six catalogues. Red first:
+`the_phones_albums_page_asks_for_a_name_and_creates_a_collection` failed on the creating frame still
+painting the page it was given (the grid is the next frame, so `Nothing matches these filters` was absent
+from a tree holding `Create`, `Cancel` and the handoff's sentence), then on the list row reading
+`Trips, 0` rather than `Trips, 0 photos`, and now walks row → form → refused empty `Create` → typed
+name → Enter → created and open → `Cancel` → Escape → Escape. Still server-only and M8's: `New Album`,
+`Upload` and `Auto-upload`.
+
 **The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
 `the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
 headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line

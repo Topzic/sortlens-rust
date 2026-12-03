@@ -200,7 +200,9 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `videocam`) calls it with `'video'`. Each `openBrowse` is the already-audited `/grid` route with
     `media_type` as its only browse parameter, so the section opens the server's grid, not a screen of
     its own. **Gaps,
-    explicit:** no People & Places row; no create/upload/auto-upload menu; local roots
+    explicit:** no People & Places row; only the create/upload/auto-upload menu's local half (its
+    `Collections` header `+ New Collection…` row landed 2026-12-03 over `Engine::create_collection`,
+    while `New Album`, `Upload` and `Auto-upload` are server-only and wait on M8); local roots
     and collections rather than the server's `RegisteredFolder`/`Collection`; every section reads the
     local catalog because the phone's server client is M8 work. The `Utilities` rows, the keyword chips
     and the media-type rows are ported over the local catalog's own questions, vocabulary and kinds (M5
@@ -3496,10 +3498,37 @@ run: `cargo xtask mobile android` (this Mac's NDK still lacks `aarch64-linux-and
 screenshots` (the known `⌘K` font-gap failure on this Mac, and the walk above is the simulator witness).
 Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc and `docs/ROADMAP.md`.
 
+**Progress (2026-12-03, M5's phone Collections header makes a set: `+ New Collection…` asks for the name in the page).** The finding is read from the handoff, not inferred: `(tabs)/albums.tsx` (267–290) puts `+ New Collection` in the Collections section, asks for the name with `Alert.prompt` under the sentence "Collections group photos that are already in your library." and `Cancel`/`Create` answers, and only then calls `api.createCollection` and opens `/grid` on the new `collection_id`. The phone's page had the list but no way to add to it, and the desktop's `+ New collection` row (`crates/ui/src/shell.rs`, `collection.new`) makes a default name and starts an inline rename, which on a phone would be a second page painted over the field. `albums_page_body` now paints, between the `Collections` heading and its rows, either the form or the row: the row `+ New Collection…` (`Icon::FolderPlus`) holds the form's place, so the field arrives under the thumb that lifted it and the page behind it does not move, and `UiState.phone_new_collection` holds the name while it is up. `new_collection_body` is the navigation row's field-plus-answers idiom: a full-width `TextEdit` hinted `Name` that takes the caret every frame, the handoff's sentence beneath it as a hint, and `Create`/`Cancel` buttons reachable by name in the accesskit tree; Enter is `Create`. `Create` hands `AlbumChoice::CreateCollection(name)` to the page's own dispatch after it has painted, which calls `Engine::create_collection` — the same engine call the desktop row makes — and on success stands every other scope down (`phone_memory`, root, folder, keyword, both searches), sets `collection_filter` with `Sort::Natural`, lands on `View::Library`, says `Created {name}` and closes the page; an empty name is the engine's own refusal `a collection needs a name`, announced as a problem and leaving the form up, where the handoff's alert also keeps its prompt. `Cancel` and Escape put the form away and leave the list where the person was standing (`dismiss_top_window` closes the form before the page), and any road off the page — a folder row, `Close`, a back gesture, a widening window — drops the form. `AlbumScope` became `AlbumChoice` because the page now carries answers as well as scopes. Both rows are in all six catalogues (`New Collection…`, `Collections group photos that are already in your library.`), and the empty-list sentence stays as a hint. Red first: `the_phones_albums_page_asks_for_a_name_and_creates_a_collection` failed on the creating frame still painting the page it was given (the grid is the next frame, so `Nothing matches these filters` was absent from a tree holding `Create`, `Cancel` and the handoff's sentence), then on the list row reading `Trips, 0` rather than `Trips, 0 photos`; it now walks row → form → empty `Create` refused → typed name → Enter → `Trips` created and open as an empty grid → the row listed → `Cancel` → Escape → Escape. Files: `crates/ui/src/shell.rs` and the six catalogues. Still M5's: the handoff's `New Album`, `Upload` and `Auto-upload` rows (server-only, after M8), the server's album and collection semantics, and the remaining M5 screens.
+
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the memory's grid carries the reference's pushed-route back).** `grid.tsx` tops a
+**Latest (2026-12-03, the phone's Collections header makes a set through the page's own name field).**
+`(tabs)/albums.tsx` (267–290) puts `+ New Collection` in the Collections section and asks for the name with
+`Alert.prompt` under "Collections group photos that are already in your library." with `Cancel`/`Create`,
+then calls `api.createCollection` and opens `/grid` on it; the phone's page had the list but no way to add
+to it, and the desktop's `+ New collection` row names one itself and starts an inline rename, which on a
+phone is a second page over the field. `albums_page_body` (`crates/ui/src/shell.rs`) now puts the row
+`+ New Collection…` (`Icon::FolderPlus`) between the `Collections` heading and its rows, and the row's
+place becomes `new_collection_body` — a full-width `Name` field that takes the caret, the handoff's
+sentence beneath it, and `Create`/`Cancel` reachable by name, with Enter as `Create` — while
+`UiState.phone_new_collection` holds the name. `Create` calls the same `Engine::create_collection` the
+desktop row calls, stands every other scope down and opens the new set's empty grid under `Sort::Natural`,
+says `Created {name}` and closes; an empty name is the engine's refusal `a collection needs a name` and
+keeps the form up; `Cancel` and Escape put it away, and any road off the page drops it. Both rows are in
+all six catalogues. Red first: `the_phones_albums_page_asks_for_a_name_and_creates_a_collection` failed on
+the creating frame still painting the page it was given (the grid is the next frame), then on the list row
+reading `Trips, 0` rather than `Trips, 0 photos`, and now walks row → form → refused empty `Create` →
+typed name → Enter → created and open → `Cancel` → Escape → Escape. Gates: `cargo test -p sortlens-ui
+--lib` (396 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all --
+--check`, `cargo xtask ci` (exit 0) and `cargo xtask deny` (exit 0, the lock is untouched). Not run:
+`cargo xtask mobile android` (no `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known
+`⌘K` font gap) and any device or simulator walk (both physical phones are `unavailable`; the booted
+iPhone 17's installed fixtures raise no memory yet). Next: the simulator interaction pass continued to For
+You itself and the remaining M5 chrome (the grid's play button and overflow, the album hero's compressed
+header); the server-only `New Album`, `Upload` and `Auto-upload` rows wait on M8.
+
+**Previous (2026-12-03): the memory's grid carries the reference's pushed-route back (M5).** `grid.tsx` tops a
 pushed grid with a back pill to the screen that pushed it (`back_title: 'For You'` from
 `(tabs)/for-you.tsx:255` and `router.back()` at 733–742); the phone's memory grid had only the bar and
 `All Photos`, both of which go back to the *library*. The header now paints `‹ For You` on a line of its

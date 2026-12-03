@@ -1660,6 +1660,12 @@ pub struct UiState {
     /// the reference app's own tab leads with. The phone keeps four destinations in its bar, so
     /// `More` opens this page and the page stands the shell down like every other phone page.
     pub phone_albums: bool,
+    /// The phone's `New Collection` form, while the Albums page holds it open: the name typed so far,
+    /// or `None` when no field is up. The handoff prompts for the name before the collection exists
+    /// (`(tabs)/albums.tsx` 267–290), and the desktop's default-name-then-rename would paint a
+    /// second page over the field, so the name is asked for in the page and the engine is called
+    /// once the form has one.
+    pub phone_new_collection: Option<String>,
     /// The memory the phone's grid is showing, when For You's memory card opened it.
     ///
     /// The handoff pushes `/grid` with the memory's ids, its title and its count
@@ -1920,6 +1926,7 @@ impl UiState {
             focus_search: false,
             phone_search: false,
             phone_albums: false,
+            phone_new_collection: None,
             phone_places: false,
             phone_map_cluster: None,
             phone_stats: false,
@@ -2381,6 +2388,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         // goes away rather than hiding a desktop behind a phone-only sheet.
         state.phone_search = false;
         state.phone_albums = false;
+        state.phone_new_collection = None;
         state.phone_places = false;
         state.phone_stats = false;
         state.phone_shelf = false;
@@ -2919,6 +2927,11 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.phone_places {
         state.phone_places = false;
+        return true;
+    }
+    // The Albums page's new-collection form is a state of that page rather than a page of its own,
+    // so back puts the form away first and leaves the list where the person was standing.
+    if state.phone_albums && state.phone_new_collection.take().is_some() {
         return true;
     }
     if state.phone_albums {
@@ -17329,17 +17342,24 @@ fn dialog_page(ui: &mut Ui, t: &Tokens, title: &str, salt: &str, open: &mut bool
     dialog_page_at(ui, t, title, salt, open, None, add_body);
 }
 
-/// What the Albums page opens: a folder the library indexes, a named collection over it, the grid
-/// scoped to a keyword or a media kind, or one of the library-wide tools.
+/// What the Albums page opens, or asks for: a folder the library indexes, a named collection over
+/// it, the grid scoped to a keyword or a media kind, one of the library-wide tools, or the
+/// new-collection form and its two answers.
 ///
 /// The choice is read after the page has painted, because a page cannot close itself from inside
 /// its own body: [`dialog_page`] owns the flag for the frame.
-enum AlbumScope {
+enum AlbumChoice {
     Folder(String, sortlens_engine::FolderMark),
     Collection(sortlens_engine::Collection),
     Keyword(String),
     MediaType(MediaKind),
     Tool(PhoneTool),
+    /// Open the page's own name field, empty: the handoff's `New Collection` prompt.
+    NewCollection,
+    /// Make the collection the field was given, and open it.
+    CreateCollection(String),
+    /// Put the name field away and leave the list where the person was standing.
+    CancelNewCollection,
 }
 
 /// The library-wide questions the Albums page's `Tools` section asks.
@@ -18041,7 +18061,7 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     });
     state.phone_albums = open;
     match chosen {
-        Some(AlbumScope::Folder(root, mark)) => {
+        Some(AlbumChoice::Folder(root, mark)) => {
             // A memory is a scope of its own, and this row is a different one.
             state.phone_memory = None;
             state.collection_filter = None;
@@ -18055,7 +18075,7 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.view = View::Library;
             state.phone_albums = false;
         }
-        Some(AlbumScope::Collection(collection)) => {
+        Some(AlbumChoice::Collection(collection)) => {
             // A memory is a scope of its own, and this row is a different one.
             state.phone_memory = None;
             state.root = None;
@@ -18066,7 +18086,7 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.view = View::Library;
             state.phone_albums = false;
         }
-        Some(AlbumScope::Keyword(tag)) => {
+        Some(AlbumChoice::Keyword(tag)) => {
             // A memory is a scope of its own, and this row is a different one.
             state.phone_memory = None;
             // A keyword asks the whole library, so the folder, the collection, the selection and both
@@ -18082,7 +18102,7 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.view = View::Library;
             state.phone_albums = false;
         }
-        Some(AlbumScope::MediaType(kind)) => {
+        Some(AlbumChoice::MediaType(kind)) => {
             // A media type asks the whole library, the way the keyword and tool rows do: the handoff
             // opens `/grid` with `media_type` alone, so every other narrowing stands down before the
             // kind becomes the one filter. `apply_source(Source::All)` clears the rating, flag, label,
@@ -18097,7 +18117,7 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.view = View::Library;
             state.phone_albums = false;
         }
-        Some(AlbumScope::Tool(tool)) => {
+        Some(AlbumChoice::Tool(tool)) => {
             // A utility asks the whole library too, so it stands the same narrowing down: a Stats
             // page or a cull queue that counted only the last folder would answer a smaller
             // question than the row asked.
@@ -18126,12 +18146,44 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             }
             state.phone_albums = false;
         }
+        Some(AlbumChoice::NewCollection) => {
+            // The field is the page's own state, so opening it leaves the list and every
+            // narrowing exactly where they were: Cancel has to give back the page it came from.
+            state.phone_new_collection = Some(String::new());
+        }
+        Some(AlbumChoice::CreateCollection(name)) => match engine.create_collection(&name) {
+            Ok(id) => {
+                // The handoff opens the new set's grid straight after the create, with its
+                // `collection_id` alone, so every other scope stands down to the set's sort.
+                state.phone_memory = None;
+                state.root = None;
+                state.folder.clear();
+                state.collection_filter = Some(id);
+                state.sort = Sort::Natural;
+                state.search.clear();
+                state.library_search.clear();
+                state.all_photos_selected = false;
+                state.view = View::Library;
+                state.phone_new_collection = None;
+                state.phone_albums = false;
+                state.notice(collection_created_notice(name.trim()));
+            }
+            // An empty name is the engine's refusal: the handoff's alert keeps its prompt up,
+            // and so does the page's form, with the sentence the desktop's create reports.
+            Err(error) => state.notice_problem(error.to_string()),
+        },
+        Some(AlbumChoice::CancelNewCollection) => state.phone_new_collection = None,
         None => {}
+    }
+    // A page left by any road puts its form away: a tap on a folder, the Close button, a back
+    // gesture or a widening window must not leave a field to reappear the next time it opens.
+    if !state.phone_albums {
+        state.phone_new_collection = None;
     }
 }
 
 /// The two lists the Albums page shows, each headed with how much it holds.
-fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, chosen: &mut Option<AlbumScope>) {
+fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, chosen: &mut Option<AlbumChoice>) {
     let marks = engine.folder_marks();
     // The handoff's `sortedFolders` puts favourites first, then the name a person reads, so a pinned
     // shoot is at the top of the page rather than wherever the index happens to hold it.
@@ -18154,12 +18206,20 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
         let name = format!("{}{}", if mark.favourite { "★ " } else { "" }, folder_name(&root));
         let selected = state.root.as_deref() == Some(root.as_str());
         if nav_row(ui, t, crate::icons::Icon::Folder, &name, &count, selected).clicked() {
-            *chosen = Some(AlbumScope::Folder(root, mark));
+            *chosen = Some(AlbumChoice::Folder(root, mark));
         }
     }
     ui.add_space(14.0);
     let collections = engine.collections();
     albums_heading(ui, t, tl!("Collections"), collections.len());
+    // The handoff's `+` in the Collections header is the page's one way to make a set, and its
+    // prompt asks for the name before anything exists. The row holds the form's place, so the
+    // field arrives under the thumb that lifted it and the page behind it never moves.
+    if let Some(name) = state.phone_new_collection.as_mut() {
+        new_collection_body(ui, t, name, chosen);
+    } else if nav_row(ui, t, crate::icons::Icon::FolderPlus, tl!("New Collection…"), "", false).clicked() {
+        *chosen = Some(AlbumChoice::NewCollection);
+    }
     if collections.is_empty() {
         hint(ui, t, tl!("Collect photos into named sets without moving them."));
     }
@@ -18168,7 +18228,7 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
         let name = format!("{}{}", if collection.favourite { "★ " } else { "" }, collection.name);
         let count = format_count(collection.len() as u64);
         if nav_row(ui, t, crate::icons::Icon::Layers, &name, &count, selected).clicked() {
-            *chosen = Some(AlbumScope::Collection(collection));
+            *chosen = Some(AlbumChoice::Collection(collection));
         }
     }
     ui.add_space(14.0);
@@ -18184,7 +18244,7 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
             ..Filter::default()
         });
         if nav_row(ui, t, media.icon(), media.label(), &format_count(count as u64), false).clicked() {
-            *chosen = Some(AlbumScope::MediaType(kind));
+            *chosen = Some(AlbumChoice::MediaType(kind));
         }
     }
     ui.add_space(14.0);
@@ -18194,7 +18254,7 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
     albums_heading(ui, t, tl!("Tools"), PhoneTool::ALL.len());
     for tool in PhoneTool::ALL {
         if nav_row(ui, t, tool.icon(), tool.label(), "", false).clicked() {
-            *chosen = Some(AlbumScope::Tool(tool));
+            *chosen = Some(AlbumChoice::Tool(tool));
         }
     }
     ui.add_space(14.0);
@@ -18213,7 +18273,7 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for (tag, count) in vocabulary.iter().take(PHONE_KEYWORD_CHIPS) {
             if keyword_chip(ui, t, tag, *count).clicked() {
-                *chosen = Some(AlbumScope::Keyword(tag.clone()));
+                *chosen = Some(AlbumChoice::Keyword(tag.clone()));
             }
         }
     });
@@ -18225,6 +18285,29 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, c
 /// and chips every tag it is handed. The engine's vocabulary arrives densest-first, which is the
 /// order that list arrives in too.
 const PHONE_KEYWORD_CHIPS: usize = 40;
+
+/// The phone's `New Collection` form: the handoff's prompt, held in the page rather than over it.
+///
+/// The handoff's `(tabs)/albums.tsx` (267–290) asks with `Alert.prompt`, an alert the platform
+/// draws and a phone that paints its own window does not have. The field therefore keeps the tap's
+/// place in the list, asks for the caret on every frame it is up the way the rename does, and
+/// leaves an empty name to the engine's own refusal. `Create` and Enter are one answer, and
+/// `Cancel` gives back the list exactly where the tap found it.
+fn new_collection_body(ui: &mut Ui, t: &Tokens, name: &mut String, chosen: &mut Option<AlbumChoice>) {
+    let field = ui.add(TextEdit::singleline(name).hint_text(tl!("Name")).desired_width(f32::INFINITY));
+    field.request_focus();
+    hint(ui, t, tl!("Collections group photos that are already in your library."));
+    let entered = ui.input(|input| input.key_pressed(Key::Enter));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button(tl!("Create")).clicked() || entered {
+            *chosen = Some(AlbumChoice::CreateCollection(name.clone()));
+        }
+        if ui.button(tl!("Cancel")).clicked() {
+            *chosen = Some(AlbumChoice::CancelNewCollection);
+        }
+    });
+}
 
 /// One keyword chip: the tag's own name and how many photographs carry it, as one capsule.
 ///
@@ -23167,6 +23250,116 @@ mod tests {
             ],
         );
         assert!(!state.phone_albums, "Escape puts the page away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page asks for a name before it makes a collection, then opens the new set.
+    ///
+    /// The handoff's `(tabs)/albums.tsx` (267–290) prompts `New Collection` over the page — the
+    /// catalogue's own sentence, "Collections group photos that are already in your library." — with
+    /// `Cancel` and `Create`, and opens `/grid` on the new `collection_id` once the server answers.
+    /// The desktop's `+ New collection` row makes a default name and starts an inline rename instead;
+    /// on a phone that rename is a second page painted over this one, so the name is asked for here,
+    /// in the page, before anything exists. This is that form: the row opens it in place, an empty
+    /// `Create` is the engine's own refusal, and a name creates the collection and opens its empty grid.
+    #[test]
+    fn the_phones_albums_page_asks_for_a_name_and_creates_a_collection() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-albums-new-collection");
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let open_albums = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails| {
+            let (bar, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
+            let albums = word_rects(&bar, "Albums")
+                .into_iter()
+                .find(|rect| rect.center().y >= bar_top)
+                .expect("Albums is a tab")
+                .center();
+            let (page, _) = phone_click(&ctx, state, engine, thumbs, albums);
+            page
+        };
+
+        // The row is on the page before any collection exists, and asks for nothing until it is tapped.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        assert!(
+            says(&page, "New Collection…"),
+            "the page offers the row: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(state.phone_new_collection.is_none(), "and no field is open");
+
+        // The row opens the form in place: the page stays up behind the field, which arrives empty.
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "New Collection…"));
+        assert!(state.phone_albums, "the page stays up behind the form");
+        assert_eq!(state.phone_new_collection.as_deref(), Some(""), "the field arrives empty");
+        for label in ["Create", "Cancel", "Collections group photos that are already in your library."] {
+            assert!(says(&page, label), "the form carries {label}: {:?}", spoken_labels(&page));
+        }
+
+        // Create with nothing typed is the engine's refusal, not a collection: the form stays up.
+        let (_page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Create"));
+        assert!(engine.collections().is_empty(), "an empty name makes nothing");
+        assert_eq!(state.phone_new_collection.as_deref(), Some(""), "and the form stays up");
+        let told = state.notices.back().map(|notice| notice.text.as_str()).unwrap_or_default();
+        assert_eq!(told, "a collection needs a name", "the engine's own sentence says why");
+
+        // Typing lands in the field, and Enter is the form's Create: the set is made and opens empty.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![egui::Event::Text("Trips".into())]);
+        assert_eq!(state.phone_new_collection.as_deref(), Some("Trips"), "the field holds the name");
+        assert!(says(&page, "Create"), "the field does not replace the form's answers");
+        let (_page, _) = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // The creating frame still paints the page it was given; the grid is the next one.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let made = engine.collections();
+        assert_eq!(made.len(), 1, "Enter creates one collection");
+        assert_eq!(made[0].name, "Trips");
+        assert_eq!(state.collection_filter, Some(made[0].id), "and the grid opens on it");
+        assert!(!state.phone_albums, "the page puts itself away");
+        assert!(state.phone_new_collection.is_none(), "with the form gone");
+        assert_eq!(state.view, View::Library);
+        assert_eq!(state.root, None, "a collection is the whole library's");
+        assert_eq!(
+            engine.page(&state.filter(), state.sort, 0, 10).photos.len(),
+            0,
+            "the new set is empty"
+        );
+        assert!(says(&grid, "Nothing matches these filters"), "{:?}", spoken_labels(&grid));
+
+        // The set is listed now, and opening the form again can be left without making a second one.
+        let page = open_albums(&mut state, &mut engine, &mut thumbs);
+        assert!(says(&page, "Trips, 0"), "the list holds the new set: {:?}", spoken_labels(&page));
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "New Collection…"));
+        assert!(state.phone_new_collection.is_some(), "the row opens the form over the list");
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Cancel"));
+        assert!(state.phone_albums, "Cancel leaves the page up");
+        assert!(state.phone_new_collection.is_none(), "and puts the form away");
+        assert_eq!(engine.collections().len(), 1, "with nothing made");
+
+        // Escape is that same way out, and only the second press leaves the page.
+        let (_page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "New Collection…"));
+        assert!(state.phone_new_collection.is_some(), "the form opens again");
+        let escape = |pressed| egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![escape(true), escape(false)]);
+        assert!(state.phone_albums, "Escape closes the form, not the page");
+        assert!(state.phone_new_collection.is_none());
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![escape(true), escape(false)]);
+        assert!(!state.phone_albums, "a second Escape leaves the page");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
