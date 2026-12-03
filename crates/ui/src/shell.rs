@@ -1300,6 +1300,13 @@ pub struct UiState {
     /// The egui time at which those strips hide themselves, or `None` while they are not on a clock
     /// (hidden, or the first frame that has not stamped one yet).
     pub photo_chrome_until: Option<f64>,
+    /// Whether the phone's viewer is playing a slideshow: the grid chrome's Play control opens the
+    /// first frame of the current order, and the show moves on by itself until a tap ends it
+    /// (decision 6 in `docs/MOBILE_PLAN.md`).
+    pub photo_slideshow: bool,
+    /// The egui time at which the running show is due to move to its next frame, or `None` while no
+    /// show runs.
+    pub photo_slideshow_until: Option<f64>,
     /// Whether the viewer's one overflow menu is open. Kept apart from the strips so a menu can be
     /// dismissed without taking the strip that opened it away too.
     pub photo_more_open: bool,
@@ -1811,6 +1818,8 @@ impl UiState {
             safe_bottom: 0.0,
             photo_chrome: true,
             photo_chrome_until: None,
+            photo_slideshow: false,
+            photo_slideshow_until: None,
             photo_more_open: false,
             photo_info_open: false,
             photo_zoom: 1.0,
@@ -3054,11 +3063,24 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                     // on the trailing edge, and the only one while a run is being chosen. A held
                     // finger on a cell opens the same mode, so this is the discoverable door rather
                     // than the only one.
-                    if on_phone(state) && state.view == View::Library && (state.phone_selecting || engine.count(&state.filter()) > 0) {
+                    let phone_grid = on_phone(state) && state.view == View::Library;
+                    let grid_holds_photos = phone_grid && engine.count(&state.filter()) > 0;
+                    if phone_grid && (state.phone_selecting || grid_holds_photos) {
                         phone_select_pill(ui, t, state);
                         if state.phone_selecting {
                             return;
                         }
+                    }
+                    // The handoff's grid chrome carries the slideshow's play control on its trailing
+                    // edge, beside the Select pill and its overflow (`grid.tsx:719`, 762–768): offered
+                    // while the grid holds photographs and the scope is not the rejects bin. A
+                    // selection is the run's own chrome and returns above, so it cannot sit beside
+                    // the play control.
+                    if grid_holds_photos
+                        && state.flag_filter != Some(Flag::Reject)
+                        && glyph_button(ui, t, crate::icons::Icon::Play, tl!("Play slideshow"), false).clicked()
+                    {
+                        phone_play_slideshow(state, engine, ui.input(|input| input.time));
                     }
                     // Every control from here on is a glyph with a name: the bar is what a person looks at
                     // while deciding about a photograph, so it carries no words a picture can carry. The
@@ -6270,6 +6292,10 @@ pub const REMOTE_THUMB_LIMIT: usize = 64;
 /// How long the phone viewer's strips stay before they hide themselves. The old app's chrome did
 /// not time out; the owner's paragraph in decision 6 does, so this is the product's addition.
 const PHONE_CHROME_SECONDS: f64 = 3.0;
+/// How long a running slideshow holds one photograph: the handoff's default still interval
+/// (`DEFAULT_SLIDESHOW_STILL_MS` in `slideshowPrefs.ts`), three seconds. The owner's settings
+/// pick the interval; this build has no settings row yet and keeps the handoff's default.
+const PHONE_SLIDE_SECONDS: f64 = 3.0;
 /// The top strip's height, and the bottom filmstrip's; both are chrome over the picture, not bars
 /// that take room from it.
 const PHONE_TOP_STRIP_H: f32 = 64.0;
@@ -6488,6 +6514,8 @@ fn photo_close_to_grid(state: &mut UiState) {
     state.photo_more_open = false;
     state.photo_info_open = false;
     state.photo_chrome_until = None;
+    state.photo_slideshow = false;
+    state.photo_slideshow_until = None;
     state.photo_zoom = 1.0;
     state.photo_pan = Vec2::ZERO;
     state.photo_zoom_for = None;
@@ -6511,6 +6539,10 @@ fn photo_page(state: &mut UiState, engine: &Engine, id: PhotoId, step: isize, no
     state.photo_tap_at = None;
     state.photo_drag_from = None;
     state.photo_more_open = false;
+    // A page is a new slide: the show holds it for its own interval rather than inheriting the
+    // deadline of the frame that was left. `None` here would be read as "due now" and the show
+    // would skip the frame the finger chose, so the deadline is re-armed on this frame's clock.
+    state.photo_slideshow_until = state.photo_slideshow.then_some(now + PHONE_SLIDE_SECONDS);
     if state.photo_chrome {
         state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
     }
@@ -6557,6 +6589,34 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     photo_system_back(ui, state);
     if state.view != View::Detail {
         return;
+    }
+    // A running slideshow is a clock over the current order: when the still interval lapses the
+    // viewer moves on before it reads the frame, so the new photograph is what this frame paints.
+    // At the end it wraps to the first, as the handoff's `(index + 1) % ids.length` does, and the
+    // strips stay down for the whole show; a tap on the picture ends it instead of toggling them.
+    if state.photo_slideshow {
+        let now = ui.input(|input| input.time);
+        let due = state.photo_slideshow_until.is_none_or(|until| now >= until);
+        if due {
+            let filter = state.filter();
+            let current = state.selection.primary();
+            let next = current
+                .and_then(|id| engine.neighbour(&filter, state.sort, id, 1))
+                .or_else(|| engine.page(&filter, state.sort, 0, 1).photos.first().map(|photo| photo.id));
+            if let Some(next) = next
+                && Some(next) != current
+            {
+                state.selection.replace(next);
+            }
+            state.photo_slideshow_until = Some(now + PHONE_SLIDE_SECONDS);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_SLIDE_SECONDS));
+        } else if let Some(until) = state.photo_slideshow_until {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+        }
+        state.photo_chrome = false;
+        state.photo_chrome_until = None;
     }
     let Some(id) = state.selection.primary() else {
         state.view = View::Library;
@@ -6675,7 +6735,16 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         let double_tap = state
             .photo_tap_at
             .is_some_and(|(time, pos)| tap_time - time <= PHONE_DOUBLE_TAP_SECONDS && pos.distance(tap_pos) <= PHONE_TAP_SLOP);
-        if double_tap {
+        if state.photo_slideshow {
+            // The handoff's `toggleChrome` ends the show on a tap instead of toggling the
+            // strips: the next tap is an ordinary viewer again, chrome up.
+            state.photo_slideshow = false;
+            state.photo_slideshow_until = None;
+            state.photo_tap_at = None;
+            state.photo_chrome = true;
+            state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
+            ui.ctx().request_repaint();
+        } else if double_tap {
             state.photo_tap_at = None;
             phone_zoom_toggle(state, area, fitted, tap_pos);
             ui.ctx().request_repaint();
@@ -6724,7 +6793,13 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
 /// not handled here: it must wait until the strips have had their chance to claim the pointer.
 fn phone_zoom_gesture(ui: &Ui, preview: &egui::Response, area: Rect, fitted: Rect, state: &mut UiState) -> Option<PhoneSwipe> {
     let mut swipe = None;
-    if let Some(touch) = ui.input(|input| input.multi_touch()) {
+    // The handoff passes `pinchEnabled` and `doubleTapEnabled` false only while a slideshow runs:
+    // the show owns the picture's scale, and a two-finger touch cannot leave it enlarged when the
+    // next slide arrives. A fitted slide still pages and still dismisses, as its gallery's own
+    // swipe does.
+    if !state.photo_slideshow
+        && let Some(touch) = ui.input(|input| input.multi_touch())
+    {
         state.photo_tap_at = None;
         state.photo_drag_from = None;
         let focus = touch.center_pos;
@@ -10587,12 +10662,35 @@ fn open_detail(state: &mut UiState) {
     if on_phone(state) {
         state.photo_chrome = true;
         state.photo_chrome_until = None;
+        state.photo_slideshow = false;
+        state.photo_slideshow_until = None;
         state.photo_more_open = false;
         state.photo_zoom = 1.0;
         state.photo_pan = Vec2::ZERO;
         state.photo_zoom_for = None;
         state.photo_tap_at = None;
     }
+}
+
+/// The grid chrome's Play control: the first frame in the current order, full screen, with the
+/// show running.
+///
+/// The handoff's `playSlideshow` (`grid.tsx:352–356`) opens the viewer on `displayImages[0]` with
+/// `slideshow: '1'`; `viewer.tsx` starts every run with its strips down (675, 682) and advances on
+/// the still interval, wrapping at the end. The phone's grid asks for the same first row rather
+/// than the frame the run happened to leave selected.
+fn phone_play_slideshow(state: &mut UiState, engine: &Engine, now: f64) {
+    let filter = state.filter();
+    let Some(first) = engine.page(&filter, state.sort, 0, 1).photos.first().map(|photo| photo.id) else {
+        return;
+    };
+    state.selection.replace(first);
+    open_detail(state);
+    state.photo_slideshow = true;
+    state.photo_slideshow_until = Some(now + PHONE_SLIDE_SECONDS);
+    state.photo_chrome = false;
+    state.photo_chrome_until = None;
+    state.photo_more_open = false;
 }
 
 /// The photograph a compare should put beside the primary.
@@ -42158,6 +42256,130 @@ mod tests {
         assert!(
             after.iter().any(|label| label == "2 of 3"),
             "a landscape thumb pages like a portrait one: {after:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The grid chrome's Play control opens the first frame of the order, the show moves on by itself
+    /// on the handoff's three-second still interval and wraps at its end, and a tap on the picture ends
+    /// it with the strips back up (decision 6, slice eleven).
+    ///
+    /// `playSlideshow` in grid.tsx (352–356) opens the viewer on `displayImages[0]` with
+    /// `slideshow: '1'`; viewer.tsx starts the chrome down (675, 682), advances every
+    /// `DEFAULT_SLIDESHOW_STILL_MS` with `(index + 1) % ids.length` (982–1051), and `toggleChrome`
+    /// (802–808) turns the show off on a tap. The strips stay one layer over the picture for the whole
+    /// run, so the show's frames are read from the picture's own name.
+    #[test]
+    fn the_phones_grid_plays_a_slideshow_from_its_first_frame() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("ui-phone-slideshow");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        // With no selection up the chrome offers the show; a selection replaces the chrome with the
+        // run's own controls, so the control is gone while one is up.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            spoken_node(&grid, "Play slideshow").is_some(),
+            "the grid chrome offers the show: {:?}",
+            spoken_labels(&grid)
+        );
+        state.selection.replace(ids[0]);
+        state.phone_selecting = true;
+        let (choosing, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            spoken_node(&choosing, "Play slideshow").is_none(),
+            "a run's chrome does not offer the show: {:?}",
+            spoken_labels(&choosing)
+        );
+        state.phone_selecting = false;
+        state.selection.clear();
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let play = spoken_node(&grid, "Play slideshow")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the play control has bounds: {:?}", spoken_labels(&grid)));
+        let play_at = pos2(((play.x0 + play.x1) / 2.0) as f32, ((play.y0 + play.y1) / 2.0) as f32);
+        let (opened, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, play_at);
+        assert_eq!(state.view, View::Detail, "Play opens the viewer");
+        assert!(state.photo_slideshow, "and the show runs");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "on the order's first frame");
+        assert!(!state.photo_chrome, "the show starts with its strips down");
+        let spoken = spoken_labels(&opened)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            spoken.iter().any(|label| label == "Preview of IMG_0001.jpg"),
+            "the first frame is what the show paints: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Back to the grid" || label == "1 of 3"),
+            "the show starts with its chrome down: {spoken:?}"
+        );
+
+        // The still interval is the handoff's three seconds: the next frame is due before it paints.
+        let (second, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(4.0), Vec::new());
+        assert_eq!(state.selection.primary(), Some(ids[1]), "the show advances on its own");
+        let spoken = spoken_labels(&second)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            spoken.iter().any(|label| label == "Preview of IMG_0002.jpg"),
+            "the advanced frame is the one painted: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "Back to the grid"),
+            "the strips stay down between slides: {spoken:?}"
+        );
+
+        let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(8.0), Vec::new());
+        assert_eq!(state.selection.primary(), Some(ids[2]), "the third frame follows the second");
+
+        // The end is not a stop: the handoff's modulo returns to the first frame.
+        let (wrapped, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(12.0), Vec::new());
+        assert_eq!(state.selection.primary(), Some(ids[0]), "the show wraps to the first frame");
+        let spoken = spoken_labels(&wrapped)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            spoken.iter().any(|label| label == "Preview of IMG_0001.jpg"),
+            "the wrapped frame is painted: {spoken:?}"
+        );
+
+        // A tap on the picture ends the show and brings the strips back, as `toggleChrome` does.
+        let picture = PHONE_CONTENT.center();
+        let (stopped, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, picture);
+        assert!(!state.photo_slideshow, "a tap ends the show");
+        assert!(state.photo_chrome, "and the strips come back");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "ending the show does not page");
+        let spoken = spoken_labels(&stopped)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            spoken.iter().any(|label| label == "Back to the grid") && spoken.iter().any(|label| label == "1 of 3"),
+            "the strips read the frame that stopped: {spoken:?}"
+        );
+
+        // Later frames leave it alone, and the strips hide on their own three-second timer.
+        let (later, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(18.0), Vec::new());
+        assert_eq!(state.selection.primary(), Some(ids[0]), "the stopped show stays put");
+        assert!(!state.photo_chrome, "the strips hide after their timer");
+        let spoken = spoken_labels(&later)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            spoken.iter().any(|label| label == "Preview of IMG_0001.jpg"),
+            "the picture is still the first frame: {spoken:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

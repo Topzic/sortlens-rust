@@ -2305,6 +2305,35 @@ from a tree holding `Create`, `Cancel` and the handoff's sentence), then on the 
 name → Enter → created and open → `Cancel` → Escape → Escape. Still server-only and M8's: `New Album`,
 `Upload` and `Auto-upload`.
 
+**The phone's grid plays the reference's slideshow, and a tap ends it (2026-12-03):** `grid.tsx` puts the
+slideshow's play control on the chrome's trailing edge (770–775), offers it only while `displayImages` is
+non-empty and no selection is up (695–728, 762–768), and `playSlideshow` (352–356) opens `/viewer` on
+`displayImages[0]` with `slideshow: '1'`; `viewer.tsx` starts the chrome down (675, 682), holds each still
+for `DEFAULT_SLIDESHOW_STILL_MS` (3000 ms in `slideshowPrefs.ts`) and advances with
+`(index + 1) % ids.length` (982–1051), while `toggleChrome` turns the show off on a tap (802–808) and
+`pinchEnabled`/`doubleTapEnabled` stand down while it runs. The phone's grid had no such control and its
+viewer no clock. The top bar (`crates/ui/src/shell.rs`, `top_bar`) now paints `Play slideshow` beside the
+`Select` pill while the grid holds photographs, no selection is up and the scope is not the rejects bin;
+`phone_play_slideshow` opens the order's first frame, hides the chrome and arms
+`PHONE_SLIDE_SECONDS = 3.0`. `photo_view` advances before it reads the frame, wraps to the first at the
+end, keeps the strips down and repaints on the interval; `photo_page`, `open_detail` and
+`photo_close_to_grid` restart or clear the show, a tap on the picture stops it and brings the strips back,
+and the pinch/double-tap gesture stands down while it runs. `Icon::Play` (44 in `ALL`) over the new
+`assets/icons/play.svg`, and the row `Play slideshow` is in all six catalogues. Red first:
+`the_phones_grid_plays_a_slideshow_from_its_first_frame` failed on the grid's missing `Play slideshow`,
+then on the memory's dropped `2 photos` when the control was first drawn in the canvas header (it moved to
+the top bar for that reason), and now walks selection-off → play → first frame with the strips down →
+4 s, 8 s and 12 s frames (advance, advance, wrap) → tap stop → 18 s (stopped, strips hidden).
+`scripts/maestro/phone-slideshow.yaml` walks the same road on the booted iPhone 17 simulator and is green:
+`Play slideshow` → `Preview of.*` with no `Back to the grid` → a tap → `1 of 6` with the strips up and the
+filmstrip back → `Back to the grid` → `Library`; the screenshot it leaves was read by hand and removed.
+Gates: `cargo test -p sortlens-ui --lib` (397 passed), `cargo clippy -p sortlens-ui --all-targets --
+-D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` and `cargo xtask deny` (exit 0, the lock
+untouched). Both physical phones still report `unavailable`, so the simulator is the only device witness.
+Known deviations: the show starts from the order's first frame with no selection, and the three-second
+interval is a constant rather than a stored preference. Still open: the overflow menu beside the play
+control (781–800) and the album hero's compressed header.
+
 **The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
 `the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
 headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line

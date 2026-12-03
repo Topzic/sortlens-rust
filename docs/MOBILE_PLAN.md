@@ -3457,12 +3457,11 @@ the frame's spoken labels (the memory grid had no back control at all), then on 
 when the pill shared the title line, and passes now walking feed → card → grid → back → feed → card →
 grid → back with the memory put away and the whole library behind the feed. Files: `crates/ui/src/shell.rs`,
 `crates/ui/src/icons.rs`, `assets/icons/chevron-left.svg` and the six catalogues. Still open from the
-reference: the slideshow play button in the grid chrome's top right (`grid.tsx:770–775`, offered when
-the grid holds photographs and no selection is up), the overflow menu beside it (781–800) and the
-album hero's compressed-name/small-count header the chrome title block becomes on scroll
-(`AlbumHero` + `chromeTitleStyle`). Known deviations kept: `{n} photos` rather than the reference's
-`N Items`, and the pill is always the named `For You` form rather than the reference's plain chevron
-for pretitled pushes.
+reference: the overflow menu beside the play control (`grid.tsx:781–800`) and the album hero's
+compressed-name/small-count header the chrome title block becomes on scroll (`AlbumHero` +
+`chromeTitleStyle`); the play control itself landed in the entry above. Known deviations kept:
+`{n} photos` rather than the reference's `N Items`, and the pill is always the named `For You` form rather
+than the reference's plain chevron for pretitled pushes.
 
 **Progress (2026-12-03, M0/M5's For You memory opens its grid, not one photograph).** The finding is
 from this tick's simulator pass and from `(tabs)/for-you.tsx`: a memory card there starts a viewer
@@ -3503,7 +3502,35 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's Collections header makes a set through the page's own name field).**
+**Latest (2026-12-03, the phone's grid plays the reference's slideshow, and a tap ends it).** `grid.tsx`
+puts the slideshow's play control on the chrome's trailing edge (770–775), offers it only while
+`displayImages` is non-empty and no selection is up (695–728, 762–768), and `playSlideshow` (352–356) opens
+`/viewer` on `displayImages[0]` with `slideshow: '1'`; `viewer.tsx` starts the chrome down (675, 682), holds
+each still for `DEFAULT_SLIDESHOW_STILL_MS` (3000 ms in `slideshowPrefs.ts`) and advances with
+`(index + 1) % ids.length` (982–1051), while `toggleChrome` turns the show off on a tap (802–808) and
+`pinchEnabled`/`doubleTapEnabled` stand down while it runs. The phone's grid had no such control and its
+viewer no clock. `top_bar` (`crates/ui/src/shell.rs`) now paints `Play slideshow` beside the `Select` pill
+while the grid holds photographs, no selection is up and the scope is not the rejects bin;
+`phone_play_slideshow` opens the order's first frame, hides the chrome and arms `PHONE_SLIDE_SECONDS = 3.0`.
+`photo_view` advances before it reads the frame, wraps to the first at the end, keeps the strips down and
+repaints on the interval; `photo_page`, `open_detail` and `photo_close_to_grid` restart or clear the show, a
+tap on the picture stops it and brings the strips back, and the pinch/double-tap gesture stands down while
+it runs. `Icon::Play` (44 in `ALL`) over the new `assets/icons/play.svg`, and the row `Play slideshow` is in
+all six catalogues. Red first: `the_phones_grid_plays_a_slideshow_from_its_first_frame` failed on the
+grid's missing `Play slideshow`, then on the memory's dropped `2 photos` when the control was first drawn
+in the canvas header (it moved to the top bar for that reason), and now walks selection-off → play → first
+frame with the strips down → 4 s, 8 s and 12 s frames (advance, advance, wrap) → tap stop → 18 s (stopped,
+strips hidden). `scripts/maestro/phone-slideshow.yaml` walks the same road on the booted iPhone 17
+simulator and is green: `Play slideshow` → `Preview of.*` with no `Back to the grid` → a tap → `1 of 6`
+with the strips up and the filmstrip back → `Back to the grid` → `Library`. Gates: `cargo test -p
+sortlens-ui --lib` (397 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt
+--all -- --check`, `cargo xtask ci` and `cargo xtask deny` (exit 0, the lock untouched). Both physical
+phones still report `unavailable`. Known deviations: the show starts from the order's first frame with no
+selection, and the three-second interval is a constant rather than a stored preference. Still open: the
+overflow menu beside the play control (781–800) and the album hero's compressed header. The previous
+entry follows.
+
+**Previous (2026-12-03, the phone's Collections header makes a set through the page's own name field).**
 `(tabs)/albums.tsx` (267–290) puts `+ New Collection` in the Collections section and asks for the name with
 `Alert.prompt` under "Collections group photos that are already in your library." with `Cancel`/`Create`,
 then calls `api.createCollection` and opens `/grid` on it; the phone's page had the list but no way to add

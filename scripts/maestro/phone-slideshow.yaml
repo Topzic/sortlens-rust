@@ -1,0 +1,20 @@
+appId: app.sortlens.mobile
+name: The phone's grid plays a slideshow, and a tap ends it
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Library"
+# The play control sits on the top bar's trailing edge while the grid holds photographs and no
+# selection is up, as the handoff's grid chrome offers it.
+- tapOn: "Play slideshow"
+- assertVisible: "Preview of.*"
+# The show starts with its strips down, and a tap on the picture ends it rather than toggling a
+# strip that is already hidden.
+- assertNotVisible: "Back to the grid"
+- tapOn:
+    point: "50%,50%"
+- assertVisible: "Back to the grid"
+- assertVisible: "1 of 6"
+- takeScreenshot: 01-slideshow-stopped
+- tapOn: "Back to the grid"
+- assertVisible: "Library"

@@ -55,6 +55,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("panel", include_bytes!("../../../assets/icons/panel.svg")),
     ("pencil", include_bytes!("../../../assets/icons/pencil.svg")),
     ("pick", include_bytes!("../../../assets/icons/pick.svg")),
+    ("play", include_bytes!("../../../assets/icons/play.svg")),
     ("pin", include_bytes!("../../../assets/icons/pin.svg")),
     ("reject", include_bytes!("../../../assets/icons/reject.svg")),
     ("rows", include_bytes!("../../../assets/icons/rows.svg")),
@@ -102,6 +103,8 @@ pub enum Icon {
     Judge,
     /// Places.
     Pin,
+    /// The grid's slideshow.
+    Play,
     /// Insights.
     Chart,
     /// A menu below this control.
@@ -164,7 +167,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
@@ -195,6 +198,7 @@ impl Icon {
         Self::Pencil,
         Self::Pick,
         Self::Pin,
+        Self::Play,
         Self::Reject,
         Self::Rows,
         Self::Search,
@@ -242,6 +246,7 @@ impl Icon {
             Self::Panel => "panel",
             Self::Pencil => "pencil",
             Self::Pick => "pick",
+            Self::Play => "play",
             Self::Pin => "pin",
             Self::Reject => "reject",
             Self::Rows => "rows",
