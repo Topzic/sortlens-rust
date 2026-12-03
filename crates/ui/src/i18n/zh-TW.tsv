@@ -1293,3 +1293,4 @@
 	Restore all {n} photos to your library?	要將全部 {n} 張照片還原到圖庫嗎？
 	The photos stay on disk; this only clears their reject flag.	照片仍留在磁碟上，只會清除排除標記。
 	Delete all rejects?	要刪除所有已排除的照片嗎？
+	Cover of {title}	{title} 的封面

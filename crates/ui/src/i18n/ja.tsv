@@ -1294,3 +1294,4 @@
 	Restore all {n} photos to your library?	{n} 枚の写真をすべてライブラリに戻しますか？
 	The photos stay on disk; this only clears their reject flag.	写真はディスクに残り、却下の印だけが消えます。
 	Delete all rejects?	却下した写真をすべて削除しますか？
+	Cover of {title}	{title} の表紙

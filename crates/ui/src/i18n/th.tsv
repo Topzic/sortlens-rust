@@ -1295,3 +1295,4 @@
 	Restore all {n} photos to your library?	คืนรูปทั้ง {n} รูปกลับเข้าคลังภาพหรือไม่
 	The photos stay on disk; this only clears their reject flag.	รูปภาพยังอยู่บนดิสก์ และจะล้างเฉพาะเครื่องหมายที่ตัดออก
 	Delete all rejects?	ลบรูปที่ตัดออกทั้งหมดหรือไม่
+	Cover of {title}	ปกของ {title}

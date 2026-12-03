@@ -3500,9 +3500,52 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 **Progress (2026-12-03, M5's phone Collections header makes a set: `+ New Collection…` asks for the name in the page).** The finding is read from the handoff, not inferred: `(tabs)/albums.tsx` (267–290) puts `+ New Collection` in the Collections section, asks for the name with `Alert.prompt` under the sentence "Collections group photos that are already in your library." and `Cancel`/`Create` answers, and only then calls `api.createCollection` and opens `/grid` on the new `collection_id`. The phone's page had the list but no way to add to it, and the desktop's `+ New collection` row (`crates/ui/src/shell.rs`, `collection.new`) makes a default name and starts an inline rename, which on a phone would be a second page painted over the field. `albums_page_body` now paints, between the `Collections` heading and its rows, either the form or the row: the row `+ New Collection…` (`Icon::FolderPlus`) holds the form's place, so the field arrives under the thumb that lifted it and the page behind it does not move, and `UiState.phone_new_collection` holds the name while it is up. `new_collection_body` is the navigation row's field-plus-answers idiom: a full-width `TextEdit` hinted `Name` that takes the caret every frame, the handoff's sentence beneath it as a hint, and `Create`/`Cancel` buttons reachable by name in the accesskit tree; Enter is `Create`. `Create` hands `AlbumChoice::CreateCollection(name)` to the page's own dispatch after it has painted, which calls `Engine::create_collection` — the same engine call the desktop row makes — and on success stands every other scope down (`phone_memory`, root, folder, keyword, both searches), sets `collection_filter` with `Sort::Natural`, lands on `View::Library`, says `Created {name}` and closes the page; an empty name is the engine's own refusal `a collection needs a name`, announced as a problem and leaving the form up, where the handoff's alert also keeps its prompt. `Cancel` and Escape put the form away and leave the list where the person was standing (`dismiss_top_window` closes the form before the page), and any road off the page — a folder row, `Close`, a back gesture, a widening window — drops the form. `AlbumScope` became `AlbumChoice` because the page now carries answers as well as scopes. Both rows are in all six catalogues (`New Collection…`, `Collections group photos that are already in your library.`), and the empty-list sentence stays as a hint. Red first: `the_phones_albums_page_asks_for_a_name_and_creates_a_collection` failed on the creating frame still painting the page it was given (the grid is the next frame, so `Nothing matches these filters` was absent from a tree holding `Create`, `Cancel` and the handoff's sentence), then on the list row reading `Trips, 0` rather than `Trips, 0 photos`; it now walks row → form → empty `Create` refused → typed name → Enter → `Trips` created and open as an empty grid → the row listed → `Cancel` → Escape → Escape. Files: `crates/ui/src/shell.rs` and the six catalogues. Still M5's: the handoff's `New Album`, `Upload` and `Auto-upload` rows (server-only, after M8), the server's album and collection semantics, and the remaining M5 screens.
 
 
+
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's recycle bin restores all its rejects and deletes them from its menu).**
+**Latest (2026-12-03, M5's phone grid opens on the album hero and its title takes over as it scrolls).** The
+finding is read from the handoff, not inferred: `grid.tsx` measures the hero as 38% of the window
+(`HERO_HEIGHT`, 56), starts the compact title's fade 150 points above the hero's bottom
+(`TITLE_FADE_START`, 57) and finishes it 56 points above it (`TITLE_FADE_END`, 58); `chromeTitleStyle`
+(654-683) interpolates one name's opacity from 0 to 1 over that band, and `AlbumHero` (951-1005) paints
+the scope's cover behind the name with the count under it. The phone's grid painted neither: a
+collection, a folder, a keyword, a memory and the bin each had only the header's small title and the
+strip's count, and nothing moved with the photographs. `crates/ui/src/shell.rs` now has
+`phone_hero_scope` (memory, collection, non-empty folder, keyword or the rejects bin),
+`phone_hero_open` (the phone, `View::Library`, no search, a scope, at least one photograph and no
+collapse in hand), `phone_hero_height` (38% of the content area clamped to 140-360),
+`phone_hero_fade_start`/`phone_hero_fade_end`/`phone_hero_fade` for the band, `phone_hero_update` to
+carry the hand-off with hysteresis (a wheel back to offset 0.5 expands the hero, the fade's end
+collapses it, and neither flips at an exact threshold the scroll's own clamp could bounce),
+`phone_album_hero` to paint the handoff's cover (the scope's first frame through `thumbnails`, or
+`IMG` when no file has a texture yet and a `Cover of {title}` name), the dark plate over its bottom
+band, the title at 21 points and the count at 12.5, and `PHONE_HERO_BAND` (56) beside
+`HEADER_COUNT_GAP`. The hero is the canvas's first row rather than part of the scroll area, so the
+scroll bar and scrubber stay pinned while the cover and its name travel with the photographs. The
+header title for a phone scope is now `phone_album_title` (a collection, folder, keyword or memory's
+name, or `Rejects` in the bin) instead of `view_word`, and its compact form fades in over
+`phone_hero_fade`, named with `accesskit_node_builder` because a label widget publishes its text as
+the node's value rather than its name; the whole library, which is not an album, keeps its `Library`
+header and paints no hero. `Cover of {title}` joined all six `crates/ui/src/i18n/*.tsv` catalogues.
+Red first:
+`the_phones_grid_opens_on_the_albums_hero_and_its_title_takes_over_as_it_scrolls` failed on the absent
+hero heading (`Trips`), then on the compact title's name after the wheel, and now reads the heading
+role, `Cover of Trips`, exactly one `40 photos`, the hero above the first cell, a wheel past the fade's
+end (`offset >= phone_hero_fade_end(778.0)`), the hero gone with the compact `Trips` no longer a
+heading and one count, then the library's own `Library` header with no `Cover of Library`. Gates:
+`cargo test -p sortlens-ui --lib` (400 passed), `cargo test -p sortlens-mobile --lib` (114 passed),
+`cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0) and
+`cargo xtask snapshot` (every published output unchanged). Not run: `cargo xtask mobile android` (this
+Mac's NDK still lacks `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known
+`CRAFT_FONTS_DIR` font-gap baseline) and the on-device pass (the paired iPhone 15 reports
+`unavailable`, so this is the tree the host consumes, not a VoiceOver walk). Files:
+`crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` files, this doc and `docs/ROADMAP.md`.
+Known deviations: the hero takes 38% of the content area clamped to 140-360 points where the handoff
+uses the window's 38% unclamped, the count reads `{n} photos` rather than the reference's `N Items`,
+the cover is the first frame in the scope's order rather than a separate hero asset, and `Show Map`
+and the cover thumbnail remain absent. Still open: M10's independently observed on-device acceptance.
+
+**Previous (2026-12-03, the phone's recycle bin restores all its rejects and deletes them from its menu).**
 `grid.tsx` passes `mode='recycle'` when the scope is the bin and `AlbumOverflowMenu` (85–107) swaps its
 album rows for `Restore All` (`arrow-undo-outline`) and the destructive `Delete All` (`trash-outline`),
 each disabled at zero; `restoreAll` (550–584) asks `Restore all {n} rejected photos to your library?` and

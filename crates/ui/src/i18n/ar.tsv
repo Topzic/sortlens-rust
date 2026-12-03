@@ -1294,3 +1294,4 @@
 	Restore all {n} photos to your library?	هل تريد استعادة الصور {n} إلى مكتبتك؟
 	The photos stay on disk; this only clears their reject flag.	تبقى الصور على القرص؛ يُلغى هنا وسم الاستبعاد فقط.
 	Delete all rejects?	هل تريد حذف كل المستبعدات؟
+	Cover of {title}	غلاف {title}

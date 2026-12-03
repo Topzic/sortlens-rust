@@ -2468,7 +2468,42 @@ warnings`, `cargo fmt --all -- --check`, `cargo xtask docs` and `cargo xtask ci`
 screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline), `cargo xtask deny` (the known AppleDouble
 advisory-cache parse) and the on-device pass (both phones `unavailable`, no signing identity).
 
-  - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
+ **The phone's grid opens on the album hero and its title takes over as it scrolls (2026-12-03):** `grid.tsx`
+measures the hero as 38% of the window (`HERO_HEIGHT`, 56), starts the compact title's fade 150 points above
+the hero's bottom (`TITLE_FADE_START`, 57) and finishes it 56 points above it (`TITLE_FADE_END`, 58);
+`chromeTitleStyle` (654-683) interpolates one name's opacity from 0 to 1 over that band, and `AlbumHero`
+(951-1005) paints the scope's cover behind the name with the count under it, while the whole library, which
+pushes no title, keeps its tab header. The phone's grid had only the header's small title and the strip's
+count, and nothing moved with the photographs. `crates/ui/src/shell.rs` now has `phone_hero_scope` (memory,
+collection, non-empty folder, keyword or the rejects bin), `phone_hero_open` (the phone, `View::Library`, no
+search, a scope, at least one photograph and no collapse in hand), `phone_hero_height` (38% of the content
+area clamped to 140-360), the fade band's three readers, `phone_hero_update` to carry the hand-off with
+hysteresis (a wheel back to offset 0.5 expands the hero, the fade's end collapses it, so the scroll's own
+clamp cannot bounce an exact threshold), `phone_album_hero` to paint the scope's first frame through
+`thumbnails` (or an `IMG` placeholder and a `Cover of {title}` name), the dark plate, the title at 21 points
+and the count at 12.5, and `PHONE_HERO_BAND` (56) beside `HEADER_COUNT_GAP`. The hero is the canvas's first
+row rather than part of the scroll area, so the scroll bar and scrubber stay pinned while the cover travels
+with the photographs. A phone scope's header title is now `phone_album_title` (the collection, folder,
+keyword or memory's name, or `Rejects` in the bin) rather than `view_word`, and its compact form fades in
+over `phone_hero_fade`, named with `accesskit_node_builder` because a label widget publishes its text as the
+node's value rather than its name. `Cover of {title}` joined all six `crates/ui/src/i18n/*.tsv` catalogues.
+Red first:
+`the_phones_grid_opens_on_the_albums_hero_and_its_title_takes_over_as_it_scrolls` failed on the absent hero
+heading (`Trips`), then on the compact title's name after the wheel, and now reads the heading role,
+`Cover of Trips`, exactly one `40 photos`, the hero above the first cell, a wheel past
+`phone_hero_fade_end(778.0)`, the hero gone with the compact `Trips` no longer a heading and one count, then
+the library's own `Library` header with no `Cover of Library`. Gates: `cargo test -p sortlens-ui --lib` (400),
+`cargo test -p sortlens-mobile --lib` (114), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all --
+--check`, `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (every published output unchanged). Not run:
+`cargo xtask mobile android` (this Mac's NDK still lacks `aarch64-linux-android-clang`), `cargo xtask
+screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline) and the on-device pass (the paired iPhone 15
+reports `unavailable`, so the hero is read in the tree the host consumes). Known deviations: the hero is
+clamped to 140-360 points where the handoff uses the window's 38% unclamped, the count reads `{n} photos`
+rather than the reference's `N Items`, the cover is the scope's first frame rather than a separate hero
+asset, and `Show Map` and the cover thumbnail remain absent. Files: `crates/ui/src/shell.rs`, the six
+`crates/ui/src/i18n/*.tsv` files, `MOBILE_PLAN.md` and this row.
+
+ - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
     review, the Info sheet, the album/folder grid route, the Library tab's timeline, the Albums tab
@@ -2488,6 +2523,8 @@ advisory-cache parse) and the on-device pass (both phones `unavailable`, no sign
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
     scope, and Delete, whose own question runs the cull batch's executor; the remote viewer's Share still
 waits on a remote-file fetch),
+and its grid now opens on the album's hero, whose cover, name and count hand over to the compact chrome
+title as the photographs scroll past,
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now opens on the map canvas (the shipped Natural Earth land with credited,

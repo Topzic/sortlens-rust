@@ -1414,6 +1414,13 @@ pub struct UiState {
     /// The rectangle the grid's scroll area covered on the last frame. The edge band is measured
     /// from this, so the phone's tab bar is not part of the grid.
     phone_viewport: Option<Rect>,
+    /// Whether the phone's album hero — the handoff's `AlbumHero` — has scrolled away above the
+    /// grid, and the compact chrome title has taken its name and count. `false` where no hero is up.
+    phone_hero_scrolled: bool,
+    /// The height of the phone's content area as the last canvas paint read it, in points. The
+    /// album hero is the handoff's 38% of it (`HERO_HEIGHT`), so the paint and the scroll's
+    /// hand-off read the same number.
+    phone_content_height: f32,
     /// A downward pull on the Library grid that began at its top: where the finger went down
     /// and whether it has travelled far enough that the lift reloads the library. `None` while
     /// no pull is in flight; the handoff's `RefreshControl` over `PhotoGrid`.
@@ -1871,6 +1878,8 @@ impl UiState {
             phone_scroll: None,
             phone_pull: None,
             phone_viewport: None,
+            phone_hero_scrolled: false,
+            phone_content_height: 0.0,
             phone_scrub_to: None,
             phone_scrub_seen: None,
             phone_scrub_until: None,
@@ -4654,6 +4663,134 @@ fn phone_album_count_text(count: usize) -> String {
     }
 }
 
+/// Whether the phone's grid stands under an album hero: a memory, a collection, a folder or the
+/// recycle bin is a scope the handoff pushes `/grid` for with a title (`grid.tsx:86-93`); the whole
+/// library's own tab keeps its chrome header instead (`(tabs)/index.tsx` pushes no title, so
+/// `grid.tsx` falls back to `Photos` for a screen the shell never opens).
+fn phone_hero_scope(state: &UiState) -> bool {
+    state.memory_in_effect().is_some()
+        || state.collection_filter.is_some()
+        || !state.folder.is_empty()
+        || state.flag_filter == Some(Flag::Reject)
+}
+
+/// Whether the album hero is up on this frame: the phone, a scoped grid, no search over it, some
+/// photographs in the scope, and the grid still at or above the hero's fade.
+fn phone_hero_open(state: &UiState, total: usize) -> bool {
+    on_phone(state)
+        && state.view == View::Library
+        && !state.phone_search
+        && phone_hero_scope(state)
+        && total > 0
+        && !state.phone_hero_scrolled
+}
+
+/// The handoff's hero takes 38% of the window (`HERO_HEIGHT`, `grid.tsx:56`), clamped so that a
+/// phone this shell does not expect still gets a cover rather than a blank strip or a whole screen.
+fn phone_hero_height(content_height: f32) -> f32 {
+    (content_height * 0.38).clamp(140.0, 360.0)
+}
+
+/// Where the compact chrome title has finished fading in: the hero's last 56 points
+/// (`TITLE_FADE_END` = `HERO_HEIGHT - 56`, `grid.tsx:58`). Past this the hero has scrolled away.
+fn phone_hero_fade_end(content_height: f32) -> f32 {
+    (phone_hero_height(content_height) - PHONE_HERO_BAND).max(0.0)
+}
+
+/// Where the compact chrome title starts fading in: 150 points above the hero's bottom
+/// (`TITLE_FADE_START` = `HERO_HEIGHT - 150`, `grid.tsx:57`, read by `chromeTitleStyle` 654-683).
+fn phone_hero_fade_start(content_height: f32) -> f32 {
+    (phone_hero_height(content_height) - 150.0).max(0.0)
+}
+
+/// How far the compact chrome title has faded in, from 0 at the hero's title top to 1 where the
+/// hero's last 56 points begin.
+fn phone_hero_fade(content_height: f32, offset: f32) -> f32 {
+    let start = phone_hero_fade_start(content_height);
+    let end = phone_hero_fade_end(content_height);
+    if end <= start {
+        return if offset >= end { 1.0 } else { 0.0 };
+    }
+    ((offset - start) / (end - start)).clamp(0.0, 1.0)
+}
+
+/// The hero is the grid's first row: it scrolls away with the photographs and the compact title
+/// takes over once it has. A wheel over the grid is the only thing that moves this, so the step
+/// has hysteresis — collapse at the fade's end, expand only back at the top — because the hero's
+/// height is also part of the grid's viewport, and a threshold that reopened at the fade's end
+/// would make the scroll's own clamp bounce it back.
+fn phone_hero_update(state: &mut UiState, offset: f32) {
+    if offset <= 0.5 {
+        state.phone_hero_scrolled = false;
+    } else if offset >= phone_hero_fade_end(state.phone_content_height) {
+        state.phone_hero_scrolled = true;
+    }
+}
+
+/// The phone's album hero: the handoff's `AlbumHero` (`grid.tsx:951-1005`) — the scope's cover at
+/// 38% of the window, the scope's name as a heading over its bottom band, and the count under it,
+/// with `Show Map` and the menu still the album page's to carry.
+fn phone_album_hero(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine, thumbs: &mut Thumbnails, total: usize) {
+    let width = ui.available_width();
+    let height = phone_hero_height(state.phone_content_height);
+    if width <= 1.0 || height <= 1.0 {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, t.corner(), t.thumb_bg);
+    // The cover fills the hero but for the title band, the handoff's `heroImage` behind
+    // `heroBottom`'s dark gradient (`grid.tsx:1033-1100`).
+    let band = PHONE_HERO_BAND.min(height * 0.45);
+    let cover = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - band));
+    let filter = state.filter();
+    let title = phone_album_title(state, engine);
+    let count = phone_album_count_text(total);
+    let first = engine.page(&filter, state.sort, 0, 1).photos.into_iter().next();
+    if let Some(photo) = first.as_ref()
+        && let Some((texture, _)) = thumbs.sharp_or_blur(ui.ctx(), photo, GRID_SIZE)
+    {
+        let uv = cover_uv(texture.size_vec2(), cover.size());
+        painter.image(texture.id(), cover, uv, cached_tint(photo));
+    } else {
+        painter.text(cover.center(), Align2::CENTER_CENTER, "IMG", t.font(28.0), t.text_faint);
+    }
+    // A dark plate under the words keeps them readable over a pale cover, as `heroBottom`'s
+    // gradient does; the band's top edge starts the fade the compact title will finish.
+    let plate = Rect::from_min_max(pos2(rect.left(), rect.bottom() - band), rect.max);
+    painter.rect_filled(plate, 0.0, Color32::from_black_alpha(190));
+    let name_rect = Rect::from_min_size(pos2(rect.left() + 16.0, plate.top() + 12.0), vec2((width - 32.0).max(1.0), 24.0));
+    let name = truncate(&title, ((width - 32.0) / 9.0).max(1.0) as usize);
+    painter.text(
+        pos2(name_rect.left(), plate.top() + 14.0),
+        Align2::LEFT_TOP,
+        &name,
+        t.font(21.0),
+        Color32::WHITE,
+    );
+    let count_rect = Rect::from_min_size(pos2(rect.left() + 16.0, plate.top() + 42.0), vec2((width - 32.0).max(1.0), 18.0));
+    painter.text(
+        pos2(count_rect.left(), plate.top() + 42.0),
+        Align2::LEFT_TOP,
+        &count,
+        t.font(12.5),
+        Color32::from_white_alpha(190),
+    );
+    // A painted hero is invisible to a screen reader unless it says what it is, and the heading
+    // role is what lets a reader take the grid as a page under its title.
+    let cover_response = ui.interact(cover, ui.scope_id().with("phone_hero_cover"), Sense::hover());
+    crate::a11y::label_widget(
+        ui,
+        &cover_response,
+        egui::Role::Image,
+        &crate::i18n::fmt("Cover of {title}", &[("title", &title)]),
+        false,
+    );
+    let name_response = ui.interact(name_rect, ui.scope_id().with("phone_hero_name"), Sense::hover());
+    crate::a11y::label_widget(ui, &name_response, egui::Role::Heading, &title, false);
+    let count_response = ui.interact(count_rect, ui.scope_id().with("phone_hero_count"), Sense::hover());
+    crate::a11y::label_widget(ui, &count_response, egui::Role::Label, &count, false);
+}
 /// The grid's album menu: decision 6's second ellipsis, the handoff's `AlbumOverflowMenu`.
 ///
 /// `grid.tsx` puts an ellipsis beside the play control (779–786) that opens
@@ -7549,6 +7686,9 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
         .show(ui, |ui| {
             let filter = state.filter();
             let total = engine.count(&filter);
+            // The hero is a share of the window, so the height it reads is the canvas own
+            // before any row above it is measured (`HERO_HEIGHT`, `grid.tsx:56`).
+            state.phone_content_height = ui.available_height();
             // A phone's search is a screen of its own, so it paints its own body: before a query,
             // the handoff's Recents page; with one typed, the results grid under a count that names
             // the query. The library header, the sort and density chips and the breadcrumbs belong
@@ -7584,12 +7724,27 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             // A memory is a scope of its own: the handoff pushes `/grid` with the memory's title,
             // so the header wears that name rather than the name of the library underneath it.
             let memory = state.memory_in_effect().is_some();
-            let title = match state.memory_in_effect() {
-                Some(memory) => memory.title.clone(),
-                None => view_word(state.view).to_owned(),
+            // A memory, a collection, a folder and the bin are scopes of their own: the handoff
+            // pushes `/grid` with the scope's title, so the header wears that name rather than
+            // the name of the library underneath it. On the phone the scope title is what the
+            // hero hands over, and the compact title must wear the same name the hero did
+            // (`grid.tsx:93`, `phone_album_title`); the desktop keeps the view word its own
+            // header has always worn under a folder scope.
+            let title = match (on_phone(state), state.memory_in_effect()) {
+                (_, Some(memory)) => memory.title.clone(),
+                (true, None) => phone_album_title(state, engine),
+                (false, None) => view_word(state.view).to_owned(),
             };
             let mut leave_memory = false;
             let status = canvas_status(total, state.selection.len());
+            // The hero's last 94 points hand its name to the compact title (`grid.tsx:56-58`).
+            // While the hero is up, the count it carries is the one this status would repeat.
+            let hero = phone_hero_open(state, total);
+            let fade = if hero {
+                phone_hero_fade(state.phone_content_height, state.phone_scroll.map_or(0.0, |(offset, _)| offset))
+            } else {
+                1.0
+            };
             // The count is measured before it is offered: "does it fit" is an answer rather than a hope. The
             // title is what the row is about; the count is a statement the filter strip repeats and the live
             // line already speaks, so on a canvas too narrow for both the count steps aside and the name
@@ -7628,10 +7783,20 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             let _ = egui::containers::Sides::new().spacing(6.0).shrink_left().truncate().show(
                 ui,
                 |ui| {
-                    ui.label(RichText::new(title).size(16.0).strong());
-                    if ui.available_width() >= HEADER_COUNT_GAP + status_width {
-                        ui.add_space(HEADER_COUNT_GAP);
-                        crate::a11y::live_line(ui, &status, t.text_muted);
+                    // While the hero is up it owns the scope's name and count; this compact title
+                    // stays out until the hero's last 94 points and then fades in over them
+                    // (`TITLE_FADE_START`/`TITLE_FADE_END`, `grid.tsx:57-58`, `chromeTitleStyle` 654-683).
+                    if fade > 0.0 {
+                        let name = t.text.gamma_multiply(fade);
+                        let count = t.text_muted.gamma_multiply(fade);
+                        let heading = ui.add(egui::Label::new(RichText::new(&title).size(16.0).strong().color(name)));
+                        // A label widget publishes its text as the node's value, not its name, so the chrome
+                        // title would be painted and unreadable: set the name the page's title block carries.
+                        ui.ctx().accesskit_node_builder(heading.id, |node| node.set_label(&title));
+                        if ui.available_width() >= HEADER_COUNT_GAP + status_width {
+                            ui.add_space(HEADER_COUNT_GAP);
+                            crate::a11y::live_line(ui, &status, count);
+                        }
                     }
                 },
                 |ui| {
@@ -7783,6 +7948,13 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 ui.add_space(8.0);
             }
 
+            // The album hero stands above the grid rather than in its scroll area, so the
+            // scroll bar and the scrubber stay pinned while the cover and its name travel
+            // with the photographs (`grid.tsx:951-1005`).
+            if hero && state.view == View::Library {
+                phone_album_hero(ui, t, state, engine, thumbs, total);
+                ui.add_space(8.0);
+            }
             match state.view {
                 View::Detail | View::Compare => {
                     detail_view(ui, t, state, engine, thumbs, actions);
@@ -9047,6 +9219,7 @@ fn square_grid(
         output.state.clamped_offset().y,
         (output.content_size.y - output.inner_rect.height()).max(0.0),
     ));
+    phone_hero_update(state, output.state.clamped_offset().y);
 
     state.cell_rects = painted_rects;
     grid_rect
@@ -9155,6 +9328,7 @@ fn justified_grid(
         output.state.clamped_offset().y,
         (output.content_size.y - output.inner_rect.height()).max(0.0),
     ));
+    phone_hero_update(state, output.state.clamped_offset().y);
     state.cell_rects = painted_rects;
     state.justified = plan;
     grid_rect
@@ -9243,6 +9417,7 @@ fn phone_section_grid(
         output.state.clamped_offset().y,
         (output.content_size.y - output.inner_rect.height()).max(0.0),
     ));
+    phone_hero_update(state, output.state.clamped_offset().y);
     state.cell_rects = painted_rects;
     state.phone_sections = plan;
     grid_rect
@@ -10276,6 +10451,9 @@ const HEADER_CHIP_ROOM: f32 = 430.0;
 
 /// The gap between the canvas header's title and its count, in points.
 const HEADER_COUNT_GAP: f32 = 6.0;
+/// The hero's title band: `TITLE_FADE_END`'s 56 points, where its name and count sit and where
+/// the compact chrome title has finished fading in (`grid.tsx:58`, 1033-1100).
+const PHONE_HERO_BAND: f32 = 56.0;
 
 /// The narrowest strip that still answers "how many" without taking a chip's room.
 const STRIP_CHIP_ROOM: f32 = 180.0;
@@ -42731,6 +42909,144 @@ mod tests {
         assert!(
             spoken.iter().any(|label| label == "Preview of IMG_0001.jpg"),
             "the picture is still the first frame: {spoken:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The handoff's album hero: `grid.tsx` puts a 38%-of-the-window cover over the top of the grid
+    /// (`HERO_HEIGHT`, 56) carrying the scope's name and its count, and hands that title to a
+    /// compact chrome title that fades in over the hero's last 94 points (`TITLE_FADE_START` 57,
+    /// `TITLE_FADE_END` 58, the interpolations 654–683 and `AlbumHero` 951–1005). The phone's grid
+    /// painted neither: the header's small title was the only name a collection, a folder, a keyword
+    /// or a memory had, and the count lived in the filter strip. The hero is the grid's first row,
+    /// so it scrolls away with the photographs and the sticky title takes its place.
+    #[test]
+    fn the_phones_grid_opens_on_the_albums_hero_and_its_title_takes_over_as_it_scrolls() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-album-hero", 40);
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 40)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        let collection = engine.create_collection("Trips").expect("collection");
+        engine.add_to_collection(&ids, collection).expect("add");
+        state.collection_filter = Some(collection);
+        state.view = View::Library;
+        state.filters_open = false;
+        state.grid_mode = GridMode::Square;
+        state.phone_columns = Some(3);
+
+        // At rest the hero is on screen: the cover, the scope's name as a heading and the count
+        // beside it, above the first row of photographs. The compact chrome title is not: the
+        // handoff fades it in only once the hero's bottom has climbed the last 94 points.
+        let (at_rest, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let heading = spoken_node(&at_rest, "Trips").expect("the hero names the collection");
+        assert_eq!(
+            heading.role(),
+            egui::accesskit::Role::Heading,
+            "the hero's name is a heading, not a second header label: {:?}",
+            painted_texts(&at_rest)
+        );
+        assert!(
+            says(&at_rest, "Cover of Trips"),
+            "the hero carries the scope's cover: {:?}",
+            painted_texts(&at_rest)
+        );
+        assert_eq!(
+            spoken_labels(&at_rest).iter().filter(|said| said.trim() == "40 photos").count(),
+            1,
+            "the hero carries the count once, not once under a hidden header: {:?}",
+            spoken_labels(&at_rest)
+        );
+        let hero = heading.bounds().expect("the hero's name has bounds");
+        let first_photo = state
+            .cell_rects
+            .iter()
+            .find(|(id, _)| *id == ids[0])
+            .map(|(_, rect)| rect.top())
+            .expect("the collection's cover is a cell");
+        assert!(
+            hero.y1 <= f64::from(first_photo),
+            "the hero stands above the first row of photographs: {hero:?} over {first_photo}"
+        );
+
+        // A wheel sends the grid past the fade's end: the hero is gone and the compact title,
+        // the shell's chrome title block, carries the name and the count.
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 600.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -900.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        for _ in 0..12 {
+            let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        }
+        let offset = state.phone_scroll.expect("the grid records its scroll").0;
+        assert!(
+            offset >= phone_hero_fade_end(778.0),
+            "the wheel carried the grid past the fade's end at {}: {offset}",
+            phone_hero_fade_end(778.0)
+        );
+        let (scrolled, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        // The compact title is the header’s own label, the chrome title block, not the hero’s
+        // heading: one name and one count, painted where the hero’s stood.
+        let compact = spoken_node(&scrolled, "Trips").expect("the compact title takes the name");
+        assert_ne!(
+            compact.role(),
+            egui::accesskit::Role::Heading,
+            "the compact title is chrome, not the hero: {:?}",
+            spoken_labels(&scrolled)
+        );
+        assert!(
+            !says(&scrolled, "Cover of Trips"),
+            "the hero’s cover scrolled away: {:?}",
+            painted_texts(&scrolled)
+        );
+        assert_eq!(
+            spoken_labels(&scrolled).iter().filter(|said| said.trim() == "40 photos").count(),
+            1,
+            "the compact title counts the scope once: {:?}",
+            spoken_labels(&scrolled)
+        );
+
+        // The whole library is not an album: it keeps the tab’s own header and paints no hero.
+        state.collection_filter = None;
+        state.phone_hero_scrolled = false;
+        state.phone_scroll_to = Some(0.0);
+        let (library, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&library, "Library"),
+            "the library’s grid keeps its own header: {:?}",
+            spoken_labels(&library)
+        );
+        assert!(
+            !says(&library, "Cover of Library"),
+            "and paints no album hero: {:?}",
+            painted_texts(&library)
+        );
+        let (library, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&library, "Library"),
+            "the library's grid keeps its own header: {:?}",
+            spoken_labels(&library)
+        );
+        assert!(
+            !says(&library, "Cover of Library"),
+            "and paints no album hero: {:?}",
+            painted_texts(&library)
         );
 
         let _ = std::fs::remove_dir_all(&dir);

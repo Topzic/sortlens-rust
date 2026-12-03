@@ -1293,3 +1293,4 @@
 	Restore all {n} photos to your library?	사진 {n}장을 모두 라이브러리로 되돌릴까요?
 	The photos stay on disk; this only clears their reject flag.	사진은 디스크에 그대로 남고, 제외 표시만 지워집니다.
 	Delete all rejects?	제외한 사진을 모두 삭제할까요?
+	Cover of {title}	{title} 표지

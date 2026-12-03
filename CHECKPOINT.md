@@ -1,5 +1,40 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-tenth) — the phone's grid opens on the album hero
+
+- **Why.** `grid.tsx` measures an album's hero as 38% of the window (`HERO_HEIGHT`, 56), starts the
+compact title's fade 150 points above the hero's bottom (`TITLE_FADE_START`, 57) and finishes it 56 points
+above it (`TITLE_FADE_END`, 58); `chromeTitleStyle` (654–683) fades one name in over that band and
+`AlbumHero` (951–1005) paints the scope's cover behind it with the count under it. The phone's grid had
+only the header's small title and the strip's count, and nothing moved with the photographs.
+- **What shipped.** `crates/ui/src/shell.rs` gained `phone_hero_scope`, `phone_hero_open`,
+`phone_hero_height` (38% clamped to 140–360), the fade band's three readers, `phone_hero_update` (hysteresis:
+expand at offset ≤ 0.5, collapse at the fade's end, so the scroll's clamp cannot bounce a threshold),
+`phone_album_hero` (the scope's first frame through `thumbnails` or an `IMG` placeholder with a `Cover of
+{title}` name, the dark plate, the name at 21 and the count at 12.5) and `PHONE_HERO_BAND`. The hero is the
+canvas's first row, not part of the scroll area, so the scroll bar and scrubber stay pinned while it scrolls.
+A phone scope's header now wears `phone_album_title` (collection, folder, keyword or memory name, or `Rejects`)
+rather than `view_word`, and its compact form fades in over `phone_hero_fade`, named through
+`accesskit_node_builder` because a label widget publishes its text as the node's value; the whole library
+keeps its `Library` header and paints no hero. `Cover of {title}` joined all six
+`crates/ui/src/i18n/*.tsv` catalogues.
+- **Fail-then-pass.** `the_phones_grid_opens_on_the_albums_hero_and_its_title_takes_over_as_it_scrolls`
+failed on the absent hero heading (`Trips`), then on the compact title's name after the wheel, and now walks
+the heading role, `Cover of Trips`, one `40 photos`, the hero above the first cell, a wheel past
+`phone_hero_fade_end(778.0)`, the hero gone with the compact `Trips` no longer a heading, then the library's
+own `Library` header with no `Cover of Library`.
+- **Gates.** `cargo test -p sortlens-ui --lib` (400 passed), `cargo test -p sortlens-mobile --lib` (114
+passed), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0)
+and `cargo xtask snapshot` (every published output unchanged). Not run: `cargo xtask mobile android` (this
+Mac's NDK still lacks `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR`
+font-gap baseline) and the on-device pass (the paired iPhone 15 reports `unavailable`, so the hero is read in
+the tree the host consumes). Known deviations: the hero is clamped where the handoff is not, the count reads
+`{n} photos` rather than `N Items`, the cover is the scope's first frame rather than a separate hero asset,
+and `Show Map` and the cover thumbnail remain absent.
+- **Next.** M10's independently observed on-device acceptance, still blocked on a phone this machine can see.
+- **Files.** `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` files, `docs/MOBILE_PLAN.md`,
+`docs/ROADMAP.md` and `CHECKPOINT.md`.
+
 ## 2026-12-03 (two-hundred-and-ninth) — the yanked pin-project-lite entry is bumped
 
 - **Why.** `deny` failed on `main` (run 47142780792, job 144382522549) with
