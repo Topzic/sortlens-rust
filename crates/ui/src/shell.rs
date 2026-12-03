@@ -8470,11 +8470,6 @@ fn square_grid(
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
-    // The frame's own hand motion moves the grid before the pull reads it. The scroll area takes
-    // the pointer's delta as its fingers move, so a finger that lands and drags on one frame leaves
-    // the grid where the drag put it, and the pull below judges the offset the grid is at now
-    // rather than the one it was at before the drag.
-    ui.ctx().request_discard("a phone grid read its frame");
     if state.phone_drag.is_some() {
         // A finger painting a range must not also scroll the grid; the handoff's pan takes over
         // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
@@ -42926,6 +42921,27 @@ mod tests {
             "a range drag is not a refresh: {actions:?}"
         );
         assert!(!says(&pulled, "Release to reload"), "and it paints no pull hint");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A square grid no finger is touching settles instead of paying a second layout pass on every
+    /// frame it stands still. The pull-to-refresh code asked egui to discard each frame so the pull
+    /// would judge the offset the drag left, but `phone_pull_update` already reads the offset the
+    /// same pass painted; the call was a repaint loop, and egui paints its `PERF WARNING` into the
+    /// frame after the third, which is how the square screenshot baselines stopped matching.
+    #[test]
+    fn the_phones_square_grid_at_rest_asks_for_no_second_pass() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-grid-at-rest");
+        state.grid_mode = GridMode::Square;
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let reasons: Vec<String> = output
+            .platform_output
+            .request_discard_reasons
+            .iter()
+            .map(|cause| cause.reason.to_string())
+            .collect();
+        assert!(reasons.is_empty(), "a square grid at rest asks for no second pass: {reasons:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

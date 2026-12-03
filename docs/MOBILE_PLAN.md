@@ -3391,7 +3391,28 @@ independently observed on-device acceptance, still blocked on a phone this machi
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the run's `Delete` asks its own question and answers through the cull batch's executor (M2).**
+**Latest (2026-12-03): the square grid at rest stops asking egui to discard its frame (CI).** The
+pull-to-refresh tick left one unconditional `request_discard` in `square_grid`; a square grid no finger
+touched asked egui for a second layout pass on every frame, and three in a row makes egui paint its
+`PERF WARNING` into the frame, which is why CI's `screenshots` job compared `library-square-charcoal`
+and `library-square-paper` against a banner (Diff 12684 and 1410) and why a phone in the square layout
+paid a second pass for every idle frame. The call was the pull's, and `phone_pull_update` already reads
+the offset `square_grid` set on the same pass, so the call is gone rather than gated. Red first:
+`the_phones_square_grid_at_rest_asks_for_no_second_pass` panicked with `["a phone grid read its
+frame"]` on the second idle frame and passes now; the pull and range tests still pass without the
+discard. Gates: `cargo test -p sortlens-ui --lib` (395), the `screenshots` test
+`library_grid_paints_both_layouts_in_both_themes` (the banner is gone; this Mac's known `⌘K` font gap
+leaves 105–302 pixels on the four library scenes, so the green baseline is CI's), `cargo xtask ci`
+(exit 0), `cargo xtask mobile ios` (exit 0) and `cargo xtask deny` (advisories ok, exit 0). Files:
+`crates/ui/src/shell.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`. The previous run's other two reds —
+`ci (windows-latest)`'s `ios::tests::the_release_workflow_packs_and_attaches_the_ios_bundle` (the
+one-space `ios:` block read against a CRLF checkout) and the `deny` job's yanked `pin-project-lite`
+report — stay named here for the next red-trunk tick if this push still shows them. Next: the
+independently observed on-device acceptance pass; this machine has Xcode 27.2, a booted iPhone 17
+simulator, the Android NDK 26.3, `adb` and Maestro, so the simulator interaction pass is the next
+slice, while both physical phones still report `unavailable`.
+
+**Previous (2026-12-03): the run's `Delete` asks its own question and answers through the cull batch's executor (M2).**
 The selection page's overflow now carries `Delete` above `Cancel` in both scopes; the row opens a page naming the
 run's count, the two modes and the changed-on-disk warning, and only its `Delete` answer calls
 `Engine::delete_photos`, the executor a cull batch uses, so the audit, the Rejects flag and the receipt's `Restore`

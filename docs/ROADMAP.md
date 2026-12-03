@@ -2268,6 +2268,16 @@ uploads it without a certificate, account or secret.
   at the app's own folders when PhotoKit cannot read, so the pull re-reads a Files-only phone's folders and only
   then takes the Photos branch. A pull and `More`'s `Reload library` ask the same host action.
 
+  **The square grid at rest stopped asking egui to discard its frame (2026-12-03):** the pull-to-refresh
+  slice left one unconditional `request_discard` in `square_grid`, so a grid that no finger touched asked
+  egui for a second layout pass every frame and, three frames in a row, egui painted its `PERF WARNING`
+  into the frame; that is the banner CI's `screenshots` job compared `library-square-charcoal` and
+  `library-square-paper` against, and it is a second pass a phone in the square layout paid for every idle
+  frame. `phone_pull_update` already reads the offset `square_grid` set on the same pass, so the call is
+  gone and the pull and range tests still pass without it.
+  `the_phones_square_grid_at_rest_asks_for_no_second_pass` failed on `["a phone grid read its frame"]` and
+  passes now.
+
   **The viewer and the run share through the system's sheet (2026-12-03):** the viewer's overflow now leads with
   `Share` above `Info` and `Export…`, and the selection page's `Share` row hands over the whole ticked run, in both
   cases with the library's own file rather than the handoff's downloaded JPEG preview.
