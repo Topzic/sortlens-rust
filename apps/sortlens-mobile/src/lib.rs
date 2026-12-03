@@ -170,6 +170,16 @@ pub struct App {
     back: back::Watch,
 }
 
+/// The folders a reload rescans: the app's own folders whose contents moved since their last
+/// scan, in the order the host found them. They are readable on every phone, with or without
+/// Photos access, so a pull on a files-only phone re-reads them the way returning to the app
+/// does. A folder that still looks the way its last scan left it is not offered again, so one
+/// pull is one scan of each folder that changed.
+/// so one pull is one scan of each folder that changed.
+fn rescan_roots(watch: &mut places::FolderWatch, roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    watch.changed(roots)
+}
+
 impl App {
     /// Open the library and the settings under `data_dir` and style the context. The shell's own
     /// title inset is zero: a phone has no traffic lights to clear.
@@ -638,16 +648,31 @@ impl App {
         }
     }
 
-    /// Read the newest page again because the person asked for it after a change. This is the page
+    /// Read the library again because the person asked for it: the pull over the grid on a phone
+    /// with no Photos answer, and the More row's reload after a change. The newest page is the one
     /// `Add photos` starts, so a derivative the phone already holds is overwritten rather than
     /// duplicated; paging restarts at the newest photos because the saved cursor names a library
     /// that is no longer the one on the phone. A refused or revoked permission clears the offer
-    /// instead of leaving a row that cannot keep its promise.
+    /// instead of leaving a row that cannot keep its promise, and a page already running is left
+    /// to finish: it holds the library's next list, and a second one would race it for the same
+    /// directory. The app's own folders are readable on every phone, so they are rescanned before
+    /// any of that: a Files-only phone's pull is that scan and nothing else.
     fn reload_photo_library(&mut self) {
         self.ui.photo_changed = false;
+        // A page already running holds the library's next list; a second one would race it for
+        // the same directory, so a pull during an import waits for that import to finish.
+        if self.importing {
+            self.ui.photo_more = false;
+            return;
+        }
+        let changed = rescan_roots(&mut self.own_folders, places::photo_roots());
+        if !changed.is_empty() {
+            self.scan_roots(changed);
+            self.reloading = true;
+        }
         #[cfg(target_os = "ios")]
         {
-            if self.importing || !photos::access().can_read() {
+            if !photos::access().can_read() {
                 self.ui.photo_more = false;
                 return;
             }
@@ -655,9 +680,11 @@ impl App {
             let _ = photos_page::clear(&self.data_dir);
             self.import_photo_library();
             // A reload is the page that reconciles the cache: when it finishes, the previews of
-            // photos the person deleted are removed. A tap that could not start a page (a revoked
-            // permission, one still running) is not a reload.
-            self.reloading = self.importing;
+            // photos the person deleted are removed. A pull that could not start a page (a
+            // revoked permission) is not a reload.
+            if self.importing {
+                self.reloading = true;
+            }
         }
     }
 
@@ -1213,7 +1240,7 @@ mod tests {
     use sortlens_testkit::Fixture;
     use sortlens_ui::i18n;
 
-    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, places, safe_bands};
+    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, places, rescan_roots, safe_bands};
 
     /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
     /// window is the whole screen, but nothing readable may be painted in the bands iOS reserves.
@@ -1487,6 +1514,34 @@ mod tests {
         scan(&mut engine, &new_home.join("Documents"));
         assert_eq!(engine.roots().len(), 1, "only the live container's root remains");
         assert_eq!(engine.count(&Filter::default()), 1, "the photo is not counted twice");
+    }
+
+    /// A pull on a files-only phone rescans the folders the person put in the app: the reload path
+    /// is not gated behind Photos, which has nothing to read there, and asks the folder watch
+    /// instead of returning early the way it does when the library has no answer.
+    #[test]
+    fn a_reload_without_photo_access_still_scans_the_apps_own_folders() {
+        let unique = format!("sortlens-reload-folders-{}-{}", std::process::id(), line!());
+        let root = std::env::temp_dir().join(unique).join("Documents");
+        std::fs::create_dir_all(&root).expect("a disposable folder");
+        let store = root.parent().expect("the temporary root").join("own-folders.tsv");
+        let roots = vec![root.clone()];
+        let mut watch = places::FolderWatch::open(roots.clone(), store);
+        watch.remember(&roots);
+
+        // The folder as the last scan left it: nothing to read, so the pull is not silent.
+        assert!(
+            rescan_roots(&mut watch, roots.clone()).is_empty(),
+            "an untouched folder is not scanned"
+        );
+        std::fs::write(root.join("IMG_0001.jpg"), b"fixture").expect("a disposable photo");
+        assert_eq!(
+            rescan_roots(&mut watch, roots.clone()),
+            roots,
+            "the copy the person made is the folder a pull scans"
+        );
+        assert!(rescan_roots(&mut watch, roots.clone()).is_empty(), "and one pull is one scan of it");
+        let _ = std::fs::remove_dir_all(root.parent().expect("the temporary root"));
     }
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's

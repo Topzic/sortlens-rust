@@ -136,8 +136,10 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     month-keyed cache → the engine pages the library and the phone caches thumbnails, but nothing is keyed
     by month (partial); `Select`/`Cancel` plus drag-to-extend with edge auto-scroll → `Select`/held-finger
     runs, tap ticks and the held drag landed 2026-11-30, as did the held drag's edge auto-scroll (partial);
-    pull-to-refresh and load-more → the phone's `More` has `Reload library`/`Load more photos` and no
-    pull gesture (partial); an offline-folder banner → the phone badges each missing cell and paints no
+    pull-to-refresh → a Library grid pulled straight down from its top asks the host to re-read the
+    library, with `Pull to reload`/`Release to reload` as a spoken capsule (landed 2026-12-02, the newest
+    M10 progress below); load-more → the phone's `More` has `Load more photos` (partial);
+    an offline-folder banner → the phone badges each missing cell and paints no
     banner (partial); the four zoom levels → the phone offers all four, the dated ones sectioned
     (landed 2026-11-30, the M4 progress below). Because this screen's
     source is its server, its audit says nothing about how the local library pages; that is the phone's own
@@ -3277,9 +3279,60 @@ devices are `unavailable`; it needs the owner, an unlocked phone and the signing
 font-gap baseline; this slice paints nothing). Next: M10's independently observed on-device acceptance, which
 remains blocked on a phone this machine can see.
 
+**Progress (2026-12-02, M10's phone pull-to-refresh: a Library grid pulled down at its top re-reads the library).**
+The handoff's `PhotoGrid` is wrapped in a `RefreshControl` whose `onRefresh` re-reads the page (`(tabs)/index.tsx`),
+and the phone's parity list still called that missing beside `More`'s `Load more photos`. `crates/ui/src/shell.rs`
+now owns the gesture: `phone_pull: Option<(Pos2, bool)>` in `UiState` holds the point a finger went down on and
+whether it has travelled far enough that lifting reloads. `phone_pull_update` arms only in phone Library, not in
+the search results, when the press lands inside the grid viewport, the grid's own offset (written by this frame's
+paint) is within half a point of its top, and no range paint, scrub or pinch owns the pointer. The hint comes up
+from `PHONE_PULL_HINT` (8 pt) as one 132x28 capsule at the top of the grid saying `Pull to reload`, turns into
+`Release to reload` at the vertical `PHONE_PULL_RELOAD` (64 pt, only while the travel is more vertical than it is
+horizontal), and is named as a polite live region through `a11y::label_widget`/`a11y::announce`, so a screen
+reader hears the same sentence a thumb reads. The lift pushes `Action::ReloadPhotoLibrary` exactly once; the pull
+is dropped the moment a drag, a scrub, a pinch or a moved grid takes the pointer, so a grid scrolled away from its
+top is scrolling rather than refreshing. The read happens after `phone_drag_update` and after the layout, and a
+post-drag filter drops a pull whose grid a drag has just taken off its top: the offset judged is the one the grid
+paints on this frame, not the previous one. Two English rows, `Pull to reload` and `Release to reload`, are added
+to the six `crates/ui/src/i18n/*.tsv` catalogues.
+
+The gesture was doing nothing on a Files-only phone, and that is fixed here too. `reload_photo_library` in
+`apps/sortlens-mobile/src/lib.rs` used to early-return whenever PhotoKit could not read, before it looked at the
+app's own folders - which are readable on every phone. It now keeps the `self.importing` guard first (a page in
+flight holds the library's next list), rescans the app's own folders through the module-level `rescan_roots`
+(the folder watch's `changed` over `places::photo_roots()`, so one pull is one scan of each folder that changed),
+and only then takes the iOS PhotoKit branch (`import_cursor = None`, `photos_page::clear`,
+`import_photo_library`, and `reloading` only when a page actually started).
+
+Tests (fail-then-pass): `the_phones_grid_reloads_the_library_when_pulled_down_at_the_top` (a 30 pt pull shows
+`Pull to reload` and asks for nothing; 120 pt shows `Release to reload` and the lift pushes one
+`Action::ReloadPhotoLibrary`; the capsule is gone on the next frame and a second pull does not reload twice;
+after a wheel scrolled the grid away from its top and settled, the same 120 pt pull at the top of the viewport
+pushes no action) and `a_range_drag_at_the_top_does_not_reload_the_library` (a held-finger range paint started
+on `IMG_0001.jpg` and dragged down through `IMG_0002.jpg` reloads nothing and paints no hint). Both were confirmed
+load-bearing by mutation: forcing `at_top` true fails the scrolled case with `a pull below the top is a scroll:
+[ReloadPhotoLibrary]`, and removing the post-drag filter fails it too. The host's own test,
+`a_reload_without_photo_access_still_scans_the_apps_own_folders` in `apps/sortlens-mobile`, walks a folder watch
+through untouched -> one copied photo -> the pull that consumed it, and failed against the old early return. The
+phone's scrubber test also had to stop stepping the clock backwards once its settle frames became relative
+offsets. Files: `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` files,
+`apps/sortlens-mobile/src/lib.rs`, this doc and `docs/ROADMAP.md` (SL-J10). Gates: `cargo test -p sortlens-ui --lib`
+(391), `cargo test -p sortlens-mobile --lib` (110), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all
+-- --check` and `cargo xtask ci` (exit 0). Not run: `cargo xtask mobile` (no host bridge changed),
+`cargo xtask screenshots` (no desktop paint changed) and the on-device pass (it needs the owner, an unlocked
+phone and the signing identity). Next: M10's independently observed on-device acceptance, which remains blocked
+on a phone this machine can see.
+
+
 ## Next slice and execution rules
 
-**Latest (2026-12-02): the iOS device build is a release package, not a folder (M10).** `cargo xtask ios
+**Latest (2026-12-02): the phone's Library grid has pull-to-refresh (M10).** A straight pull down from the
+top of the grid raises a spoken `Pull to reload` capsule, turns it into `Release to reload` at 64 points, and
+the lift asks the host to re-read the library; a grid scrolled away from its top is scrolling, not refreshing,
+and the host now rescans the app's own folders even when Photos has nothing to say. Its next slice is the
+independently observed on-device acceptance pass (it needs the owner, an unlocked paired phone and the identity).
+
+**Previous (2026-12-02): the iOS device build is a release package, not a folder (M10).** `cargo xtask ios
 device` clears any signature and provisioning profile an earlier owner pass left in the bundle, links the fresh
 one and packs it into `sortlens-<version>-ios-unsigned.ipa` beside it, and `docs/RELEASE.md` and the release
 workflow's new `ios` job publish that package with no Apple identity. Its next slice is the independently

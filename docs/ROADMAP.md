@@ -2260,6 +2260,14 @@ fresh bundle and packs it into `sortlens-<version>-ios-unsigned.ipa` beside it â
 the name. The name says `unsigned` because this repository has no Apple identity and invents none; the run
 prints what the package is and what installing still needs, and the release workflow's new `ios` job builds and
 uploads it without a certificate, account or secret.
+
+  **The phone's grid has pull-to-refresh (2026-12-02):** a Library grid pulled straight down from its top raises
+  a spoken `Pull to reload` capsule, turns it into `Release to reload` at 64 points and, on the lift, asks the
+  host to re-read the library; a grid scrolled away from its top leaves the pointer to scrolling, and a range
+  paint, a scrub or a pinch takes it instead. The host's `reload_photo_library` no longer returns before it looks
+  at the app's own folders when PhotoKit cannot read, so the pull re-reads a Files-only phone's folders and only
+  then takes the Photos branch. A pull and `More`'s `Reload library` ask the same host action.
+
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe

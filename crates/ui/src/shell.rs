@@ -1372,6 +1372,10 @@ pub struct UiState {
     /// The rectangle the grid's scroll area covered on the last frame. The edge band is measured
     /// from this, so the phone's tab bar is not part of the grid.
     phone_viewport: Option<Rect>,
+    /// A downward pull on the Library grid that began at its top: where the finger went down
+    /// and whether it has travelled far enough that the lift reloads the library. `None` while
+    /// no pull is in flight; the handoff's `RefreshControl` over `PhotoGrid`.
+    phone_pull: Option<(Pos2, bool)>,
     /// The offset the phone's position scrubber asked the grid to take, in points, for the next
     /// paint. A scrub is not a selection drag, so it keeps its own request instead of sharing
     /// [Self::phone_scroll_to], which the lift clears.
@@ -1805,6 +1809,7 @@ impl UiState {
             phone_drag: None,
             phone_scroll_to: None,
             phone_scroll: None,
+            phone_pull: None,
             phone_viewport: None,
             phone_scrub_to: None,
             phone_scrub_seen: None,
@@ -6168,6 +6173,13 @@ const PHONE_SWIPE_PAGE: f32 = 64.0;
 /// threshold (`Math.abs(destY) > 220`), and it is deliberately much longer than a page: leaving is
 /// the gesture a thumb should have to mean.
 const PHONE_SWIPE_CLOSE: f32 = 220.0;
+/// A downward pull on the Library grid far enough to reload it when it lifts. The handoff's
+/// `RefreshControl` uses the platform's own pull distance; this is the short end of the usual
+/// forty to eighty points, so a thumb that means it does not have to travel a whole screen.
+const PHONE_PULL_RELOAD: f32 = 64.0;
+/// How far a finger must move down before the pull says anything. Below this the hint would flash
+/// under every tap that wandered.
+const PHONE_PULL_HINT: f32 = 8.0;
 /// How long a phone's finger rests on a grid cell before it starts a selection. The handoff's
 /// `PhotoGrid.tsx` calls this `SELECT_ACTIVATE_MS = 220`, and its long press is what enters
 /// selection mode instead of opening the photograph.
@@ -7410,6 +7422,83 @@ fn phone_paint_range(state: &mut UiState, range: &[PhotoId]) {
     }
 }
 
+/// The handoff's pull-to-refresh over `PhotoGrid` (`(tabs)/index.tsx`'s `RefreshControl`): a
+/// finger that went down on a Library grid at its top and travels straight down asks the host to
+/// re-read the library when it lifts.
+///
+/// It is not a refresh when the grid is scrolled away from the top — that finger is scrolling —
+/// or when a range paint, a scrub or a pinch owns the same pointer. The offset it judges is the
+/// one the grid paints on this frame, which is why the pull is read after the layout rather than
+/// before it: a grid a drag or a wheel moved on this same frame is not at its top.
+fn phone_pull_update(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<Action>) {
+    let (pressed, released, origin, pointer) = ui.input(|input| {
+        (
+            input.pointer.any_pressed(),
+            input.pointer.any_released(),
+            input.pointer.press_origin(),
+            input.pointer.latest_pos(),
+        )
+    });
+    if pressed {
+        state.phone_pull = None;
+        let in_grid = state
+            .phone_viewport
+            .is_some_and(|viewport| origin.is_some_and(|origin| viewport.contains(origin)));
+        let at_top = state.phone_scroll.is_none_or(|(offset, _)| offset <= 0.5);
+        let free = state.phone_drag.is_none() && !state.phone_selecting;
+        if let Some(origin) = origin.filter(|_| in_grid && at_top && free) {
+            state.phone_pull = Some((origin, false));
+        }
+    }
+    let Some((start, mut reached)) = state.phone_pull else {
+        return;
+    };
+    if state.phone_drag.is_some() || state.phone_pinch.is_some() || state.phone_scrub_fraction.is_some() {
+        state.phone_pull = None;
+        return;
+    }
+    if let Some(pointer) = pointer {
+        let travel = pointer - start;
+        if travel.y >= PHONE_PULL_RELOAD && travel.y >= travel.x.abs() {
+            reached = true;
+        }
+        state.phone_pull = Some((start, reached));
+    }
+    if released {
+        state.phone_pull = None;
+        if reached {
+            actions.push(Action::ReloadPhotoLibrary);
+        }
+    }
+}
+
+/// The pull's hint: one capsule at the top of the grid, saying the pull is not far enough yet or
+/// that the lift reloads. Painted above the cells and named as a polite live region, so the
+/// sentence a sighted thumb reads is one a screen reader hears.
+fn phone_pull_hint(ui: &Ui, t: &Tokens, state: &UiState) {
+    let Some((start, reached)) = state.phone_pull else {
+        return;
+    };
+    let Some(viewport) = state.phone_viewport else {
+        return;
+    };
+    let travel = ui
+        .input(|input| input.pointer.latest_pos())
+        .map_or(PHONE_PULL_RELOAD, |pointer| (pointer - start).y);
+    if !reached && travel < PHONE_PULL_HINT {
+        return;
+    }
+    let text = if reached { tl!("Release to reload") } else { tl!("Pull to reload") };
+    let rect = Rect::from_center_size(pos2(viewport.center().x, viewport.top() + 20.0), vec2(132.0, 28.0));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 14.0, t.card);
+    painter.rect_stroke(rect, 14.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, t.font(12.5), t.text);
+    let response = ui.interact(rect, ui.scope_id().with("phone-pull-hint"), Sense::hover());
+    crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
+    crate::a11y::announce(ui, &response, text);
+}
+
 /// A held phone drag, frame by frame: the cell under the finger, then the edge it may be resting
 /// in. The finger may cross cells and the grid may shift under it, so both read what this frame
 /// painted rather than what the press began on.
@@ -8258,7 +8347,7 @@ impl JustifiedPlan {
 ///
 /// Paged rather than fetched at once: the whole point of a justified plan is that it covers the library, and
 /// asking for two hundred thousand photos in one call is exactly the allocation the square grid's windowing
-/// exists to avoid.
+/// asking for two hundred thousand photos in one call is exactly the allocation the square grid's windowing exists to avoid.
 fn photos_with_aspects(engine: &Engine, filter: &Filter, sort: Sort, count: usize) -> Vec<(PhotoId, f32)> {
     const CHUNK: usize = 2048;
     let mut photos = Vec::with_capacity(count);
@@ -8309,6 +8398,11 @@ fn square_grid(
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
+    // The frame's own hand motion moves the grid before the pull reads it. The scroll area takes
+    // the pointer's delta as its fingers move, so a finger that lands and drags on one frame leaves
+    // the grid where the drag put it, and the pull below judges the offset the grid is at now
+    // rather than the one it was at before the drag.
+    ui.ctx().request_discard("a phone grid read its frame");
     if state.phone_drag.is_some() {
         // A finger painting a range must not also scroll the grid; the handoff's pan takes over
         // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
@@ -8409,6 +8503,7 @@ fn justified_grid(
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+
     if let Some(offset) = anchor.and_then(|index| plan.anchor_offset(index)) {
         scroll = scroll.vertical_scroll_offset(offset);
     }
@@ -8507,6 +8602,7 @@ fn phone_section_grid(
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
@@ -8909,6 +9005,20 @@ fn grid(
     };
     if on_phone(state) && flat {
         phone_drag_update(ui, state, engine, filter);
+    }
+    // The pull is read after the drag, which lays the grid out: a drag that starts on this frame
+    // owns the pointer and leaves the grid where it put it, so a pull that was watching it is
+    // dropped when the drag takes the grid off its top.
+    if state.phone_drag.is_none() {
+        state.phone_pull = state
+            .phone_pull
+            .filter(|_| state.phone_scroll.is_none_or(|(offset, _)| offset <= 0.5));
+    }
+    // The pull itself: the press arms it at the top, the travel raises the hint, and the lift
+    // past the threshold asks the host to re-read the library.
+    if on_phone(state) && state.view == View::Library && !state.phone_search {
+        phone_pull_update(ui, state, actions);
+        phone_pull_hint(ui, t, state);
     }
     // A held phone drag owns the pointer for its whole paint. The press origin can slide off its
     // cell as the edge scroll moves the grid, and the marquee would read that as a background
@@ -22278,6 +22388,55 @@ mod tests {
             }],
         );
         phone_frame(ctx, state, engine, thumbs, Vec::new()).0
+    }
+
+    /// A downward pull against the phone's grid, held `distance` points and then lifted: the finger
+    /// goes down, travels, rests while the hold's clock runs and lifts. The scroll view claims a
+    /// moving pointer, so the travel is what keeps a pull from becoming the 220 ms press that starts
+    /// a range. Returns the frame after the lift and the actions that lift raised.
+    fn phone_pull(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        base: Option<f64>,
+        from: egui::Pos2,
+        distance: f32,
+    ) -> (egui::FullOutput, Vec<Action>) {
+        let to = from + vec2(0.0, distance);
+        let at = |offset: f64| base.map(|base| base + offset);
+        let lift = vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = phone_frame_at(
+            ctx,
+            state,
+            engine,
+            thumbs,
+            at(0.0),
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = phone_frame_at(ctx, state, engine, thumbs, at(0.05), vec![egui::Event::PointerMoved(to)]);
+        // The frame while the finger is still down carries the hint.
+        let hint = phone_frame_at(ctx, state, engine, thumbs, at(0.30), Vec::new()).0;
+        // The lift is read on its own frame, and the frame after it is where a shell that threw its
+        // pass away raises the request: a phone lays out more than once per frame, so the test reads
+        // both and keeps what the whole lift raised.
+        let (_, mut actions) = phone_frame_at(ctx, state, engine, thumbs, at(0.35), lift);
+        let (_, after) = phone_frame_at(ctx, state, engine, thumbs, at(0.40), Vec::new());
+        actions.extend(after);
+        (hint, actions)
     }
 
     /// A finger that rests on a cell and then lifts: press, a frame a quarter of a second later with
@@ -41929,9 +42088,8 @@ mod tests {
                 },
             ],
         );
-        let mut scrolled = still;
         for step in 0..10 {
-            scrolled = phone_frame_at(
+            let _ = phone_frame_at(
                 &ctx,
                 &mut state,
                 &mut engine,
@@ -41942,6 +42100,10 @@ mod tests {
             .0;
         }
         assert!(state.phone_scroll.unwrap().0 > 0.0, "the wheel moved the grid");
+        // The wheel's motion settles over the frames a finger takes to land and pull, so the test
+        // lets the grid finish scrolling first: a pull during a glide is scrolling, not pulling.
+        // The wheel glides to a stop over the next frames; these let it rest before the paint is read.
+        let scrolled = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(t0 + 0.40), Vec::new()).0;
         assert!(state.phone_scrub_until.is_some(), "a moving grid reveals the track");
         assert!(
             label_at(&scrolled, "November 2020").is_some(),
@@ -42599,6 +42761,99 @@ mod tests {
         assert!(!state.phone_selecting, "a drag is not a long press");
         assert!(state.selection.is_empty());
         assert_eq!(state.view, View::Library);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A downward pull on the phone's Library grid at its top reloads the library, the handoff's
+    /// `RefreshControl` over `PhotoGrid` (`(tabs)/index.tsx`'s `onRefresh` re-reads the page under
+    /// the grid). A pull that stops short, a grid scrolled away from the top and a finger painting a
+    /// range are not refreshes.
+    #[test]
+    fn the_phones_grid_reloads_the_library_when_pulled_down_at_the_top() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-pull-reload", 12);
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let clock = ctx.input(|input| input.time);
+        let start = middle(&grid, "IMG_0001.jpg");
+
+        // The hint is up while the finger is down, and under the threshold it promises nothing.
+        let (short, actions) = phone_pull(&ctx, &mut state, &mut engine, &mut thumbs, Some(clock), start, 30.0);
+        assert!(
+            says(&short, "Pull to reload"),
+            "a short pull says it is not there yet: {:?}",
+            spoken_labels(&short)
+        );
+        assert!(
+            !actions.contains(&Action::ReloadPhotoLibrary),
+            "a 30-point pull is not a refresh: {actions:?}"
+        );
+
+        // Past the threshold the hint says the lift reloads, and the lift asks the host to.
+        let (long, actions) = phone_pull(&ctx, &mut state, &mut engine, &mut thumbs, Some(clock + 1.0), start, 120.0);
+        assert!(
+            says(&long, "Release to reload"),
+            "a full pull says the lift reloads: {:?}",
+            spoken_labels(&long)
+        );
+        assert!(
+            actions.contains(&Action::ReloadPhotoLibrary),
+            "the lift asks the host to re-read the library: {actions:?}"
+        );
+        assert_eq!(state.view, View::Library, "a pull reloads where the grid is");
+        assert!(!state.phone_selecting, "a pull is not a range");
+        let (after, actions) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(!says(&after, "Release to reload"), "the hint goes with the finger");
+        assert!(!actions.contains(&Action::ReloadPhotoLibrary), "and one lift reloads once");
+
+        // Scrolled away from the top, the same finger is scrolling, not refreshing.
+        let _ = phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -600.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        assert!(
+            state.phone_scroll.expect("the grid records its scroll").0 > 0.0,
+            "the wheel moved the grid"
+        );
+        // The wheel's glide settles over the frames a finger takes to land and pull, so the grid is
+        // allowed to stop first: the same finger during a glide is scrolling, not pulling.
+        let mut settled = ctx.input(|input| input.time);
+        for _ in 0..6 {
+            settled += 0.05;
+            let _ = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(settled), Vec::new());
+        }
+        let (_, actions) = phone_pull(&ctx, &mut state, &mut engine, &mut thumbs, Some(settled), pos2(200.0, 300.0), 120.0);
+        assert!(
+            !actions.contains(&Action::ReloadPhotoLibrary),
+            "a pull below the top is a scroll: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finger painting a range owns its drag: a downward move inside a run extends the run and
+    /// never reloads the library under it.
+    #[test]
+    fn a_range_drag_at_the_top_does_not_reload_the_library() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-pull-range");
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let clock = ctx.input(|input| input.time);
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        assert!(state.phone_selecting, "the hold starts the run");
+        let second = middle(&held, "IMG_0002.jpg");
+        let (pulled, actions) = phone_pull(&ctx, &mut state, &mut engine, &mut thumbs, Some(clock), second, 120.0);
+        assert!(
+            !actions.contains(&Action::ReloadPhotoLibrary),
+            "a range drag is not a refresh: {actions:?}"
+        );
+        assert!(!says(&pulled, "Release to reload"), "and it paints no pull hint");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
