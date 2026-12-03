@@ -19,7 +19,7 @@ in the working tree is not finished.
 ## Evidence and limits
 
 - The owner's screenshots show: Library (light and dark, photo count, select/filter controls, Years/Months/Days/All Photos, four-column grid), For You memory/highlight cards, Albums with folder and album rows and counts, Search with recents and keyboard, Stats, a map with photo clusters, and a full-screen swipe-review view with progress, reject/skip/undo/keep. They are visual references, not proof of underlying behavior.
-- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, the places screen (`places.tsx`) joined them with its phone page on 2026-11-29, the stats screen (`stats.tsx`) joined them the same day, and the People screen (`people.tsx`) and login (`login.tsx`) joined them on 2026-11-30, and the credential store (`ios-app/src/auth/AuthContext.tsx`) joined them on 2026-12-01; the data model, backend compatibility, settings and migration path are still unaudited. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
+- The named reference is `~/Documents/sortlens-mac-handoff-20260504-190347-main`. On 2026-11-28 macOS returned `Operation not permitted` when listing it. **Access was granted on 2026-11-29** and the folder now reads: bounded audits of the project's shape, the viewer, the swipe review, the Info sheet and the album/folder `grid.tsx` route are in this doc; the album hierarchy (the `(tabs)/albums.tsx` directory) and the Library tab's `TimelineGallery` joined them on 2026-11-29, and the search tab (`(tabs)/search.tsx`) and the For You tab (`(tabs)/for-you.tsx`) joined them the same day, the places screen (`places.tsx`) joined them with its phone page on 2026-11-29, the stats screen (`stats.tsx`) joined them the same day, and the People screen (`people.tsx`) and login (`login.tsx`) joined them on 2026-11-30, and the credential store (`ios-app/src/auth/AuthContext.tsx`) joined them on 2026-12-01; the data model, settings storage and migration path audits landed on 2026-12-02 (M0 and M10 above), and backend compatibility is audited only to the wire this build speaks (paging, thumbnails, the viewer preview, and the rate/flag/label writes), while the server-only rows wait on M8/M9. Do not claim complete parity from screenshots or from one screen's audit. Continue the audit screen by screen, writing the evidence-backed matrix here and adjusting the order below. Distinguish implemented features from mockups and unsupported flows. Never copy credentials, user data or proprietary assets into this repository.
 - `apps/sortlens-mobile/src/lib.rs` currently hosts the shared desktop shell; it uses its own engine and data directory. `places.rs` looks in the iOS sandbox's Documents folder, not the system Photos library. Pairing and sending exist in `send.rs`; the phone does not yet expose a remote-server library browser. `crates/remote/src/client.rs` contains client helpers for snapshot and thumbnails; `apps/sortlens-server` exposes allow-listed commands, thumbnails, and uploads. These are building blocks, not evidence of end-to-end phone browsing.
 - **Security constraint:** today's `TcpTransport` and `sortlens-server` use plain HTTP/TCP on loopback, including pairing codes and bearer tokens (a `--bind lan` start serves the pinned TLS identity unless `--allow-plaintext-lan` asks otherwise, and such a plaintext LAN link is never safe to expose); until 2026-12-01 the phone kept the token in its settings file (the iOS build now uses the Keychain, and Android's Keystore bridge is still owed — M8 below). LAN binding is not safe Internet access. Do not expose the existing server or forward its port to the Internet, or claim that it works securely from anywhere. The replacement requires authenticated encrypted transport, protected credentials and a reviewed remote-access deployment before external use.
 - Xcode 27.2 with the iOS 27.2 SDK, a booted iPhone 17 simulator and a paired iPhone 15 were present on 2026-11-28; one Apple Development identity exists. The simulator launch works after the scene-lifecycle fix recorded under M1, and the window now reports the phone's safe-area insets (62 pt top, 34 pt bottom) instead of zero — the shared shell now lays out inside them (M2 progress). The frame was stretched and its bottom 96 pt cropped because the pinned winit fork's iOS `inner_size()` reported 402×778 for a 402×874 layer; that was **fixed 2026-11-28** by the vendored winit patch in `vendor/winit` (M2 progress has the measurements and the 1206×2622 screenshot), and the simulator launch now shows the whole bar. The earlier launchable bundle relied on falsified `LC_BUILD_VERSION ... sdk 18.0` metadata; that is gone. The GPU-limit clamp in `apps/sortlens-mobile/src/entry.rs` landed in `c878251`; it is part of the build that launches and is a committed change, not a working-tree one. A real-device launch was not attempted: installing over the existing device app needs a decision about bundle identity and its data (M10), and signing stays the owner's. Toolchains and devices can change: probe before reporting a blocker. A development profile is not a distribution identity or a reproducible release pipeline.
@@ -3389,9 +3389,37 @@ both frames at `Flag::Reject`. Gates: `cargo test -p sortlens-ui --lib` (394), `
 on-device pass (both physical phones report `unavailable`, and there is no signing identity). Next: the
 independently observed on-device acceptance, still blocked on a phone this machine can see.
 
+**Progress (2026-12-03, the iOS release-workflow test reads a Windows checkout: the windows CI red).**
+`ci (windows-latest)` failed before this tick (run 47133094333 on `1552ed9`) at
+`ios::tests::the_release_workflow_packs_and_attaches_the_ios_bundle` with `the release workflow has an iOS
+job`: the test took the `include_str!` bytes of the workflow and searched for its LF job headers (`ios:`
+and `publish:` as one-space lines after a newline), while a Windows checkout hands the same tracked file
+back with CRLF, so the job was present and the search could not see it. That is a defect in the test's
+reader, not in `.github/workflows/release.yml` (whose one-space `jobs:` are valid YAML and unchanged).
+`xtask/src/ios.rs` now reads the workflow through `release_workflow_jobs`, which settles CRLF to LF once and
+then returns the iOS and publish job slices; both tests read the same two jobs from either checkout. Red
+first: `the_release_workflow_reads_with_windows_line_endings` panicked on the unnormalised reader at
+`xtask/src/ios.rs:1499` with `the release workflow has an iOS job`, and passes now;
+`the_release_workflow_packs_and_attaches_the_ios_bundle` still reads the shipped rules. Gates this tick:
+`cargo test -p xtask` (85), `cargo clippy -p xtask --all-targets -- -D warnings`, `cargo fmt --all --
+--check` and the full `cargo xtask ci` (exit 0). Not verified: the Windows runner itself (only the CRLF
+text is reproduced here); the `deny` job is still red on the yanked `pin-project-lite 0.2.18` in
+`Cargo.lock` (a lockfile bump, not this test), and the `screenshots` run on `636aab3` (47142780792) was
+still in progress when this tick ended. Files: `xtask/src/ios.rs`, this doc, `docs/ROADMAP.md` and
+`CHECKPOINT.md`. Next: the `deny` job's yanked lock entry, then the simulator interaction pass the
+previous tick named.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the square grid at rest stops asking egui to discard its frame (CI).** The
+**Latest (2026-12-03): the iOS release-workflow test reads a Windows checkout (CI).** The `ci
+(windows-latest)` red was the release-workflow test searching the workflow's `include_str!` bytes for LF
+job headers that a CRLF checkout does not contain; `release_workflow_jobs` (`xtask/src/ios.rs`) now settles
+the line ending before reading the iOS and publish jobs, and
+`the_release_workflow_reads_with_windows_line_endings` failed on `the release workflow has an iOS job`
+before the change and passes after. Next: the `deny` job's yanked `pin-project-lite 0.2.18`, then the
+simulator interaction pass.
+
+**Previous (2026-12-03): the square grid at rest stops asking egui to discard its frame (CI).** The
 pull-to-refresh tick left one unconditional `request_discard` in `square_grid`; a square grid no finger
 touched asked egui for a second layout pass on every frame, and three in a row makes egui paint its
 `PERF WARNING` into the frame, which is why CI's `screenshots` job compared `library-square-charcoal`

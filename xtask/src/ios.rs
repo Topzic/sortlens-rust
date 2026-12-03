@@ -1492,15 +1492,35 @@ mod tests {
         assert_eq!(name, "sortlens-0.1.0-ios-development.ipa");
     }
 
+    /// The release workflow's iOS job and its publish job. A checkout on Windows may hand the file
+    /// back with CRLF line endings, so the line ending is settled first and a job header is still one
+    /// line.
+    fn release_workflow_jobs(workflow: &str) -> (String, String) {
+        let workflow = workflow.replace("\r\n", "\n");
+        let ios = workflow.find("\n  ios:\n").expect("the release workflow has an iOS job");
+        let publish = workflow.find("\n  publish:\n").expect("the release workflow has a publish job");
+        (workflow[ios..publish].to_owned(), workflow[publish..].to_owned())
+    }
+
+    /// The release workflow reads the same from a Windows checkout: with CRLF line endings the iOS
+    /// and publish jobs are still found, and the slices are the same text as the LF file.
+    #[test]
+    fn the_release_workflow_reads_with_windows_line_endings() {
+        let shipped = include_str!("../../.github/workflows/release.yml");
+        let (lf_job, lf_attach) = release_workflow_jobs(shipped);
+        let windows = shipped.replace('\n', "\r\n");
+        let (windows_job, windows_attach) = release_workflow_jobs(&windows);
+        assert_eq!(windows_job, lf_job, "the iOS job is the same job with CRLF");
+        assert_eq!(windows_attach, lf_attach, "the publish job is the same job with CRLF");
+    }
     /// The release workflow publishes the packages a Mac without an Apple identity can make, with
     /// the same one-glob-per-line rule the APK follows: an unsigned bundle packed into the release
     /// is the artefact that proves the phone build, and the line that builds it runs on macOS.
     #[test]
     fn the_release_workflow_packs_and_attaches_the_ios_bundle() {
         let workflow = include_str!("../../.github/workflows/release.yml");
-        let ios = workflow.find("\n  ios:\n").expect("the release workflow has an iOS job");
-        let publish = workflow.find("\n  publish:\n").expect("the release workflow has a publish job");
-        let job = &workflow[ios..publish];
+        let (job, attach) = release_workflow_jobs(workflow);
+
         for needle in [
             "runs-on: macos-latest",
             "cargo xtask ios device",
@@ -1509,7 +1529,7 @@ mod tests {
         ] {
             assert!(job.contains(needle), "the iOS release job never says {needle}");
         }
-        let attach = &workflow[publish..];
+
         for needle in ["dist/*.ipa", "dist/*.apk"] {
             assert!(attach.contains(needle), "the release does not attach {needle}");
         }

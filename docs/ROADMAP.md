@@ -2249,6 +2249,12 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
+`the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
+headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line
+ending first, and `the_release_workflow_reads_with_windows_line_endings` failed on the unnormalised reader and
+passes now. The remaining reds named for the next tick: the `deny` job's yanked `pin-project-lite 0.2.18`, and
+the on-device/simulator pass.
   **The device bundle installs (2026-11-30):** `cargo xtask ios device` now asks cargo for the iOS static
   library only (`cargo rustc --crate-type staticlib`), so the Android dylib's Keychain symbols no longer
   fail the link; the signed bundle installs on the paired iPhone with `devicectl`, and its first launch

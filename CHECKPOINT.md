@@ -1,5 +1,24 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-eighth) — the iOS release test reads a Windows checkout
+
+- **Why.** `ci (windows-latest)` was red (run 47133094333 on `1552ed9`) at
+   `ios::tests::the_release_workflow_packs_and_attaches_the_ios_bundle`: the test searched the bytes of
+   `include_str!("../../.github/workflows/release.yml")` for its LF job headers, and a Windows checkout hands
+   that tracked file back with CRLF, so the `ios:` header was present and the search panicked with `the
+   release workflow has an iOS job`. The workflow is valid one-space YAML and did not change.
+- **What shipped.** `xtask/src/ios.rs` gained `release_workflow_jobs`, which normalises CRLF to LF once and
+   returns the iOS and publish job slices; both release-workflow tests now read through it.
+- **Tests (fail-then-pass).** `the_release_workflow_reads_with_windows_line_endings` failed on the
+   unnormalised reader at `xtask/src/ios.rs:1499` (`the release workflow has an iOS job`) and passes now;
+   `the_release_workflow_packs_and_attaches_the_ios_bundle` keeps its rules.
+- **Gates.** `cargo test -p xtask` (85), `cargo clippy -p xtask --all-targets -- -D warnings`,
+   `cargo fmt --all -- --check`, and the full `cargo xtask ci` (exit 0).
+- **Not verified, next.** The Windows runner itself (only the CRLF text was reproduced here); `deny` is
+   still red on the yanked `pin-project-lite 0.2.18` in `Cargo.lock`, and the `screenshots` job for `636aab3`
+   (run 47142780792) was still in progress. Next: the yanked lock entry, then the simulator interaction pass.
+- **Files.** `xtask/src/ios.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+
 ## 2026-12-01 (two-hundred-and-seventh) — 0.2.0, and the trunk is green on every runner again
 
 - **Why.** Cutting the release the version is for. `docs/RELEASE.md` asks for `cargo xtask ci` green on
