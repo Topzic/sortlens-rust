@@ -3502,7 +3502,42 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's grid plays the reference's slideshow, and a tap ends it).** `grid.tsx`
+**Latest (2026-12-03, the phone's grid opens its album's own menu and deletes a collection from it).**
+`grid.tsx` gives the chrome's trailing edge a second glyph beside the play control (779–786, drawn while
+`!selectionMode`) whose press opens `AlbumOverflowMenu` (`src/components/AlbumOverflowMenu.tsx`): a header
+naming the album with its count, then the rows `Share`, `Add Photos` and `Show Map`, with a destructive
+`Delete Album` for a collection and `Restore All`/`Delete All` in the recycle bin; `onShareAlbum`
+(357–367) shares the first frame only, `onAddPhotos` (369–374) only says `From Library, tap Select, choose
+photos, then Collection to put them here.`, and `onDeleteAlbum` (386–408) asks
+`Delete “{title}”? Photos will stay in your library.` with `Cancel`/`Delete`, deletes the collection and
+calls `router.back()`. The phone's grid had the play control and the run's own overflow, but no menu for
+the scope itself, so a collection could only be deleted from the desktop's multi-row menu. `top_bar`
+(`crates/ui/src/shell.rs`) now paints `Album actions` (`Icon::Ellipsis`, 45 in `ALL`, over the new
+`assets/icons/ellipsis.svg`) beside the play control while the grid holds photographs, no selection is up
+and the scope is not the rejects bin; `phone_album_menu_page` paints the handoff's page and
+`UiState.phone_album_page` its `Actions`/`Delete` flag: the header names the scope from its own memory,
+collection or folder (`phone_album_title`) with `phone_album_count_text`, the rows are `nav_row`s — `Share`
+pushes `Action::SharePhotos` for the whole scope, `Add photos` says the handoff's sentence through the
+notice bar — and `Delete Album` appears for a collection only, asking `collection_delete_label(1)` with the
+photos-stay sentence before `delete_collections_now` runs the same executor the multi-row menu uses; the
+page closes, clears the scope and lands on Albums, where the receipt says `Collection deleted — the photos
+stay in the library`. `phone_page_open`, `dismiss_top_window` (Delete → Actions → None) and the
+window-grew-past-the-phone block all carry the flag, and the three rows are in all six catalogues. Red
+first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection` failed on the grid's missing
+`Album actions`, then on the landing assertion (`No collections yet`, a label Albums never paints), and now walks ellipsis → header
+(`Trips`, `2 photos`) → `Share` (the scope's ids to the sheet, menu closed) → `Add photos` (the sentence,
+menu up) → `Delete Album` → the question → `Delete` → the set gone, the three photos in the library and
+Albums up. Gates: `cargo test -p sortlens-ui --lib` (398 passed), `cargo clippy -p sortlens-ui
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` and `cargo xtask deny` (exit
+0, the lock untouched). No device or simulator walk this tick: the installed simulator build predates the
+menu, so the shell test is the only witness. Known deviations: the header has no cover thumbnail, `Share`
+carries the whole scope where the handoff shares its first frame, `Add photos` is the sentence rather than
+an alert, the delete lands on Albums rather than the screen the album was opened from, and the destructive
+row is not tinted. Still open: the album hero's compressed header, the menu's `Show Map` (which needs a
+collection-scoped places read), the recycle bin's `Restore All`/`Delete All` rows and a Maestro flow for
+this menu. The previous entry follows.
+
+**Previous (2026-12-03, the phone's grid plays the reference's slideshow, and a tap ends it).** `grid.tsx`
 puts the slideshow's play control on the chrome's trailing edge (770–775), offers it only while
 `displayImages` is non-empty and no selection is up (695–728, 762–768), and `playSlideshow` (352–356) opens
 `/viewer` on `displayImages[0]` with `slideshow: '1'`; `viewer.tsx` starts the chrome down (675, 682), holds

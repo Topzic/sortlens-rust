@@ -38,6 +38,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("contrast", include_bytes!("../../../assets/icons/contrast.svg")),
     ("density", include_bytes!("../../../assets/icons/density.svg")),
     ("droplet", include_bytes!("../../../assets/icons/droplet.svg")),
+    ("ellipsis", include_bytes!("../../../assets/icons/ellipsis.svg")),
     ("export", include_bytes!("../../../assets/icons/export.svg")),
     ("film", include_bytes!("../../../assets/icons/film.svg")),
     ("flag", include_bytes!("../../../assets/icons/flag.svg")),
@@ -113,6 +114,8 @@ pub enum Icon {
     ChevronLeft,
     /// A section that is folded away.
     ChevronRight,
+    /// The scope's own actions, on the grid chrome's trailing edge beside the play control.
+    Ellipsis,
     /// Similar-photo results.
     Similar,
     /// Two photographs side by side.
@@ -167,7 +170,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
@@ -180,6 +183,7 @@ impl Icon {
         Self::Contrast,
         Self::Density,
         Self::Droplet,
+        Self::Ellipsis,
         Self::Export,
         Self::Film,
         Self::Flag,
@@ -229,6 +233,7 @@ impl Icon {
             Self::Contrast => "contrast",
             Self::Density => "density",
             Self::Droplet => "droplet",
+            Self::Ellipsis => "ellipsis",
             Self::Export => "export",
             Self::Film => "film",
             Self::Funnel => "funnel",

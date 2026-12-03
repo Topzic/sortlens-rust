@@ -1243,6 +1243,23 @@ pub enum PhoneSelectionPage {
     Delete,
 }
 
+/// Which view the phone grid's album menu is showing: the handoff's ellipsis over the scope.
+///
+/// `grid.tsx` puts an ellipsis on the chrome's trailing edge (779–786, 781–800) beside the play
+/// control that opens `AlbumOverflowMenu` (`src/components/AlbumOverflowMenu.tsx`): a header
+/// naming the album with its cover and count, `Share`, `Add Photos` and `Show Map`, with
+/// `Delete Album` for a collection and `Restore All`/`Delete All` in the recycle bin.
+/// `None` while the page is closed; `Actions` paints the rows the local engine backs, and
+/// `Delete` is the question the collection's row asks first, the way the handoff's
+/// `Alert.alert` does before `api.deleteCollection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneAlbumPage {
+    /// The scope's rows: `Share`, `Add photos` and, for a collection, `Delete Album`.
+    Actions,
+    /// The question `Delete Album` asks before it removes the collection; the photos stay.
+    Delete,
+}
+
 /// Everything the shell remembers between frames.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -1343,6 +1360,10 @@ pub struct UiState {
     /// The phone selection's overflow page, the handoff's ellipsis: decision 6's (7). `None` while
     /// the page is closed; the run it acts on is [`Self::selection`].
     pub phone_selection_page: Option<PhoneSelectionPage>,
+    /// The phone grid's album menu, the handoff's second ellipsis: `grid.tsx` keeps one beside the
+    /// play control (779–786) that opens `AlbumOverflowMenu`, and the scope it acts on is the grid's
+    /// own filter rather than a run. `None` while the page is closed.
+    pub phone_album_page: Option<PhoneAlbumPage>,
     /// How many cells across the phone's grid paints, once a pinch has chosen.
     ///
     /// `None` is the width's own answer (the density), which is what a fresh phone shows. A chosen
@@ -1830,6 +1851,7 @@ impl UiState {
             system_back: false,
             phone_selecting: false,
             phone_selection_page: None,
+            phone_album_page: None,
             phone_columns: None,
             phone_zoom: PhoneZoom::All,
             phone_sections: PhoneSections::default(),
@@ -2403,6 +2425,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_shelf = false;
         state.phone_remote_photo = None;
         state.phone_selection_page = None;
+        state.phone_album_page = None;
         state.phone_place = None;
         state.phone_map_cluster = None;
         state.phone_map_centre = None;
@@ -2729,6 +2752,12 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.phone_selection_page.is_some() {
         phone_selection_menu_page(ui, state, t, engine, actions);
     }
+    // The grid's album menu is the scope's own page, the handoff's second ellipsis over the
+    // album whose chrome painted it. It never stacks on a run's page: the run's chrome is what
+    // the grid shows instead, so only one of the two is up at a time.
+    if state.phone_album_page.is_some() {
+        phone_album_menu_page(ui, state, t, engine, actions);
+    }
     if state.bell_open {
         bell_popover(ui, state, t);
     }
@@ -2818,6 +2847,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || state.phone_places
         || state.phone_stats
         || state.phone_selection_page.is_some()
+        || state.phone_album_page.is_some()
         || state.tag_edit.is_some()
         || state.quit_open
         || state.settings_open
@@ -2855,6 +2885,15 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
             PhoneSelectionPage::Actions => None,
             PhoneSelectionPage::Collections => Some(PhoneSelectionPage::Actions),
             PhoneSelectionPage::Delete => Some(PhoneSelectionPage::Actions),
+        };
+        return true;
+    }
+    // The album menu unwinds the way its own pages nest: the delete question steps back to the
+    // rows, and the rows then close, leaving the grid and its scope alone.
+    if let Some(page) = state.phone_album_page {
+        state.phone_album_page = match page {
+            PhoneAlbumPage::Actions => None,
+            PhoneAlbumPage::Delete => Some(PhoneAlbumPage::Actions),
         };
         return true;
     }
@@ -3076,11 +3115,18 @@ fn top_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, ac
                     // while the grid holds photographs and the scope is not the rejects bin. A
                     // selection is the run's own chrome and returns above, so it cannot sit beside
                     // the play control.
-                    if grid_holds_photos
-                        && state.flag_filter != Some(Flag::Reject)
-                        && glyph_button(ui, t, crate::icons::Icon::Play, tl!("Play slideshow"), false).clicked()
-                    {
-                        phone_play_slideshow(state, engine, ui.input(|input| input.time));
+                    if grid_holds_photos && state.flag_filter != Some(Flag::Reject) {
+                        if glyph_button(ui, t, crate::icons::Icon::Play, tl!("Play slideshow"), false).clicked() {
+                            phone_play_slideshow(state, engine, ui.input(|input| input.time));
+                        }
+                        // The handoff's second glyph on that edge is the album's ellipsis (`grid.tsx:779–786`),
+                        // which opens `AlbumOverflowMenu` over the scope: its own share, the sentence that puts
+                        // photographs in it from the Library, and for a collection its delete. It sits beside the
+                        // play control only where the grid is a scope a menu can act on — not in the rejects bin,
+                        // whose own rows (Restore All, Delete All) are still open.
+                        if glyph_button(ui, t, crate::icons::Icon::Ellipsis, tl!("Album actions"), false).clicked() {
+                            state.phone_album_page = Some(PhoneAlbumPage::Actions);
+                        }
                     }
                     // Every control from here on is a glyph with a name: the bar is what a person looks at
                     // while deciding about a photograph, so it carries no words a picture can carry. The
@@ -4541,6 +4587,162 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     }
 }
 
+/// The card's own name over the phone's grid: the memory's title, the collection's or the
+/// folder's name, and the destination's word only when the grid is the whole library.
+fn phone_album_title(state: &UiState, engine: &Engine) -> String {
+    if let Some(memory) = state.memory_in_effect() {
+        return memory.title.clone();
+    }
+    if let Some(id) = state.collection_filter
+        && let Some(collection) = engine.collections().iter().find(|collection| collection.id == id)
+    {
+        return collection.name.clone();
+    }
+    if state.root.is_some() && !state.folder.is_empty() {
+        return folder_name(&state.folder);
+    }
+    if let Some(root) = state.root.as_ref() {
+        return folder_name(root);
+    }
+    view_word(state.view).to_owned()
+}
+
+/// The number of photographs a scope holds, in the reader's digits.
+fn phone_album_count_text(count: usize) -> String {
+    let digits = format_count(count as u64);
+    if count == 1 {
+        crate::i18n::fmt("{n} photo", &[("n", &digits)])
+    } else {
+        crate::i18n::fmt("{n} photos", &[("n", &digits)])
+    }
+}
+
+/// The grid's album menu: decision 6's second ellipsis, the handoff's `AlbumOverflowMenu`.
+///
+/// `grid.tsx` puts an ellipsis beside the play control (779–786) that opens
+/// `AlbumOverflowMenu` (`ios-app/src/components/AlbumOverflowMenu.tsx`): a header naming the
+/// album with its cover and count, then `Share`, `Add Photos` and `Show Map`, with
+/// `Delete Album` for a collection and `Restore All`/`Delete All` in the recycle bin. This page
+/// carries the rows the local engine backs today — `Share` hands the scope to the system's own
+/// sheet, `Add photos` repeats the handoff's sentence about the Library's Select-then-Collection
+/// road, and a collection's `Delete Album` asks one question before it runs the same
+/// [`delete_collections_now`] executor the multi-row menu uses, so the photos stay in the
+/// library and the receipt says how many collections went. `Show Map`, the recycle bin's two
+/// rows and the header's cover thumbnail are still open.
+///
+/// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open
+/// flag and a page cannot close itself from inside its own body.
+fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    if !state.narrow {
+        state.phone_album_page = None;
+        return;
+    }
+    let Some(step) = state.phone_album_page else {
+        return;
+    };
+    // The handoff's menu belongs to a scope with photographs in it, and the grid offers its
+    // ellipsis only there: a scope that empties under the page — a delete, a rescan — closes it.
+    let total = engine.count(&state.filter());
+    if total == 0 {
+        state.phone_album_page = None;
+        return;
+    }
+    let title = phone_album_title(state, engine);
+    let mut open = true;
+    let mut close = false;
+    let mut ask_delete = false;
+    let mut delete = false;
+    let mut cancelled = false;
+    let mut note = None;
+    let mut share = false;
+    match step {
+        PhoneAlbumPage::Actions => {
+            dialog_page(ui, t, &title, "phone_album_actions", &mut open, |ui| {
+                hint(ui, t, &phone_album_count_text(total));
+                ui.add_space(10.0);
+                if nav_row(ui, t, crate::icons::Icon::Export, tl!("Share"), "", false).clicked() {
+                    share = true;
+                }
+                ui.add_space(6.0);
+                if nav_row(ui, t, crate::icons::Icon::FolderPlus, tl!("Add photos"), "", false).clicked() {
+                    // The handoff's `Add Photos` row only explains the road: a library photo
+                    // joins a collection from the Library's own Select, not from inside it.
+                    note = Some(tl!("From Library, tap Select, choose photos, then Collection to put them here.").to_owned());
+                }
+                if state.collection_filter.is_some() {
+                    ui.add_space(10.0);
+                    if nav_row(ui, t, crate::icons::Icon::Trash, tl!("Delete Album"), "", false).clicked() {
+                        ask_delete = true;
+                    }
+                }
+            });
+        }
+        PhoneAlbumPage::Delete => {
+            let collection = state
+                .collection_filter
+                .and_then(|id| engine.collections().into_iter().find(|collection| collection.id == id));
+            let Some(collection) = collection else {
+                state.phone_album_page = None;
+                return;
+            };
+            dialog_page(ui, t, &collection_delete_label(1), "phone_album_delete", &mut open, |ui| {
+                ui.label(RichText::new(collection.name.clone()).size(13.0).strong());
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tl!("The photos stay in the library. Nothing on disk is deleted."))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new(RichText::new(tl!("Delete")).size(12.0))).clicked() {
+                        delete = true;
+                    }
+                    if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+            if delete {
+                // One executor with the multi-row menu: the audit, the batch record and the
+                // notice follow from one answer, and the grid's scope stands down with it.
+                delete_collections_now(state, engine, &[collection.id]);
+                state.phone_album_page = None;
+                // The handoff's `router.back()` lands where the album was opened from; the
+                // phone's grid is scoped by the collection that just left, so Albums is the
+                // honest place to stand rather than an empty grid.
+                state.phone_albums = true;
+                return;
+            }
+            if cancelled {
+                state.phone_album_page = Some(PhoneAlbumPage::Actions);
+                return;
+            }
+        }
+    }
+    if ask_delete {
+        state.phone_album_page = Some(PhoneAlbumPage::Delete);
+        return;
+    }
+    if share {
+        // The same door the run's own `Share` row uses: the whole scope goes to the system's
+        // sheet, and the menu closes behind it.
+        let ids: Vec<PhotoId> = engine
+            .page(&state.filter(), state.sort, 0, MAX_RANGE)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        actions.push(Action::SharePhotos(ids));
+        close = true;
+    }
+    if let Some(note) = note {
+        state.notice(note);
+    }
+    if !open || close {
+        state.phone_album_page = None;
+    }
+}
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
 fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32, actions: &mut Vec<Action>) {
     let selected = tab.selected(state);
@@ -42385,6 +42587,113 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The grid chrome's second ellipsis opens the album's own menu: `grid.tsx` keeps the play
+    /// control and the overflow beside each other (762–800), and the menu's header names the album
+    /// with its count before its rows. `Share` hands the whole scope to the system's sheet, `Add
+    /// photos` says the handoff's sentence about the Library's own road, and a collection can be
+    /// deleted from the page — the question first, then the shared executor, with the photos left
+    /// in the library.
+    #[test]
+    fn the_phones_grid_opens_its_album_menu_and_deletes_the_collection() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-album-menu");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        let collection = engine.create_collection("Trips").expect("collection");
+        engine.add_to_collection(&ids[..2], collection).expect("add");
+        state.collection_filter = Some(collection);
+        state.view = View::Library;
+
+        // The album's ellipsis sits on the grid chrome, named for the tree beside the play control.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let actions_at = spoken_node(&grid, "Album actions")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the album's ellipsis is named: {:?}", spoken_labels(&grid)));
+        let actions_at = pos2(
+            ((actions_at.x0 + actions_at.x1) / 2.0) as f32,
+            ((actions_at.y0 + actions_at.y1) / 2.0) as f32,
+        );
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, actions_at);
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions), "the tap opens the menu");
+        let spoken = spoken_labels(&menu).iter().map(|label| label.trim().to_owned()).collect::<Vec<_>>();
+        for label in ["Trips", "2 photos", "Share", "Add photos", "Delete Album"] {
+            assert!(spoken.iter().any(|said| said == label), "the menu carries {label}: {spoken:?}");
+        }
+        assert!(
+            !spoken.iter().any(|said| said == "Delete 1 collection"),
+            "the question is not painted before it is asked: {spoken:?}"
+        );
+
+        // `Share` is the whole scope, through the same door the run's own row pushes.
+        let (closed, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Share"));
+        assert_eq!(state.phone_album_page, None, "Share closes the menu behind the sheet");
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::SharePhotos(shared) if shared == &ids[..2])),
+            "the whole album goes to the system's sheet: {actions:?}"
+        );
+        let _ = closed;
+
+        // `Add photos` is the handoff's sentence: the menu stays up and says the Library's road.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Album actions"));
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions));
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Add photos"));
+        assert_eq!(
+            state.phone_album_page,
+            Some(PhoneAlbumPage::Actions),
+            "the sentence leaves the menu where it was"
+        );
+        assert_eq!(
+            state.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("From Library, tap Select, choose photos, then Collection to put them here."),
+            "the handoff's own sentence is said"
+        );
+        assert!(says(&page, "2 photos"), "the header still counts the scope");
+
+        // `Delete Album` asks first, in the shared executor's own words.
+        let (question, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Delete Album"));
+        assert_eq!(
+            state.phone_album_page,
+            Some(PhoneAlbumPage::Delete),
+            "the row asks before it deletes"
+        );
+        let spoken = spoken_labels(&question)
+            .iter()
+            .map(|label| label.trim().to_owned())
+            .collect::<Vec<_>>();
+        for label in [
+            "Delete 1 collection",
+            "Trips",
+            "The photos stay in the library. Nothing on disk is deleted.",
+        ] {
+            assert!(spoken.iter().any(|said| said == label), "the question carries {label}: {spoken:?}");
+        }
+
+        // The question answered: the collection goes, its photos stay, and the phone lands on Albums.
+        let (landed, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&question, "Delete"));
+        assert!(engine.collections().is_empty(), "the collection is gone");
+        assert_eq!(engine.stats().total, 3, "and its photos stay in the library");
+        assert_eq!(state.phone_album_page, None, "the menu closes with its album");
+        assert!(state.phone_albums, "the phone lands on Albums, not an emptied grid");
+        assert_eq!(state.collection_filter, None, "the grid's scope stands down");
+        assert_eq!(
+            state.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some(collection_delete_notice(1).as_str()),
+            "the receipt counts what went"
+        );
+        assert!(
+            says(&landed, "New Collection…") && says(&landed, "0"),
+            "Albums is the page the delete lands on: {:?}",
+            spoken_labels(&landed)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// The viewer's date-or-place line is the handoff's pill: a tap opens the Info sheet.
     ///
     /// Slice ten of decision 6. In viewer.tsx (1425–1457) the label sits inside a Pressable whose

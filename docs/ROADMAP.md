@@ -2334,6 +2334,39 @@ Known deviations: the show starts from the order's first frame with no selection
 interval is a constant rather than a stored preference. Still open: the overflow menu beside the play
 control (781–800) and the album hero's compressed header.
 
+**The phone's grid opens its album's own menu, and a collection deletes from it (2026-12-03):** `grid.tsx`
+puts a second glyph on the chrome's trailing edge beside the play control (779–786) whose press opens
+`AlbumOverflowMenu` (`src/components/AlbumOverflowMenu.tsx`): a header naming the album with its count, then
+`Share`, `Add Photos` and `Show Map`, plus a destructive `Delete Album` for a collection and
+`Restore All`/`Delete All` in the recycle bin; `onShareAlbum` (357–367) shares the first frame only,
+`onAddPhotos` (369–374) says `From Library, tap Select, choose photos, then Collection to put them here.`,
+and `onDeleteAlbum` (386–408) asks `Delete “{title}”? Photos will stay in your library.`, deletes the
+collection and calls `router.back()`. The phone's grid had the play control and the run's overflow but no
+menu for the scope itself, so a collection could only be deleted from the desktop's multi-row menu.
+`top_bar` (`crates/ui/src/shell.rs`) now paints `Album actions` (`Icon::Ellipsis`, 45 in `ALL`, over the
+new `assets/icons/ellipsis.svg`) beside the play control while the grid holds photographs, no selection is
+up and the scope is not the rejects bin; `phone_album_menu_page` paints the handoff's page and
+`UiState.phone_album_page` its `Actions`/`Delete` flag: the header names the scope from its own memory,
+collection or folder (`phone_album_title`) with `phone_album_count_text`, the rows are `nav_row`s — `Share`
+pushes `Action::SharePhotos` for the whole scope, `Add photos` says the handoff's sentence through the
+notice bar — and `Delete Album` appears for a collection only, asking `collection_delete_label(1)` with the
+photos-stay sentence before `delete_collections_now` runs the same executor the multi-row menu uses; the
+page closes, clears the scope and lands on Albums, where the receipt says `Collection deleted — the photos
+stay in the library`. `phone_page_open`, `dismiss_top_window` (Delete → Actions → None) and the
+window-grew-past-the-phone block all carry the flag, and the three rows are in all six catalogues. Red
+first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection` failed on the grid's missing
+`Album actions`, then on the landing assertion (`No collections yet`, a label Albums never paints), and now walks ellipsis → header
+(`Trips`, `2 photos`) → `Share` → `Add photos` → `Delete Album` → the question → `Delete` → the set gone
+and Albums up. Gates: `cargo test -p sortlens-ui --lib` (398 passed), `cargo clippy -p sortlens-ui
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` and `cargo xtask deny` (exit
+0, the lock untouched). No device or simulator walk this tick: the installed simulator build predates the
+menu, so the shell test is the only witness. Known deviations: the header has no cover thumbnail, `Share`
+carries the whole scope where the handoff shares its first frame, `Add photos` is the sentence rather than
+an alert, the delete lands on Albums rather than the screen the album was opened from, and the destructive
+row is not tinted. Still open: the album hero's compressed header, `Show Map` (which needs a
+collection-scoped places read), the recycle bin's `Restore All`/`Delete All` and a Maestro flow for the
+menu.
+
 **The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
 `the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
 headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line
