@@ -2249,6 +2249,19 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**The phone's For You memory opens its grid over the whole set (2026-12-03):** the handoff pushes `/grid`
+with a memory's `ids`, title and count (`(tabs)/for-you.tsx:397–413`) and takes the `idList` path with
+browsing, refresh and load-more off (`grid.tsx:93–177, 295–299, 699–706`), while the phone opened only the
+card's cover in the viewer. `UiState.phone_memory` (`PhoneMemory { title, ids }` in `crates/ui/src/shell.rs`)
+now narrows `filter()` to those ids while nothing else scopes the grid, the canvas header wears the
+memory's name, pull-to-refresh and `Load more photos` stand down, and the bar, `activate_view`,
+`apply_source`, `All Photos` and the Albums page's folder/collection/keyword rows put it away; the viewer
+opened from a cell returns to the memory. The test `the_phones_for_you_feed_opens_an_album_and_a_memory`
+failed on the card opening `View::Detail` and walks the card, the set, the count, the pull, the viewer
+round trip and the bar after the change; a Maestro flow (`scripts/maestro/phone-viewer.yaml`) walks the
+viewer on the booted iPhone 17 simulator. Known deviation: `{n} photos` in the interface language rather
+than the reference's `N Items`, and the way out is the bar or `All Photos` rather than a pushed-route back
+button.
 **The yanked `pin-project-lite` entry is bumped (2026-12-03):** the `deny` job failed on `main` (run
 47142780792) with `error[yanked]` naming `pin-project-lite 0.2.18` in `Cargo.lock`; crates.io reports
 0.2.18 yanked and 0.2.19 current, and `cargo update -p pin-project-lite` moved only that entry and its

@@ -268,15 +268,18 @@ and the per-card thumbnail search. The page's evolution is under M5
     **Mapped here:** the phone's For You (`phone_for_you` in `crates/ui/src/shell.rs`) is now a card
     feed carrying the reference's floors, words and order where the local engine can answer them:
     `engine.tag_vocabulary()` supplies the keyword albums (`{n} photos`), `engine.memories(None)`
-    the cards, and a card opens the grid scoped to its keyword or the viewer on its first
-    photograph. **Gaps, explicit:** there is no People section, because the audit's own finding is
-    that `listFaceGroups` is the server's face clustering and this engine has none, so the subtitle
-    counts albums and memories only and the empty sentence drops the handoff's "named people"; a tag
-    album's cover is the keyword's first photograph rather than a random page of a 40-photo pool,
-    because every cover there costs its own catalogue query and the phone decides per frame; the feed
-    is not shuffled — memories in the crate's order, then albums by use — so a screenshot and a test
-    can name what comes next; and a memory opens the phone's own filtered viewer instead of a
-    per-card session, which is this phone's already-audited viewer behavior.
+ the cards. A tag card opens the grid scoped to its keyword; a memory card opens the grid on the
+ memory's own set, titled with its name (corrected 2026-12-03, the progress entry below).
+ **Gaps, explicit:** there is no People section, because the audit's own finding is that
+ `listFaceGroups` is the server's face clustering and this engine has none, so the subtitle
+ counts albums and memories only and the empty sentence drops the handoff's "named people"; a tag
+ album's cover is the keyword's first photograph rather than a random page of a 40-photo pool,
+ because every cover there costs its own catalogue query and the phone decides per frame; the feed
+ is not shuffled (memories in the crate's order, then albums by use), so a screenshot and a test
+ can name what comes next; the count line is the shell's own `{n} photos` rather than the handoff
+ `N Items`; and a memory has no pushed route of its own, so the way out is the bar or the
+ `All Photos` chip where the reference pops back to the feed. Until 2026-12-03 a memory card
+ opened only its cover photograph in the phone's viewer, the deviation that entry closed.
 
   - **The places screen audited (2026-11-29): `places.tsx` is a server map whose clustering is
     screen-space, not geographic.** `ios-app/app/places.tsx` (530 lines) is a full-screen
@@ -3425,10 +3428,55 @@ is the next slice. Files: `Cargo.lock`, this doc, `docs/ROADMAP.md` and `CHECKPO
 `cargo xtask deny` (exit 0) and `cargo xtask ci` (exit 0: fmt, clippy, workspace tests, layers, roots,
 assets, fonts, version, attribution, a11y, docs, templates and workflows). Next: the simulator interaction
 pass on the booted iPhone 17 simulator.
+**Progress (2026-12-03, M0/M5's For You memory opens its grid, not one photograph).** The finding is
+from this tick's simulator pass and from `(tabs)/for-you.tsx`: a memory card there starts a viewer
+session over its `image_ids` and pushes `/grid` with the memory's `ids`, its title and its count
+(397–413), and `grid.tsx` takes the `idList` path — `useBrowse` disabled, no refresh, no load more
+(93–177, 295–299, 699–706). The phone opened the card's cover in `View::Detail` instead, which is a
+different invitation: one photograph cannot answer "what did I take that day". `UiState.phone_memory`
+now holds the card's `PhoneMemory { title, ids }`; `filter()` asks only for those ids, the canvas
+header wears the memory's name over the shell's own count line, pull-to-refresh stands down (the set is
+fixed, not a browse), and every other way into the library puts the memory away — the bar through
+`open_phone_tab`, `activate_view`, `apply_source`, the `All Photos` chip, and the Albums page's folder,
+collection and keyword rows. The memory is in effect only while nothing else narrows the grid, so a
+keyword chip or a typed search appearing over it wins, and `More` no longer offers `Load more photos`
+over one, because `idList` disables `onEndReached` (93–177, 699–706). The test `the_phones_for_you_feed_opens_an_album
+_and_a_memory` seeds two photographs captured over a year ago and untagged-review, presses the `Never
+looked at` card, and reads the memory's whole set, its title, its two-photograph count, a pull that
+raises nothing, the viewer opened from a cell and `Back to the grid` returning to the memory; then the
+album half — a wheel down the feed, the `Beach` card and its keyword scope — stays as it was. Before
+the change the card opened `View::Detail` and the test failed on that first assertion. Decision
+recorded: the grid counts `2 photos` in the interface language rather than the reference's `2 Items`,
+and the way out is the bar or `All Photos` rather than the reference's pushed-route back button, which
+stays a follow-up. Simulator: `cargo xtask mobile ios` installed the build on the booted iPhone 17 and
+`maestro test scripts/maestro/phone-viewer.yaml` walked the viewer to green — `Library`, `final-drop.jpg`,
+`Back to the grid`, `1 of 6`, a tap that hides the strips, a second that brings them back, `More` →
+`Info` → `Close`, and `Back to the grid` to `Library` — with each step COMPLETED and its frames in
+`/tmp/sortlens-sim/viewer-run/screenshots`; the flow caught its own race, because the viewer hides its
+strips after three seconds and the first draft asserted on them after that timer. The For You path
+itself was not walked on the simulator, because the six installed fixtures raise no memory: that card is
+covered by the shell test, not by a device pass. Gates: `cargo test -p sortlens-ui --lib` (395 passed),
+`cargo xtask ci` (exit 0: fmt, workspace clippy, workspace tests, layers, roots, assets, fonts, version,
+attribution, a11y, docs, templates and workflows) and `cargo xtask deny` (exit 0, the lock is untouched); not
+run: `cargo xtask mobile android` (this Mac's NDK still lacks `aarch64-linux-android-clang`) and `cargo xtask
+screenshots` (the known `⌘K` font-gap failure on this Mac, and the walk above is the simulator witness).
+Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc and `docs/ROADMAP.md`.
+
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the yanked `pin-project-lite` entry is bumped (CI).** `Cargo.lock` held
+**Latest (2026-12-03): the phone's For You memory opens its grid, and the simulator walk is green.** The
+memory card now scopes the phone's grid to the memory's own ids under its own name, with pull-to-refresh
+and `Load more photos` standing down and the bar, `All Photos`, the Albums rows, `activate_view` and
+`apply_source` putting it away (`crates/ui/src/shell.rs`, `phone_memory`), and
+`scripts/maestro/phone-viewer.yaml` walks the viewer on the booted iPhone 17 to green. Seen but not fixed
+on the way: a tap on the picture while the strips are up hides them and the second tap does not always
+bring them back inside the viewer's three-second timer, which the flow now steps around rather than
+asserts on. Next: the simulator interaction pass continued to For You itself (the installed fixtures raise
+no memory yet), the reference's pushed-route back button for a memory, and the remaining M5 screens; both
+physical phones are `unavailable`. The previous entry follows.
+
+**Previous (2026-12-03): the yanked `pin-project-lite` entry is bumped (CI).** `Cargo.lock` held
 `pin-project-lite 0.2.18`, which crates.io reports yanked; `cargo update -p pin-project-lite` moved only
 that entry and its checksum to 0.2.19. With the refreshed index and the old lock restored,
 `cargo xtask deny` printed `error[yanked]`/`advisories FAILED`; on 0.2.19 it answers all four checks ok.

@@ -1660,6 +1660,15 @@ pub struct UiState {
     /// the reference app's own tab leads with. The phone keeps four destinations in its bar, so
     /// `More` opens this page and the page stands the shell down like every other phone page.
     pub phone_albums: bool,
+    /// The memory the phone's grid is showing, when For You's memory card opened it.
+    ///
+    /// The handoff pushes `/grid` with the memory's ids, its title and its count
+    /// (`(tabs)/for-you.tsx:397`), so a memory is a set to look through rather than one photograph.
+    /// It is held apart from the folder and collection scope because it is not a browse: while it
+    /// is in effect the grid asks only for these ids, the header wears its name, and pulling down
+    /// stands down. Every other way into the grid — the bar, a folder, a collection, a keyword, a
+    /// search, `All Photos` — puts it away.
+    pub phone_memory: Option<PhoneMemory>,
     /// Whether the phone's Places page is up: the library's located places, grouped the way the
     /// handoff's map clusters its pins, over the shipped land. A 402-point screen gets the page's own
     /// canvas rather than the desktop map and its footer, and that canvas pans and pinches like the
@@ -1893,6 +1902,7 @@ impl UiState {
             export_receipt: None,
             health: None,
             folder: String::new(),
+            phone_memory: None,
             sort: Sort::Natural,
             recently_added: false,
             kind_filter: None,
@@ -2079,8 +2089,30 @@ impl UiState {
             added_after: self.recently_added.then(|| sortlens_engine::now_epoch() - RECENT_WINDOW),
             missing: self.missing_only.then_some(true),
             include_missing: self.show_missing,
+            // A memory is the phone grid scoped to its own set: the handoff hands `/grid` the
+            // memory's ids and no other narrowing (`(tabs)/for-you.tsx:397`).
+            ids: self.memory_in_effect().map(|memory| memory.ids.clone()),
             ..Filter::default()
         }
+    }
+
+    /// The memory the grid is showing, if it is still the one narrowing it.
+    ///
+    /// A memory is in effect only while nothing else has taken the grid over: a folder, a
+    /// collection, a keyword chip, a source or a typed search is a different question, and the
+    /// screen the person asked for outranks the one they arrived from. The bar, the All Photos
+    /// chip and every other way into the library put the memory away outright, so this only
+    /// guards the case a narrowing appears while the memory is up.
+    fn memory_in_effect(&self) -> Option<&PhoneMemory> {
+        self.phone_memory.as_ref().filter(|_| {
+            self.root.is_none()
+                && self.folder.is_empty()
+                && self.collection_filter.is_none()
+                && self.tag_filters.is_empty()
+                && self.source_filter.is_none()
+                && self.search.trim().is_empty()
+                && self.kind_filter.is_none()
+        })
     }
 
     /// The filter the paired desktop can answer: the grid's own speaking dimensions, without
@@ -2109,6 +2141,9 @@ impl UiState {
         self.tag_filters.clear();
         self.source_filter = None;
         self.collection_filter = None;
+        // A source asks the whole library a question of its own: the memory a For You card
+        // opened is behind the person now.
+        self.phone_memory = None;
         self.kind_filter = None;
         self.edited_filter = None;
         self.search.clear();
@@ -4506,6 +4541,9 @@ fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab, actio
     // A local destination is this phone's library again, so it puts the desktop's rows away with
     // the same tap that chooses where to stand.
     if tab != PhoneTab::Desktop {
+        // The bar is how the phone leaves a page, and a memory is a page: any tab the person
+        // picks is a different place to be.
+        state.phone_memory = None;
         state.phone_shelf = false;
     }
     match tab {
@@ -4667,7 +4705,10 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
                     Action::ReloadPhotoLibrary,
                 ));
             }
-            if state.photo_more {
+            // A memory is a fixed set: the handoff's `idList` grid disables `onEndReached` and
+            // its refresh (`grid.tsx:93–177, 295–299`), so paging it would ask for photographs
+            // the card never named.
+            if state.photo_more && state.memory_in_effect().is_none() {
                 photo_rows.push((
                     tl!("Load more photos").to_owned(),
                     crate::icons::Icon::Library,
@@ -7101,7 +7142,12 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             // width: the combos and chips keep their size and the words give way, never the reverse.
             // The header's left block is read before the row is laid out: the two closures share `state`,
             // and the right one edits it.
-            let title = view_word(state.view);
+            // A memory is a scope of its own: the handoff pushes `/grid` with the memory's title,
+            // so the header wears that name rather than the name of the library underneath it.
+            let title = match state.memory_in_effect() {
+                Some(memory) => memory.title.clone(),
+                None => view_word(state.view).to_owned(),
+            };
             let status = canvas_status(total, state.selection.len());
             // The count is measured before it is offered: "does it fit" is an answer rather than a hope. The
             // title is what the row is about; the count is a statement the filter strip repeats and the live
@@ -7132,9 +7178,12 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                     // nowhere else in this row. Measured from the room the row actually has.
                     let room = ui.available_width();
                     if room >= HEADER_CHIP_ROOM {
-                        if state.root.is_some() && icon_button(ui, tl!("All Photos"), t).clicked() {
+                        // A memory is a scope like the root and the folder, and it narrows the grid
+                        // the same way, so the chip that puts the scope down is the way out of it.
+                        if (state.root.is_some() || state.memory_in_effect().is_some()) && icon_button(ui, tl!("All Photos"), t).clicked() {
                             state.root = None;
                             state.folder.clear();
+                            state.phone_memory = None;
                         }
                         // The badge counts the filters the way the interface writes numbers: the chip
                         // reads the Arabic row rather than an English "1 active" beside an Arabic
@@ -9083,7 +9132,7 @@ fn grid(
     }
     // The pull itself: the press arms it at the top, the travel raises the hint, and the lift
     // past the threshold asks the host to re-read the library.
-    if on_phone(state) && state.view == View::Library && !state.phone_search {
+    if on_phone(state) && state.view == View::Library && !state.phone_search && state.memory_in_effect().is_none() {
         phone_pull_update(ui, state, actions);
         phone_pull_hint(ui, t, state);
     }
@@ -10386,6 +10435,9 @@ fn collection_created_notice(name: &str) -> String {
 /// Returns `false` when the destination cannot open, so a tab does not paint itself selected for a view
 /// that did not open. The notice already says why.
 fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
+    // Opening a view is leaving any page behind it, and a memory is such a page: the grid the
+    // person chooses from the palette or a key is the whole library, not the card they left.
+    state.phone_memory = None;
     // Places is a map on a desktop and a page on a phone. Both name the library's located
     // photographs, but a 402-point screen gets the list of the places the map would cluster rather
     // than its tiles, footer and pan gestures. Every way in — `More`, the palette, a key — lands
@@ -14794,10 +14846,24 @@ const FOR_YOU_COVER_SHARE: f32 = 0.55;
 /// across a phone's whole width.
 const FOR_YOU_COVER_SIZE: u32 = 512;
 
-/// What a For You card opens: the photograph a memory leads with, or the keyword an album names.
+/// A memory the phone's grid is showing: its name, and the photographs it collects.
+///
+/// The handoff pushes `/grid` with a memory's `ids`, its title and its count
+/// (`(tabs)/for-you.tsx:397`), and the grid that lands there asks only for those ids. The set is
+/// kept whole rather than re-derived on each frame, so the memory is what it was when its card
+/// was pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneMemory {
+    /// The card's title, as it was worded for the feed (`On This Day`, `This week in past years`…).
+    pub title: String,
+    /// The photographs the memory collects, in the order the card showed them.
+    pub ids: Vec<PhotoId>,
+}
+
+/// What a For You card opens: the memory's set, or the keyword an album names.
 #[derive(Clone)]
 enum ForYouTarget {
-    Photo(PhotoId),
+    Memory(PhoneMemory),
     Album(String),
 }
 
@@ -14889,7 +14955,10 @@ fn phone_for_you(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
             cover: card.photos.first().copied(),
             title: memory_card_title(card),
             detail: memory_card_detail(card),
-            target: card.photos.first().copied().map(ForYouTarget::Photo),
+            target: Some(ForYouTarget::Memory(PhoneMemory {
+                title: memory_card_title(card),
+                ids: card.photos.clone(),
+            })),
         });
     }
     for (tag, count) in &albums {
@@ -14939,11 +15008,24 @@ fn phone_for_you(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
             }
         });
     match chosen {
-        Some(ForYouTarget::Photo(id)) => {
-            state.selection.replace(id);
-            open_detail(state);
+        Some(ForYouTarget::Memory(memory)) => {
+            // A memory is a set to look through, not a browse: the handoff pushes `/grid`
+            // with the memory's ids, title and count (`for-you.tsx:397`), so the folder, the
+            // collection, the keyword chips and both typed searches stand down and the memory
+            // becomes the one narrowing — the rule the album card and the Albums page follow.
+            state.root = None;
+            state.folder.clear();
+            state.collection_filter = None;
+            state.all_photos_selected = false;
+            state.search.clear();
+            state.library_search.clear();
+            state.tag_filters.clear();
+            state.phone_memory = Some(memory);
+            state.view = View::Library;
         }
         Some(ForYouTarget::Album(tag)) => {
+            // A memory is a scope of its own, and this row is a different one.
+            state.phone_memory = None;
             // An album is a question about the whole library, so the folder, the collection and a
             // typed search all stand down: the card is the only thing narrowing the grid it opens.
             state.root = None;
@@ -17930,6 +18012,8 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     state.phone_albums = open;
     match chosen {
         Some(AlbumScope::Folder(root, mark)) => {
+            // A memory is a scope of its own, and this row is a different one.
+            state.phone_memory = None;
             state.collection_filter = None;
             state.folder.clear();
             state.root = Some(root);
@@ -17942,6 +18026,8 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.phone_albums = false;
         }
         Some(AlbumScope::Collection(collection)) => {
+            // A memory is a scope of its own, and this row is a different one.
+            state.phone_memory = None;
             state.root = None;
             state.folder.clear();
             state.collection_filter = Some(collection.id);
@@ -17951,6 +18037,8 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             state.phone_albums = false;
         }
         Some(AlbumScope::Keyword(tag)) => {
+            // A memory is a scope of its own, and this row is a different one.
+            state.phone_memory = None;
             // A keyword asks the whole library, so the folder, the collection, the selection and both
             // typed searches stand down — the same rule the For You album card follows, because a
             // keyword chip and a search box both narrowing the grid would hide frames twice over.
@@ -22550,6 +22638,85 @@ mod tests {
         (phone_frame_at(ctx, state, engine, thumbs, Some(0.35), Vec::new()).0, actions)
     }
 
+    /// The memory card opens the grid on the memory's own set, titled with its name, and the bar is the
+    /// way back out — `(tabs)/for-you.tsx:397` pushes `/grid` with the memory's `ids`, not one photograph.
+    ///
+    /// Split out of the feed's test because the walk through the card, its grid, its viewer and the bar
+    /// is one story the album half does not share.
+    fn the_memory_card_opens_its_grid(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        feed: &egui::FullOutput,
+        ids: [PhotoId; 2],
+    ) {
+        // The memory is the first card, as the handoff puts `On This Day` first.
+        let card = word_rects(feed, "Never looked at")
+            .into_iter()
+            .next()
+            .expect("the memory card's title")
+            .center();
+        let (memory, _) = phone_click(ctx, state, engine, thumbs, card);
+        assert_eq!(state.view, View::Library, "the memory card opens its grid, not a photograph");
+        let mut scoped = state.filter().ids.clone().expect("the grid is scoped to the memory");
+        scoped.sort_by_key(|id| id.0);
+        let mut both = ids.to_vec();
+        both.sort_by_key(|id| id.0);
+        assert_eq!(scoped, both, "the memory's whole set, not its cover: {:?}", state.filter());
+        assert_eq!(engine.count(&state.filter()), 2, "the memory holds both photographs");
+        let memory_texts = painted_texts(&memory);
+        assert!(
+            memory_texts.iter().any(|text| text == "Never looked at"),
+            "the grid is titled with the memory's name: {memory_texts:?}"
+        );
+        assert!(
+            says(&memory, "2 photos"),
+            "and counts the photographs it holds: {:?}",
+            spoken_labels(&memory)
+        );
+
+        // A memory is a set, not a browse: pulling the grid down asks the host for nothing, and the
+        // viewer opened from it comes back to the memory rather than to the whole library.
+        let (_, pulled) = phone_pull(ctx, state, engine, thumbs, Some(4.0), pos2(201.0, 300.0), 120.0);
+        assert!(
+            !pulled.contains(&Action::ReloadPhotoLibrary),
+            "a memory's grid does not reload: {pulled:?}"
+        );
+        let cell = spoken_labels(&memory)
+            .into_iter()
+            .find(|label| label.contains(".jpg"))
+            .map(|label| middle(&memory, &label))
+            .expect("a cell of the memory");
+        let (viewer, _) = phone_click(ctx, state, engine, thumbs, cell);
+        assert_eq!(state.view, View::Detail, "a cell opens the viewer");
+        assert!(
+            state.selection.primary().is_some_and(|id| both.contains(&id)),
+            "the viewer opens one of the memory's photographs"
+        );
+        let back = middle(&viewer, "Back to the grid");
+        let (returned, _) = phone_click(ctx, state, engine, thumbs, back);
+        assert_eq!(state.view, View::Library, "Back lands on the grid");
+        assert_eq!(engine.count(&state.filter()), 2, "and it is still the memory's grid");
+        assert!(
+            says(&returned, "Never looked at"),
+            "still titled with the memory's name: {:?}",
+            spoken_labels(&returned)
+        );
+
+        // The bar is the way out: the library tab puts the memory away for the whole library.
+        let library_tab = middle(&returned, "Library");
+        let (whole, _) = phone_click(ctx, state, engine, thumbs, library_tab);
+        assert_eq!(state.view, View::Library);
+        assert!(state.filter().ids.is_none(), "the bar puts the memory away: {:?}", state.filter());
+        assert_eq!(engine.count(&state.filter()), 20, "the whole library is back");
+        assert!(
+            says(&whole, "Library"),
+            "and the grid is titled the library again: {:?}",
+            spoken_labels(&whole)
+        );
+    }
+
     /// Whether a screen reader could reach this name in the frame.
     fn says(output: &egui::FullOutput, label: &str) -> bool {
         spoken_labels(output).iter().any(|reached| reached == label)
@@ -24167,7 +24334,7 @@ mod tests {
     /// `for-you.tsx` is the reference: a large `For You` over a count line (`{n} Albums` · `{n} Memories`,
     /// else `Personal picks`), a keyword album only once its `MIN_TAG_USAGE` (20) is met, and a feed of
     /// full-width cards — a title over a detail line, over a cover — each one opening what it names. The
-    /// album scopes the grid to its keyword; the memory opens its first photograph. The keyword is
+    /// album scopes the grid to its keyword; the memory opens the grid on its own set. The keyword is
     /// Title-Cased the way the handoff's `toTitleCase` words an album (`beach` → `Beach`).
     #[test]
     fn the_phones_for_you_feed_opens_an_album_and_a_memory() {
@@ -24216,27 +24383,17 @@ mod tests {
         let ids: Vec<PhotoId> = engine.all_photos().iter().map(|photo| photo.id).collect();
         assert_eq!(engine.set_tag(&ids, "beach", true).expect("tag"), 20);
         let old = sortlens_engine::now_epoch() - 400 * 86_400;
-        engine.set_captured(&[(ids[0], Some(old))]).expect("captured");
+        engine.set_captured(&[(ids[0], Some(old)), (ids[1], Some(old))]).expect("captured");
         let (feed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let texts = painted_texts(&feed);
         assert!(
             texts.iter().any(|text| text == "1 Album · 1 Memory"),
             "the subtitle counts the feed: {texts:?}"
         );
-        // The memory is the first card, as the handoff puts `On This Day` first: it opens its first
-        // photograph in the viewer.
-        let card = word_rects(&feed, "Never looked at")
-            .into_iter()
-            .next()
-            .expect("the memory card's title")
-            .center();
-        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, card);
-        assert_eq!(state.view, View::Detail, "the memory card opens its photograph");
-        assert_eq!(state.selection.primary(), Some(ids[0]), "the card's first photograph");
-
-        // Two cards are taller than the content area, so the album card starts under the fold: a wheel
-        // over the feed is what a thumb does, and the test reads the page after it settles rather than
-        // pretending the card was on screen.
+        the_memory_card_opens_its_grid(&ctx, &mut state, &mut engine, &mut thumbs, &feed, [ids[0], ids[1]]);
+        // Two cards are taller than the content area, so the album card starts under the fold: a
+        // wheel over the feed is what a thumb does, and the test reads the page after it settles
+        // rather than pretending the card was on screen.
         state.view = View::ForYou;
         let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         let _ = phone_frame(

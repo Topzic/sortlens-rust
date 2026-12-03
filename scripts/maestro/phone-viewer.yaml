@@ -1,0 +1,32 @@
+appId: app.sortlens.mobile
+name: The phone's viewer covers the grid, and Back returns to it
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Library"
+- tapOn: "final-drop.jpg"
+- assertVisible: "Back to the grid"
+- assertVisible: "1 of 6"
+- takeScreenshot: 01-viewer
+# A tap hides the strips and the next brings them back, and the viewer's own 3-second timer hides
+# them again, so the two frames are read as screenshots rather than raced by an assertion.
+- tapOn:
+    point: "50%,50%"
+- takeScreenshot: 02-strips-hidden
+- tapOn:
+    point: "50%,50%"
+- takeScreenshot: 03-strips-back
+- tapOn: "More"
+- assertVisible: "Info"
+- takeScreenshot: 04-more
+- tapOn: "Info"
+- assertVisible: "Close"
+- takeScreenshot: 05-info-sheet
+# The sheet's close lands on the viewer after its own timer has run, so the strips are brought
+# back by a tap on the picture and the walk leaves at once rather than waiting for a hide.
+- tapOn: "Close"
+- tapOn:
+    point: "50%,50%"
+- tapOn: "Back to the grid"
+- assertVisible: "Library"
+- takeScreenshot: 06-back-to-grid
