@@ -1275,3 +1275,9 @@
 	This phone is holding too many changes for the desktop	この iPhone がデスクトップ向けに保持できる変更が上限に達しています
 	Pull to reload	引っ張って再読み込み
 	Release to reload	離して再読み込み
+	Share	共有
+	Sharing is not available on this phone	共有はこのスマートフォンではご利用いただけません
+	Nothing to share: the chosen photos have no readable files	共有するものがありません: 選んだ写真に読み込めるファイルがありません
+	Shared {n} photo(s)	{n} 枚の写真を共有しました
+	Shared {n} photo(s); {missing} had no readable file	{n} 枚の写真を共有しました。読み込めるファイルがない写真が {missing} 枚あります
+	Sharing is the phone app's; the desktop exports copies	共有はスマートフォン版の機能です。デスクトップ版はコピーを書き出します

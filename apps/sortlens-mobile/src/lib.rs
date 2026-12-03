@@ -24,6 +24,7 @@ pub mod places;
 pub mod prefs;
 pub mod secret;
 pub mod send;
+pub mod share;
 
 use std::path::{Path, PathBuf};
 
@@ -710,6 +711,28 @@ impl App {
     }
 
     /// Unpack the newest backup into a folder of its own; the open library is not written.
+    /// Hand the chosen frames to the system's share sheet, as the viewer's overflow and the
+    /// selection page ask. One sheet carries the run; a photograph whose file is gone is named in
+    /// the answer rather than dropped, and a host without a sheet shows its own sentence.
+    fn share_photos(&mut self, ids: &[sortlens_core::PhotoId]) {
+        match share::share(&self.engine, ids, &mut share::sheet) {
+            Ok(report) => {
+                let shared = i18n::count(report.paths.len() as u64);
+                if report.missing > 0 {
+                    let missing = i18n::count(report.missing as u64);
+                    self.ui.notice(i18n::fmt(
+                        "Shared {n} photo(s); {missing} had no readable file",
+                        &[("n", &shared), ("missing", &missing)],
+                    ));
+                } else {
+                    self.ui.notice(i18n::fmt("Shared {n} photo(s)", &[("n", &shared)]));
+                }
+            }
+            Err(reason) => self.ui.notice(reason),
+        }
+    }
+
+    /// Unpack the newest backup into a folder of its own; the open library is not written.
     fn restore_library(&mut self) {
         let folder = backup::folder(&self.data_dir);
         let Some(source) = backup::latest(&folder) else {
@@ -848,6 +871,7 @@ impl App {
             Action::Backup => self.ui.phone_backup = true,
             Action::BackupNow => self.back_up_library(),
             Action::RestoreBackupNow => self.restore_library(),
+            Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
                 // forgetting it writes the emptied address and drops the vault's pair. The
@@ -1364,7 +1388,12 @@ mod tests {
         // skipped before the opening quote is required.
         // Split here rather than on a literal marker, so these two lines do not list themselves.
         let markers = [["i18n", "::tr("].concat(), ["i18n", "::fmt("].concat()];
-        for source in [include_str!("lib.rs"), include_str!("prefs.rs"), include_str!("send.rs")] {
+        for source in [
+            include_str!("lib.rs"),
+            include_str!("prefs.rs"),
+            include_str!("send.rs"),
+            include_str!("share.rs"),
+        ] {
             for marker in &markers {
                 for part in source.split(marker.as_str()).skip(1) {
                     if let Some(rest) = part.trim_start().strip_prefix('"')
@@ -1401,6 +1430,10 @@ mod tests {
             "Sending {n} photo(s) to the desktop…",
             "Stopping the send…",
             "That is not available on the phone yet",
+            "Sharing is not available on this phone",
+            "Nothing to share: the chosen photos have no readable files",
+            "Shared {n} photo(s)",
+            "Shared {n} photo(s); {missing} had no readable file",
             "Photo access is off. Turn on Photos in Settings to use your library.",
             "Photo access is limited to the photos you chose; change it in Settings.",
             "Reading your most recent photos…",

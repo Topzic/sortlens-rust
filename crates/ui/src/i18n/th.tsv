@@ -1276,3 +1276,9 @@
 	This phone is holding too many changes for the desktop	โทรศัพท์นี้เก็บการเปลี่ยนแปลงสำหรับเดสก์ท็อปไว้ถึงขีดจำกัดแล้ว
 	Pull to reload	ดึงเพื่อโหลดใหม่
 	Release to reload	ปล่อยเพื่อโหลดใหม่
+	Share	แชร์
+	Sharing is not available on this phone	การแชร์ใช้ไม่ได้บนโทรศัพท์นี้
+	Nothing to share: the chosen photos have no readable files	ไม่มีอะไรให้แชร์: รูปที่เลือกไม่มีไฟล์ที่อ่านได้
+	Shared {n} photo(s)	แชร์แล้ว {n} รูป
+	Shared {n} photo(s); {missing} had no readable file	แชร์แล้ว {n} รูป; {missing} รูปไม่มีไฟล์ที่อ่านได้
+	Sharing is the phone app's; the desktop exports copies	การแชร์เป็นของแอปบนโทรศัพท์; เดสก์ท็อปส่งออกสำเนา

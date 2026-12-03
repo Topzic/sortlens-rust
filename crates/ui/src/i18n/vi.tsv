@@ -1274,3 +1274,9 @@
 	This phone is holding too many changes for the desktop	Điện thoại này đã giữ quá nhiều thay đổi cho máy tính
 	Pull to reload	Kéo để tải lại
 	Release to reload	Thả để tải lại
+	Share	Chia sẻ
+	Sharing is not available on this phone	Tính năng chia sẻ chưa có trên điện thoại này
+	Nothing to share: the chosen photos have no readable files	Không có gì để chia sẻ: ảnh đã chọn không có tệp đọc được
+	Shared {n} photo(s)	Đã chia sẻ {n} ảnh
+	Shared {n} photo(s); {missing} had no readable file	Đã chia sẻ {n} ảnh; {missing} ảnh không có tệp đọc được
+	Sharing is the phone app's; the desktop exports copies	Chia sẻ thuộc ứng dụng điện thoại; máy tính để bàn xuất bản sao

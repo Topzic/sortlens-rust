@@ -341,6 +341,9 @@ pub enum Action {
     OpenExternal(PhotoId),
     /// Write these photos out. The host asks for the folder, because only it can show a picker.
     Export(Vec<PhotoId>, sortlens_engine::ExportSpec),
+    /// Hand these photos to the system's own share sheet, as the handoff's viewer overflow and
+    /// selection page do. The phone's host presents it; a desktop has no sheet and says so.
+    SharePhotos(Vec<PhotoId>),
     /// Accept a suggested keyword, which the host writes through the ordinary tag op.
     AcceptSuggestion(PhotoId, String),
     /// Switch a keyword pack on or off.
@@ -2668,7 +2671,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // The selection's overflow is a page over the grid, never over a photograph: the run it acts on
     // is the grid's, and the viewer opens with the mode already put away.
     if state.phone_selection_page.is_some() {
-        phone_selection_menu_page(ui, state, t, engine);
+        phone_selection_menu_page(ui, state, t, engine, actions);
     }
     if state.bell_open {
         bell_popover(ui, state, t);
@@ -4319,12 +4322,12 @@ fn selection_page_row(ui: &mut Ui, t: &Tokens, label: &str) -> bool {
 /// `Favorite`/`Unfavorite` is the handoff's own five-star rating (it sets `star_rating` to 5 or 0 and
 /// calls the run favorited when every frame is at 5), `Add to Collection` lists the collections the
 /// library already holds, and `Restore` appears in the rejects scope where the handoff's recycle bin
-/// has it. `Share` and `Delete` are absent rather than faked: the bar's `Export…` already writes a
-/// copy and no local affordance deletes arbitrary photographs outside a cull batch's Trash receipt.
+/// has it. `Share` hands the run to the system's own sheet, and `Delete` stays absent rather than
+/// faked: no local affordance deletes arbitrary photographs outside a cull batch's Trash receipt.
 ///
 /// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open flag
 /// and a page cannot close itself from inside its own body.
-fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     if !state.narrow {
         state.phone_selection_page = None;
         return;
@@ -4343,6 +4346,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     let mut favorite = None;
     let mut restore = false;
     let mut add_to = None;
+    let mut share = false;
     match step {
         PhoneSelectionPage::Actions => {
             let title = selection_count_text(ids.len());
@@ -4351,6 +4355,10 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                 let label = if all_favorite { tl!("Unfavorite") } else { tl!("Favorite") };
                 if selection_page_row(ui, t, label) {
                     favorite = Some(if all_favorite { 0 } else { 5 });
+                }
+                ui.add_space(6.0);
+                if selection_page_row(ui, t, tl!("Share")) {
+                    share = true;
                 }
                 ui.add_space(6.0);
                 if selection_page_row(ui, t, tl!("Add to Collection")) {
@@ -4385,6 +4393,11 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
         }
     }
     state.phone_selection_page = if open && !cancelled { next.or(Some(step)) } else { None };
+    if share {
+        // The sheet is the system's, and the run stays ticked: the same frames can be shared again.
+        actions.push(Action::SharePhotos(ids.clone()));
+        state.phone_selection_page = None;
+    }
     if let Some(stars) = favorite {
         rate_selection(state, engine, stars);
         state.phone_selection_page = None;
@@ -6430,7 +6443,7 @@ fn photo_system_back(ui: &Ui, state: &mut UiState) -> bool {
 /// frame's place in the view, and one overflow; the bottom strip is the old app's filmstrip, which
 /// is also a way to page. Both start visible, hide after [`PHONE_CHROME_SECONDS`], and a tap on the
 /// picture toggles them.
-fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails) {
+fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, t.corner(), Color32::BLACK);
     // A back is answered before the picture is drawn, so a dismissed layer does not flash for one
@@ -6528,7 +6541,7 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     // the picture keeps the short edge's room and the strips stay one layer over it.
     let chrome = chrome_layout(area.width(), ui.ctx().viewport_rect().height());
     if state.photo_chrome {
-        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref(), &chrome);
+        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref(), &chrome, actions);
         if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area, &chrome) {
             state.selection.replace(next);
             state.photo_zoom = 1.0;
@@ -6731,6 +6744,7 @@ fn photo_top_strip(
     area: Rect,
     caption: Option<&str>,
     chrome: &ChromeLayout,
+    actions: &mut Vec<Action>,
 ) -> bool {
     let filter = state.filter();
     let position = engine.position(&filter, state.sort, id);
@@ -6853,9 +6867,9 @@ fn photo_top_strip(
         }
     }
 
-    // One overflow with two real rows: Info gathers the facts, keywords, suggestions and histogram
-    // the desktop footer paints under the picture, and Export writes a copy and leaves the original
-    // alone. The card is a menu, so opening Info takes the strip with it rather than leaving a
+    // One overflow with three real rows: Share hands the frame to the system's own sheet, Info
+    // gathers the facts, keywords, suggestions and histogram the desktop footer paints under the
+    // picture, and Export writes a copy and leaves the original alone. The card is a menu, so a
     // translucent layer over the sheet.
     if state.photo_more_open {
         let width = 180.0;
@@ -6868,8 +6882,14 @@ fn photo_top_strip(
         ui.painter()
             .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
         let inner = card.shrink(5.0);
-        let info_rect = Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
-        let export_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h), vec2(inner.width(), row_h));
+        let share_rect = Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
+        let info_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h), vec2(inner.width(), row_h));
+        let export_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h * 2.0), vec2(inner.width(), row_h));
+        if photo_overflow_row(ui, t, share_rect, tl!("Share")) {
+            actions.push(Action::SharePhotos(vec![id]));
+            state.photo_more_open = false;
+            claimed = true;
+        }
         if photo_overflow_row(ui, t, info_rect, tl!("Info")) {
             state.photo_info_open = true;
             state.photo_more_open = false;
@@ -6978,7 +6998,7 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
     if photo_mode(state) {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
-            .show(ui, |ui| photo_view(ui, t, state, engine, thumbs));
+            .show(ui, |ui| photo_view(ui, t, state, engine, thumbs, actions));
         return;
     }
     // A phone's review is the same kind of surface: the photograph owns the screen, the shell's
@@ -43506,6 +43526,133 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The viewer's overflow shares the frame it has open: one tap hands the photograph's own file
+    /// to the host's sheet and takes the strip with it, leaving the picture up rather than opening
+    /// Info or the export page.
+    ///
+    /// Decision 6's handoff (`ios-app/app/viewer.tsx` 1308, 1341) shares `currentId` from the same
+    /// ellipsis this card is, and the phone's host answers by presenting the system sheet with the
+    /// library's own file. The shell's half is the run: one photograph, named once.
+    #[test]
+    fn the_phones_viewer_shares_the_frame_it_has_open() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-share");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30, 60 * index as u8, 140], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // One tap opens the photograph, and its strip carries the overflow.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let cell_at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cell_at);
+        assert_eq!(state.view, View::Detail, "a tap opens the photograph");
+        let (shown, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = spoken_node(&shown, "More")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the viewer carries one overflow: {:?}", spoken_labels(&shown)));
+        let more_at = pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more_at);
+
+        // The card now holds Share above Info and Export, on the phone and thumb-tall.
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let menu_spoken = spoken_labels(&menu);
+        for name in ["Share", "Info", "Export…"] {
+            assert!(
+                menu_spoken.iter().any(|label| label == name),
+                "the overflow names {name}: {menu_spoken:?}"
+            );
+        }
+        let share = spoken_node(&menu, "Share")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("Share has bounds: {menu_spoken:?}"));
+        assert!(
+            share.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && share.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+            "the row is on the phone: {share:?}"
+        );
+        assert!(share.height() as f32 >= 30.0, "the row is a thumb's target: {share:?}");
+        let share_at = pos2(((share.x0 + share.x1) / 2.0) as f32, ((share.y0 + share.y1) / 2.0) as f32);
+        let (_shared, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, share_at);
+
+        assert_eq!(
+            actions,
+            vec![Action::SharePhotos(vec![ids[0]])],
+            "the sheet is asked for exactly the frame that shared it"
+        );
+        assert!(!state.photo_more_open, "the card closes over the sheet");
+        assert!(!state.photo_info_open, "Share does not open the Info sheet");
+        assert!(!state.export_open, "nor the export page");
+        assert_eq!(state.view, View::Detail, "the photograph stays the view");
+        assert_eq!(state.selection.primary(), Some(ids[0]), "and the same frame is open");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The run's own page shares the whole run through one sheet, and the run stays ticked the way
+    /// a favorite leaves it: the handoff's ellipsis leads with `Share` in album mode.
+    #[test]
+    fn the_phones_selection_overflow_shares_its_run() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-selection-share");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let second = middle(&held, "IMG_0002.jpg");
+        let (two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert_eq!(state.selection.len(), 2);
+
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&two, "More"));
+        assert!(says(&menu, "Share"), "the run's page leads with Share: {:?}", spoken_labels(&menu));
+        let (closed, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Share"));
+        assert_eq!(
+            actions,
+            vec![Action::SharePhotos(vec![ids[0], ids[1]])],
+            "one sheet carries both frames"
+        );
+        assert_eq!(state.phone_selection_page, None, "sharing closes the page");
+        assert!(state.phone_selecting, "the run stays in its mode");
+        assert_eq!(state.selection.len(), 2, "and keeps both frames");
+        assert!(says(&closed, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&closed));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// A phone's swipe review draws the old app's keep/reject/skip/undo row over the photograph.
     ///
     /// Slice four of decision 6, read from the handoff's `swipe.tsx`: the review card is the screen,

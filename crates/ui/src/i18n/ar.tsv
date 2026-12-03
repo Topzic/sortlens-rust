@@ -1275,3 +1275,9 @@
 	This phone is holding too many changes for the desktop	هذا الهاتف يحتفظ بتغييرات كثيرة جدًا لسطح المكتب
 	Pull to reload	اسحب لإعادة التحميل
 	Release to reload	أفلت لإعادة التحميل
+	Share	مشاركة
+	Sharing is not available on this phone	المشاركة غير متاحة على هذا الهاتف
+	Nothing to share: the chosen photos have no readable files	لا شيء لمشاركته: الصور المختارة ليس لها ملفات مقروءة
+	Shared {n} photo(s)	شوركت {n} صورة
+	Shared {n} photo(s); {missing} had no readable file	شوركت {n} صورة؛ {missing} بلا ملف مقروء
+	Sharing is the phone app's; the desktop exports copies	المشاركة من تطبيق الهاتف؛ سطح المكتب يصدّر نسخاً

@@ -1274,3 +1274,9 @@
 	This phone is holding too many changes for the desktop	這部手機為桌機保留的變更已達上限
 	Pull to reload	下拉以重新載入
 	Release to reload	放開以重新載入
+	Share	分享
+	Sharing is not available on this phone	這支手機無法分享
+	Nothing to share: the chosen photos have no readable files	沒有可分享的內容：選取的照片沒有可讀取的檔案
+	Shared {n} photo(s)	已分享 {n} 張照片
+	Shared {n} photo(s); {missing} had no readable file	已分享 {n} 張照片；有 {missing} 張沒有可讀取的檔案
+	Sharing is the phone app's; the desktop exports copies	分享是手機版的功能；桌面版會匯出副本

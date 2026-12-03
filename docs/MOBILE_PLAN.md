@@ -88,7 +88,7 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     remote (partial, unverified); years/months/days grouping → no phone date-section timeline
     (gap, M5); tap and drag selection plus a selection overflow → tap/held selection, the held
     drag, export and the run's own page (Favorite/Unfavorite, Add to Collection, Restore in Rejects;
-    no Share or Delete) (partial; (7) above); recycle-bin restore/delete-all → desktop
+    Share to the system's sheet, no Delete) (partial; (7) above); recycle-bin restore/delete-all → desktop
     receipts exist, phone parity not audited (unknown). The Library tab's timeline is audited next.
   - **The Library tab's timeline audited (2026-11-29).** `ios-app/app/(tabs)/index.tsx` (580 lines) is the
     Library tab, and its photographs are a *server's*: rows come from `useBrowse`/`api` with bearer headers
@@ -3324,9 +3324,53 @@ phone and the signing identity). Next: M10's independently observed on-device ac
 on a phone this machine can see.
 
 
+**Progress (2026-12-03, M2's Share: the viewer's frame and the run go to the system's own sheet).** Decision 6's
+viewer overflow painted `Info` and `Export…` where the handoff's `viewer.tsx` (1308, 1341) shares `currentId` from
+its ellipsis, and `photoSelectionMenu.ts` leads album mode with `Share`; this slice lands both rows. The file
+handed over is the library's own, not the downloaded JPEG preview `ios-app/src/utils/shareImage.ts` shares through
+expo, because this build's viewer reads the catalog on the device. `crates/ui/src/shell.rs` gains
+`Action::SharePhotos(Vec<PhotoId>)`; the viewer's overflow is now three rows (`Share`, `Info`, `Export…`) in a card
+tall enough to hold them, and the selection page gained `Share` above `Add to Collection`, pushing the ticked run
+and closing the page while keeping the run and the mode. `apps/sortlens-mobile/src/share.rs` (new): `prepare`
+resolves each id through `Engine::path_of`, keeps the ones whose file is on disk in the run's order and counts the
+rest; `share` asks one sheet for the whole run, refuses with `Nothing to share: the chosen photos have no readable
+files` when nothing is readable, and passes a sheet's own refusal through as the run's answer. `sheet` calls the
+host's `sortlens_mobile_share_files` with a NUL-terminated pointer array and a count;
+`apps/sortlens-mobile/ios/main.m` answers by building one `NSURL` per file and presenting a
+`UIActivityViewController` from the topmost controller of the foreground's key window, anchored at the picture's
+lower edge because an iPad's popover traps without one, returning 0 presented, 1 no window or no file and 2 off the
+main thread. Every host but the iOS app answers `Sharing is not available on this phone`, and the desktop app treats
+the action as the phone's, saying `Sharing is the phone app's; the desktop exports copies` rather than growing a
+sheet it does not have. The phone's `share_photos` toasts what the sheet answered — `Shared {n} photo(s)` or
+`Shared {n} photo(s); {missing} had no readable file`, naming the frames whose files were gone instead of claiming
+they shared. Six rows joined all six catalogues: `Share`, both refusals, both counts and the desktop's notice, and
+the host's routed-key sweep now reads `share.rs` where those sentences live. Tests (fail-then-pass): the shell's
+`the_phones_viewer_shares_the_frame_it_has_open` (open a frame, More, Share) and
+`the_phones_selection_overflow_shares_its_run` (tick two, More, Share) failed with the rows disabled (`the overflow
+names Share: [...]`, `the run's page leads with Share: [...]`), and the host's
+`one_sheet_carries_the_runs_readable_files_in_its_order`, `a_run_with_no_readable_file_asks_for_no_sheet`,
+`a_refusal_from_the_sheet_is_the_runs_answer` and `the_share_sheet_is_absent_on_a_host_without_one` cover the run's
+order, the missing file, the empty run and the host with no sheet. Still absent, and still honestly: `Delete` waits
+on the cull receipt path and the remote viewer's Share on a remote-file fetch. Files: `crates/ui/src/shell.rs`,
+`apps/sortlens-mobile/src/share.rs`, `apps/sortlens-mobile/src/lib.rs`, `apps/sortlens-mobile/ios/main.m`,
+`apps/sortlens/src/main.rs`, the six `crates/ui/src/i18n/*.tsv` files, this doc and `docs/ROADMAP.md` (SL-J10).
+Gates: `cargo test -p sortlens-ui --lib` (393), `cargo test -p sortlens-mobile --lib` (114), `cargo test -p xtask`
+(84), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask docs`,
+`cargo xtask ios device` (compiled the bridge, linked `Payload/Sortlens.app` and packed the unsigned IPA) and
+`cargo xtask ci` (exit 0). Not run: `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline),
+`cargo xtask deny` (the known AppleDouble advisory-cache parse) and the on-device pass (both physical phones report
+`unavailable`, and there is no signing identity). Next: the independently observed on-device acceptance, still
+blocked on a phone this machine can see.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-02): the phone's Library grid has pull-to-refresh (M10).** A straight pull down from the
+**Latest (2026-12-03): the viewer's frame and the run share through the system's own sheet (M2).** The viewer's
+overflow is now three rows — `Share`, `Info`, `Export…` — and the selection page's `Share` leads its actions; both
+hand over the library's own file, one sheet for the whole run, with a frame whose file is gone counted rather than
+claimed, and the iOS host's `sortlens_mobile_share_files` bridge presents a `UIActivityViewController` while every
+other host says sharing is unavailable. Its next slice is the independently observed on-device acceptance pass (it
+needs the owner, an unlocked paired phone and the identity), then `Delete`'s cull receipt path.
+**Previous (2026-12-02): the phone's Library grid has pull-to-refresh (M10).** A straight pull down from the
 top of the grid raises a spoken `Pull to reload` capsule, turns it into `Release to reload` at 64 points, and
 the lift asks the host to re-read the library; a grid scrolled away from its top is scrolling, not refreshing,
 and the host now rescans the app's own folders even when Photos has nothing to say. Its next slice is the
@@ -3362,7 +3406,8 @@ zoomed picture pans instead (the M2 progress above); **(7) done 2026-11-30** —
 `Select` starts a run, a tap ticks or unticks, a drag from the hold paints the range to the cell
 under the finger (and rubs it out when it started on a ticked cell), the bar counts it and exports
 it, `Cancel`, Escape or the system back drops it, and the bar's ellipsis opens the run's own page
-(Favorite/Unfavorite, Add to Collection, Restore in the Rejects scope), which unwinds before the
+(Favorite/Unfavorite, Add to Collection, Restore in the Rejects scope, and Share to the system's sheet through
+    the host), which unwinds before the
 run, and a finger resting in the grid's top or bottom 88 points keeps the view moving under it (the
 M2 progress above). **(8) done 2026-11-29** — an open
 page stands the shell's bar, docks and grid out of the accessibility tree and answers Escape/the host's back

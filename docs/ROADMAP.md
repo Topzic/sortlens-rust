@@ -2268,6 +2268,24 @@ uploads it without a certificate, account or secret.
   at the app's own folders when PhotoKit cannot read, so the pull re-reads a Files-only phone's folders and only
   then takes the Photos branch. A pull and `More`'s `Reload library` ask the same host action.
 
+  **The viewer and the run share through the system's sheet (2026-12-03):** the viewer's overflow now leads with
+  `Share` above `Info` and `Export…`, and the selection page's `Share` row hands over the whole ticked run, in both
+  cases with the library's own file rather than the handoff's downloaded JPEG preview.
+  `apps/sortlens-mobile/src/share.rs` resolves each frame through the engine, keeps the readable ones in the run's
+  order and counts the rest; one sheet carries the run, nothing readable refuses with `Nothing to share: the chosen
+  photos have no readable files`, and the host's `sortlens_mobile_share_files` bridge in `ios/main.m` presents a
+  `UIActivityViewController` from the foreground scene's topmost controller (anchored for an iPad's popover), while
+  every other host answers `Sharing is not available on this phone` and the desktop says `Sharing is the phone app's;
+  the desktop exports copies`. Six rows joined all six catalogue files, and the host's routed-key sweep now reads
+  `share.rs`. Tests: `the_phones_viewer_shares_the_frame_it_has_open`,
+  `the_phones_selection_overflow_shares_its_run`, `one_sheet_carries_the_runs_readable_files_in_its_order`,
+  `a_run_with_no_readable_file_asks_for_no_sheet`, `a_refusal_from_the_sheet_is_the_runs_answer` and
+  `the_share_sheet_is_absent_on_a_host_without_one`, with the two shell tests red against the disabled rows. Gates:
+  `cargo test -p sortlens-ui --lib` (393), `cargo test -p sortlens-mobile --lib` (114), `cargo test -p xtask` (84),
+  `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask docs` and `cargo xtask ci`
+  (exit 0). Not run: the on-device pass (both phones `unavailable`, no signing identity), `cargo xtask screenshots`
+  (the known font-gap baseline) and `cargo xtask deny` (the known AppleDouble advisory-cache parse).
+
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
@@ -2286,7 +2304,7 @@ uploads it without a certificate, account or secret.
     handoff's item counts; All Photos stays the flat grid and the default), and its selection bar now
     opens the run's own overflow page (Favorite/Unfavorite as the handoff's
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
-    scope; Share and Delete wait on a host share sheet and the cull receipt path),
+    scope; Delete waits on the cull receipt path and the remote viewer's Share on a remote-file fetch),
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now opens on the map canvas (the shipped Natural Earth land with credited,

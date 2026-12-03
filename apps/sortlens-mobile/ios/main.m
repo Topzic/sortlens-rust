@@ -95,6 +95,76 @@ void sortlens_mobile_secret_delete(const char *key) {
     SecItemDelete((__bridge CFDictionaryRef)SortlensSecretQuery(account));
 }
 
+// The window the viewer paints into: the key window of a connected scene, the same window
+// UIKit keeps the egui surface in.
+static UIWindow *SortlensShareWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) {
+                return window;
+            }
+        }
+    }
+    return nil;
+}
+
+// The controller a sheet is presented from: the window's root, already through every sheet the
+// screen has up, so a second share never lands under the first.
+static UIViewController *SortlensSharePresenter(UIWindow *window) {
+    UIViewController *controller = window.rootViewController;
+    while (controller.presentedViewController != nil) {
+        controller = controller.presentedViewController;
+    }
+    return controller;
+}
+
+// Hand one or more library files to the system's share sheet, the phone's half of the viewer
+// overflow's Share row. Returns 0 when UIKit was handed a sheet, 1 when there is no window to
+// present over or no file to share, and 2 when the call did not arrive on the main thread.
+intptr_t sortlens_mobile_share_files(const char *const *paths, size_t count) {
+    if (paths == NULL || count == 0) {
+        return 1;
+    }
+    if (![NSThread isMainThread]) {
+        return 2;
+    }
+    NSMutableArray<NSURL *> *items = [NSMutableArray arrayWithCapacity:count];
+    for (size_t index = 0; index < count; index += 1) {
+        if (paths[index] == NULL) {
+            continue;
+        }
+        NSString *path = [NSString stringWithUTF8String:paths[index]];
+        if (path.length == 0) {
+            continue;
+        }
+        [items addObject:[NSURL fileURLWithPath:path]];
+    }
+    if (items.count == 0) {
+        return 1;
+    }
+    UIWindow *window = SortlensShareWindow();
+    UIViewController *presenter = window == nil ? nil : SortlensSharePresenter(window);
+    if (presenter == nil) {
+        return 1;
+    }
+    UIActivityViewController *sheet =
+        [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+    // The photograph already carries its own date and place; a contact card or a reading-list
+    // entry would be a copy of the library the person did not ask this row for.
+    sheet.excludedActivityTypes = @[ UIActivityTypeAssignToContact, UIActivityTypeAddToReadingList ];
+    // An iPad draws the sheet as a popover and traps without an anchor, so the picture's lower edge
+    // is the point it opens from: the same edge More was tapped on.
+    sheet.popoverPresentationController.sourceView = presenter.view;
+    sheet.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMaxY(presenter.view.bounds) - 80.0, 1.0, 1.0);
+    sheet.popoverPresentationController.permittedArrowDirections = 0;
+    [presenter presentViewController:sheet animated:YES completion:nil];
+    return 0;
+}
+
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);
 void sortlens_mobile_register_activation(uint64_t (*generation)(void));
