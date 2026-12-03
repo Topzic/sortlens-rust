@@ -3409,15 +3409,38 @@ still in progress when this tick ended. Files: `xtask/src/ios.rs`, this doc, `do
 `CHECKPOINT.md`. Next: the `deny` job's yanked lock entry, then the simulator interaction pass the
 previous tick named.
 
+**Progress (2026-12-03, the yanked `pin-project-lite` entry is bumped and deny reads green).** `deny`
+failed on `main` (run 47142780792, job 144382522549) with `error[yanked]: detected yanked crate (try cargo
+update -p pin-project-lite)`: `Cargo.lock` held `pin-project-lite 0.2.18`, which crates.io now reports
+yanked, while `0.2.19` is the current stable and not yanked. `cargo update -p pin-project-lite` moved that
+one entry and its checksum; no manifest constraint changed and no other dependency moved. This repo's first
+local `cargo xtask deny` had answered `advisories ok` against a stale index, so the red was reproduced
+from the refreshed index rather than claimed from the CI log: with the committed lock restored, the gate
+printed `error[yanked]` and `advisories FAILED`, and the bumped lock answers `advisories ok, bans ok,
+licenses ok, sources ok` (exit 0). Fail-then-pass without a new test, because the yanked flag is registry
+state the lockfile reads, not this repo's code. `cargo xtask ci` exits 0 across the workspace. Not
+verified: the pushed run's own `deny` job — this push is its witness. Both physical iPhones still report
+`unavailable`; Xcode 27.2 and a booted iPhone 17 simulator are present, so the simulator interaction pass
+is the next slice. Files: `Cargo.lock`, this doc, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates:
+`cargo xtask deny` (exit 0) and `cargo xtask ci` (exit 0: fmt, clippy, workspace tests, layers, roots,
+assets, fonts, version, attribution, a11y, docs, templates and workflows). Next: the simulator interaction
+pass on the booted iPhone 17 simulator.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the iOS release-workflow test reads a Windows checkout (CI).** The `ci
+**Latest (2026-12-03): the yanked `pin-project-lite` entry is bumped (CI).** `Cargo.lock` held
+`pin-project-lite 0.2.18`, which crates.io reports yanked; `cargo update -p pin-project-lite` moved only
+that entry and its checksum to 0.2.19. With the refreshed index and the old lock restored,
+`cargo xtask deny` printed `error[yanked]`/`advisories FAILED`; on 0.2.19 it answers all four checks ok.
+Next: the simulator interaction pass on the booted iPhone 17 simulator; both physical phones are
+`unavailable`.
+
+**Previous (2026-12-03): the iOS release-workflow test reads a Windows checkout (CI).** The `ci
 (windows-latest)` red was the release-workflow test searching the workflow's `include_str!` bytes for LF
 job headers that a CRLF checkout does not contain; `release_workflow_jobs` (`xtask/src/ios.rs`) now settles
 the line ending before reading the iOS and publish jobs, and
 `the_release_workflow_reads_with_windows_line_endings` failed on `the release workflow has an iOS job`
-before the change and passes after. Next: the `deny` job's yanked `pin-project-lite 0.2.18`, then the
-simulator interaction pass.
+before the change and passes after.
 
 **Previous (2026-12-03): the square grid at rest stops asking egui to discard its frame (CI).** The
 pull-to-refresh tick left one unconditional `request_discard` in `square_grid`; a square grid no finger

@@ -1,5 +1,24 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-ninth) — the yanked pin-project-lite entry is bumped
+
+- **Why.** `deny` failed on `main` (run 47142780792, job 144382522549) with
+`error[yanked] ... (try cargo update -p pin-project-lite)`: `Cargo.lock` held `pin-project-lite 0.2.18`,
+which crates.io now reports yanked, while 0.2.19 is the current stable and not yanked.
+- **What shipped.** `cargo update -p pin-project-lite` moved that one entry and its checksum from 0.2.18
+to 0.2.19. No manifest constraint changed, and no other package in the lock moved.
+- **Fail-then-pass.** The first local `cargo xtask deny` read a stale index and answered `advisories ok`,
+so the red was reproduced after the index refresh: with the committed lock restored, `cargo xtask deny`
+printed `error[yanked]` and `advisories FAILED`; on 0.2.19 it answers `advisories ok, bans ok, licenses ok,
+sources ok` (exit 0). No new test, because the yanked flag is registry state the lockfile reads rather than
+this repo's code.
+- **Gates.** `cargo xtask deny` (exit 0) and the full `cargo xtask ci` (exit 0: fmt, clippy, workspace tests,
+layers, roots, assets, fonts, version, attribution, a11y, docs, templates and workflows). Not run:
+`cargo xtask screenshots` (no paint changed), `cargo xtask mobile` (no host bridge changed) and the on-device
+pass (both physical iPhones report `unavailable`; Xcode 27.2 and a booted iPhone 17 simulator are present).
+- **Next.** The simulator interaction pass on the booted iPhone 17 simulator.
+- **Files.** `Cargo.lock`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+
 ## 2026-12-03 (two-hundred-and-eighth) — the iOS release test reads a Windows checkout
 
 - **Why.** `ci (windows-latest)` was red (run 47133094333 on `1552ed9`) at
