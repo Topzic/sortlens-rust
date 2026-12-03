@@ -2503,6 +2503,28 @@ rather than the reference's `N Items`, the cover is the scope's first frame rath
 asset, and `Show Map` and the cover thumbnail remain absent. Files: `crates/ui/src/shell.rs`, the six
 `crates/ui/src/i18n/*.tsv` files, `MOBILE_PLAN.md` and this row.
 
+**The phone's album menu shows the map of the album's own places (2026-12-03):** the handoff's `grid.tsx`
+pushes `/places` with the album's `collection_id` or `folder_ids` (376–386), `AlbumOverflowMenu.tsx:126–133`
+keeps `Show Map` between `Add Photos` and the destructive `Delete Album`, and `places.tsx:150–215` passes
+both to `api.getMapImages` and fits the map to the list it returns; the phone's menu had no row, and Places
+was the whole library. `UiState.phone_places_scope` holds the scope's clusters, built once at
+`PHONE_PLACES_ZOOM` from `Engine::located()` narrowed by `phone_scope_ids` — only for a collection or a
+non-empty folder, since a memory or keyword grid passes neither and gets the whole library; and
+`phone_album_menu_page`
+hands them over on `Show Map` (`Icon::Pin`, closed menu, page open). `phone_places_page` reads the scope or
+the whole library and hands its count to `places_page_body` and `phone_places_map`, and every way out —
+back, `Close`, a tapped pin, a widening window and `activate_view`'s `Places` — clears it, so only `Show
+Map` narrows the page. `Show Map` joined all six catalogues. Red first:
+`the_phones_album_menu_shows_only_its_scopes_places` failed on the leaked whole library's `3 photos` and
+then on the absent row, and now walks the album's `2 photos`, `Brighton, 2 photos` and `Map of 2 photo(s)`
+with the other town out, the whole-library `3 photos` with it back, and `More`'s `Places` row. Gates:
+`cargo test -p sortlens-ui --lib` (401), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all --
+--check`, `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (unchanged). Not run: `cargo xtask mobile
+android` (the NDK's missing `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known
+`CRAFT_FONTS_DIR` font gap) and the on-device pass (both phones `unavailable`). Known deviations: `Back`
+lands on the grid rather than the menu, and the menu's cover thumbnail remains absent. Files:
+`crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` files, `docs/MOBILE_PLAN.md` and this row.
+
  - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
@@ -2524,7 +2546,8 @@ asset, and `Show Map` and the cover thumbnail remain absent. Files: `crates/ui/s
     scope, and Delete, whose own question runs the cull batch's executor; the remote viewer's Share still
 waits on a remote-file fetch),
 and its grid now opens on the album's hero, whose cover, name and count hand over to the compact chrome
-title as the photographs scroll past,
+title as the photographs scroll past, and its album menu's `Show Map` hands that album's own ids to the
+Places page,
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now opens on the map canvas (the shipped Natural Earth land with credited,

@@ -1722,6 +1722,16 @@ pub struct UiState {
     /// canvas rather than the desktop map and its footer, and that canvas pans and pinches like the
     /// handoff's.
     pub phone_places: bool,
+    /// The grid scope the Places page was opened from, grouped at `PHONE_PLACES_ZOOM`, or `None`
+    /// for the whole library.
+    ///
+    /// The handoff's `Show Map` pushes `/places` with the album's `collection_id` or its
+    /// `folder_ids` (`grid.tsx:376–386`), and `places.tsx:183–200` hands both to `getMapImages`,
+    /// so an album's map lists only that album's located photographs. The dots are clustered once
+    /// when the page opens rather than every frame: the map's grouping follows the camera, and the
+    /// scope's photographs do not move under a pan. `None` is every place, which is what `More`'s
+    /// `Places` row opens.
+    pub phone_places_scope: Option<Arc<Vec<sortlens_geo::Cluster>>>,
     /// Whether the phone's Stats page is up: the library's totals, highlights and distributions as
     /// one scrolling column of cards, the handoff's `stats.tsx` shape rather than the desktop
     /// Insights view's three columns. Reached from `More`'s `Insights` row; the page stands the
@@ -1975,6 +1985,7 @@ impl UiState {
             phone_albums: false,
             phone_new_collection: None,
             phone_places: false,
+            phone_places_scope: None,
             phone_map_cluster: None,
             phone_stats: false,
             phone_backup: false,
@@ -2418,6 +2429,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     if narrow && state.view == View::Places {
         state.view = View::Library;
         state.phone_places = true;
+        state.phone_places_scope = None;
         state.phone_place = None;
         state.phone_map_cluster = None;
         state.phone_map_centre = None;
@@ -2437,6 +2449,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_albums = false;
         state.phone_new_collection = None;
         state.phone_places = false;
+        state.phone_places_scope = None;
         state.phone_stats = false;
         state.phone_shelf = false;
         state.phone_remote_photo = None;
@@ -2993,6 +3006,7 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.phone_places {
         state.phone_places = false;
+        state.phone_places_scope = None;
         return true;
     }
     // The Albums page's new-collection form is a state of that page rather than a page of its own,
@@ -4633,6 +4647,27 @@ fn phone_scope_ids(state: &UiState, engine: &Engine) -> Vec<PhotoId> {
         .collect()
 }
 
+/// The grid's scope grouped into the Places page's dots: the photographs `Show Map` hands over.
+///
+/// The handoff's `Show Map` pushes `/places` with the album's `collection_id` or its `folder_ids`
+/// (`grid.tsx:376–386`), and `places.tsx` passes both to `getMapImages` (183–200), so a
+/// collection's or a folder's map lists only that scope's located photographs and the page's count
+/// is the scope's count rather than the library's. A memory or keyword grid pushes `/places` with
+/// neither (`grid.tsx:376–386`), so it gets the whole library's map the way the handoff does, and
+/// this returns `None` for it. The located set is the engine's own, cached against the catalog's
+/// revision, and this narrows it to the ids the grid's scope already holds; the clustering is the
+/// same deterministic `sortlens_geo::cluster` the whole-library page reads at `PHONE_PLACES_ZOOM`.
+/// Read once when the page opens: the map's screen-space grouping follows the camera, so the
+/// scope's clusters do not need rebuilding under a pan.
+fn phone_scope_clusters(state: &UiState, engine: &Engine) -> Option<Arc<Vec<sortlens_geo::Cluster>>> {
+    if state.collection_filter.is_none() && !(state.root.is_some() && !state.folder.is_empty()) {
+        return None;
+    }
+    let ids: std::collections::HashSet<PhotoId> = phone_scope_ids(state, engine).into_iter().collect();
+    let located: Vec<(PhotoId, sortlens_geo::LatLon)> = engine.located().iter().copied().filter(|(id, _)| ids.contains(id)).collect();
+    Some(Arc::new(sortlens_geo::cluster(&located, PHONE_PLACES_ZOOM)))
+}
+
 /// The card's own name over the phone's grid: the memory's title, the collection's or the
 /// folder's name, and the destination's word only when the grid is the whole library.
 fn phone_album_title(state: &UiState, engine: &Engine) -> String {
@@ -4803,7 +4838,9 @@ fn phone_album_hero(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engin
 /// asks one question before it runs the same [`delete_collections_now`] executor the
 /// multi-row menu uses, and the bin's two rows each ask first: `Restore All` clears every
 /// reject flag through [`Engine::flag`], and `Delete All` runs the cull batch's executor over
-/// the whole scope. `Show Map` and the header's cover thumbnail are still open.
+/// the whole scope. `Show Map` hands the scope to the Places page ([`phone_scope_clusters`]), the
+/// way `grid.tsx` pushes `/places` with the album's own ids (376–386), so the map lists the album's
+/// located photographs rather than the library's. The header's cover thumbnail is still open.
 ///
 /// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open
 /// flag and a page cannot close itself from inside its own body.
@@ -4842,6 +4879,7 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
     let mut back = false;
     let mut note = None;
     let mut share = false;
+    let mut show_map = false;
     let mut ask_restore_all = false;
     let mut ask_delete_all = false;
     let mut restore_all = false;
@@ -4874,6 +4912,13 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
                     // The handoff's Add Photos row only explains the road: a library photo joins a
                     // collection from the Library's own Select, not from inside it.
                     note = Some(tl!("From Library, tap Select, choose photos, then Collection to put them here.").to_owned());
+                }
+                ui.add_space(6.0);
+                if nav_row(ui, t, crate::icons::Icon::Pin, tl!("Show Map"), "", false).clicked() {
+                    // `Show Map` is the scope's own map: the handoff pushes `/places` with the
+                    // album's `collection_id` or `folder_ids` (`grid.tsx:376–386`), and the page
+                    // lists only the photographs the grid held.
+                    show_map = true;
                 }
                 if state.collection_filter.is_some() {
                     ui.add_space(10.0);
@@ -4970,6 +5015,19 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
                 });
             });
         }
+    }
+    if show_map {
+        // The scope's own map: the page closes behind the menu and the Places page lists the
+        // album's located photographs rather than the whole library's. The clusters are built
+        // once here, against the grid's ids, so the map's own count is the album's count.
+        state.phone_places_scope = phone_scope_clusters(state, engine);
+        state.phone_places = true;
+        state.phone_place = None;
+        state.phone_map_cluster = None;
+        state.phone_map_centre = None;
+        state.phone_map_zoom = None;
+        state.phone_album_page = None;
+        return;
     }
     if ask_restore_all {
         state.phone_album_page = Some(PhoneAlbumPage::RestoreAll);
@@ -11091,6 +11149,9 @@ fn activate_view(state: &mut UiState, engine: &mut Engine, view: View) -> bool {
     // on the same page.
     if view == View::Places && state.narrow {
         state.phone_places = true;
+        // `More`, the palette and the key open the whole library's places; an album's own map is
+        // `Show Map`'s and hands its scope over directly.
+        state.phone_places_scope = None;
         state.phone_place = None;
         state.phone_map_cluster = None;
         state.phone_map_centre = None;
@@ -19090,8 +19151,11 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     // The names are read before the page paints: the body closes over the rows, and a gazetteer read
     // inside it would borrow the state that dialog_page already holds.
     let names = state.places_names.for_file(engine.places_file().as_deref());
-    let rows: Vec<PhonePlace> = engine
-        .places(PHONE_PLACES_ZOOM)
+    // `Show Map` narrows the page to the grid's scope; `More`'s row opens the whole library. The
+    // scoped clusters were built when the menu handed the page over, so a pan does not re-cluster
+    // the scope, and the count is the album's own rather than the library's.
+    let clusters = state.phone_places_scope.clone().unwrap_or_else(|| engine.places(PHONE_PLACES_ZOOM));
+    let rows: Vec<PhonePlace> = clusters
         .iter()
         .map(|cluster| PhonePlace {
             centre: cluster.centre,
@@ -19106,8 +19170,9 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     if page.selected.is_some_and(|centre| !rows.iter().any(|row| row.centre == centre)) {
         page.selected = None;
     }
+    let located = clusters.iter().map(sortlens_geo::Cluster::len).sum::<usize>();
     dialog_page(ui, t, tl!("Places"), "phone_places", &mut open, |ui| {
-        places_page_body(ui, t, state, engine, thumbs, &rows, &mut page);
+        places_page_body(ui, t, state, engine, thumbs, &rows, located, &mut page);
     });
     state.phone_places = open;
     state.phone_place = if open { page.selected } else { None };
@@ -19118,6 +19183,7 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
     } else {
         state.phone_map_centre = None;
         state.phone_map_zoom = None;
+        state.phone_places_scope = None;
         forget_phone_map_surfaces(state);
     }
     if let Some(id) = page.opened {
@@ -19125,6 +19191,7 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
         // it, the way the handoff's cluster sheet pushes the viewer over the map.
         state.selection.replace(id);
         state.phone_places = false;
+        state.phone_places_scope = None;
         state.phone_place = None;
         state.phone_map_cluster = None;
         state.phone_map_centre = None;
@@ -19436,6 +19503,7 @@ fn places_page_body(
     engine: &Engine,
     thumbs: &mut Thumbnails,
     rows: &[PhonePlace],
+    located: usize,
     page: &mut PhonePlacesPageState,
 ) {
     if rows.is_empty() {
@@ -19453,18 +19521,9 @@ fn places_page_body(
         );
         return;
     }
-    ui.label(RichText::new(photos_sentence(engine.geotagged())).size(13.0).color(t.text_muted));
+    ui.label(RichText::new(photos_sentence(located)).size(13.0).color(t.text_muted));
     ui.add_space(8.0);
-    phone_places_map(
-        ui,
-        t,
-        state,
-        engine.geotagged(),
-        rows,
-        &mut page.selected,
-        &mut page.camera,
-        &mut page.cluster,
-    );
+    phone_places_map(ui, t, state, located, rows, &mut page.selected, &mut page.camera, &mut page.cluster);
     ui.add_space(10.0);
     if state.phone_map_style {
         phone_map_style_sheet(ui, t, state);
@@ -43160,6 +43219,209 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `Show Map` hands the grid's scope to the Places page: `grid.tsx` pushes `/places` with the
+    /// collection's `collection_id` or the folder's `folder_ids` (376–386), and `places.tsx` passes
+    /// both to `getMapImages` (183–200), so an album's map lists only that album's located
+    /// photographs, its count is the album's count and the library's other towns stay off the page.
+    /// The phone's album menu carried no such row, and Places was the whole library from whatever
+    /// album the person stood in. The whole library's own `Show Map` and `More`'s `Places` row still
+    /// open every place.
+    #[test]
+    fn the_phones_album_menu_shows_only_its_scopes_places() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-album-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-album-map");
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("SYDNEY_1.jpg", -33.8688, 151.2093),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        std::fs::copy(fixture.jpeg("NOWHERE_1.jpg", [10, 20, 30], 48, 32), root.join("NOWHERE_1.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.all_photos().len(), 4);
+        assert_eq!(engine.geotagged(), 3, "three of the four carry a location");
+        // The names the page borrows from the map: Brighton reads by name, Sydney by coordinate.
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        let brighton: Vec<PhotoId> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                engine
+                    .photo(*id)
+                    .is_some_and(|photo| photo.path().ends_with("BRIGHTON_1.jpg") || photo.path().ends_with("BRIGHTON_2.jpg"))
+            })
+            .collect();
+        assert_eq!(brighton.len(), 2, "the two Brighton frames are the collection's");
+        let collection = engine.create_collection("Trips").expect("collection");
+        engine.add_to_collection(&brighton, collection).expect("add");
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        state.collection_filter = Some(collection);
+        state.view = View::Library;
+
+        // The album's menu offers `Show Map` beside `Share` and `Add photos`.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let actions_at = spoken_node(&grid, "Album actions")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the album's ellipsis is named: {:?}", spoken_labels(&grid)));
+        let actions_at = pos2(
+            ((actions_at.x0 + actions_at.x1) / 2.0) as f32,
+            ((actions_at.y0 + actions_at.y1) / 2.0) as f32,
+        );
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, actions_at);
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions));
+        assert!(
+            says(&menu, "Show Map"),
+            "the album's menu offers the scope's map: {:?}",
+            spoken_labels(&menu)
+        );
+
+        // The row closes the menu and opens Places on the album's two located photographs.
+        let (_opening, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Show Map"));
+        assert!(state.phone_places, "the row opens the map");
+        assert_eq!(state.phone_album_page, None, "the menu closes behind it");
+        assert!(state.phone_places_scope.is_some(), "the page carries the album's scope");
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&page, "2 photos"),
+            "the page counts the album's located photographs: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Brighton, 2 photos"),
+            "the album's town is named and counted: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            spoken_labels(&page).iter().any(|said| said.starts_with("Map of 2 photo(s)")),
+            "the canvas is the album's too: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            !says(&page, "33.87S 151.21E"),
+            "the library's other town stays out: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            !says(&page, "3 photos"),
+            "the library's count is not the album's: {:?}",
+            spoken_labels(&page)
+        );
+
+        // Back leaves the page and puts the scope away with it.
+        let escape = || {
+            vec![
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (closed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape());
+        assert!(!state.phone_places, "the page closes");
+        assert!(state.phone_places_scope.is_none(), "and the album's scope with it");
+        assert!(
+            says(&closed, "2 photos"),
+            "the grid it returns to still counts the album: {:?}",
+            spoken_labels(&closed)
+        );
+
+        // With no album scoping it, the same row opens every place in the library.
+        state.collection_filter = None;
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&grid, "Album actions"));
+        let (_opening, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Show Map"));
+        assert!(state.phone_places, "the library's own menu opens the map too");
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&page, "3 photos") && spoken_labels(&page).iter().any(|said| said.starts_with("Map of 3 photo(s)")),
+            "the whole library's three located photographs are on the page: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "33.87S 151.21E, 1 photo"),
+            "the other town is back: {:?}",
+            spoken_labels(&page)
+        );
+
+        // `More`'s Places row is the whole library as well, whatever map was open before it.
+        let (closed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape());
+        assert!(!state.phone_places && state.phone_places_scope.is_none(), "the map closes cleanly");
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let more = word_rects(&closed, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let places = label_at(&menu, "Places").expect("More offers the Places page").center();
+        let (_page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, places);
+        assert!(state.phone_places && state.phone_places_scope.is_none(), "More opens every place");
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&page, "3 photos"), "the library is the page: {:?}", spoken_labels(&page));
+
+        // A memory's grid pushes `/places` with neither a collection nor a folder id, so its
+        // `Show Map` is the whole library's, as the handoff's `onShowMap` passes neither (376–386).
+        let (_closed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape());
+        assert!(!state.phone_places, "the map closes first");
+        state.collection_filter = None;
+        state.root = None;
+        state.folder.clear();
+        state.phone_memory = Some(PhoneMemory {
+            title: "Trips".to_owned(),
+            ids: ids.clone(),
+        });
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&grid, "Album actions"));
+        assert_eq!(state.phone_album_page, Some(PhoneAlbumPage::Actions), "the memory's menu opens");
+        let (_opening, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Show Map"));
+        assert!(
+            state.phone_places && state.phone_places_scope.is_none(),
+            "a memory's map is the whole library's"
+        );
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&page, "3 photos"),
+            "every place is the memory's map: {:?}",
+            spoken_labels(&page)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The handoff's recycle mode: `grid.tsx` keeps the album ellipsis in the bin (779–786), and
     /// `AlbumOverflowMenu.tsx` (85–107) titles the page with the bin and offers `Restore All` and
     /// `Delete All` there, each asking its own question first (550–626). The phone's grid drew no
@@ -43207,7 +43469,7 @@ mod tests {
         for label in ["Rejects", "3 photos", "Restore All", "Delete All"] {
             assert!(spoken.iter().any(|said| said == label), "the bin's page names {label}: {spoken:?}");
         }
-        for label in ["Share", "Add photos", "Delete Album"] {
+        for label in ["Share", "Add photos", "Show Map", "Delete Album"] {
             assert!(
                 !spoken.iter().any(|said| said == label),
                 "an album's rows stay on an album's page, not the bin's: {spoken:?}"

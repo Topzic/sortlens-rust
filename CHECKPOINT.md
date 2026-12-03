@@ -1,5 +1,47 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-eleventh) — the phone's album menu shows the map of the album's own places
+
+- **Why.** The handoff's `grid.tsx` pushes `/places` with the album's `collection_id` or its `folder_ids`
+(376–386), `AlbumOverflowMenu.tsx` (126–133) sits `Show Map` between `Add Photos` and the destructive
+`Delete Album`, and `places.tsx` (150–215) passes both to `api.getMapImages` and fits the map to the list
+that returns, so an album's map is that album's located photographs and its own count. The phone's album
+menu carried `Share`, `Add photos` and the bin's two rows and no `Show Map`, and Places was always the
+whole library from whatever album the person stood in.
+- **What shipped.** `UiState.phone_places_scope` (`crates/ui/src/shell.rs`) holds the clusters `Show Map`
+hands over, built once by `phone_scope_clusters` at `PHONE_PLACES_ZOOM` from `Engine::located()` narrowed
+by `phone_scope_ids` — only a collection's `collection_id` or a folder's `folder_ids`, since a memory or
+keyword grid pushes `/places` with neither (`grid.tsx:376–386`) and gets the whole library's map — so a pan
+does not re-cluster the scope. `phone_album_menu_page` paints `Show Map` (`Icon::Pin`) between `Add
+photos` and a collection's `Delete Album`, closes the menu and opens the page on that scope;
+`phone_places_page` reads the scope or, for `None`, the whole library, and hands its `located` count to
+`places_page_body`, whose sentence and `phone_places_map` now read that count rather than
+`engine.geotagged()`. Every way out clears it — `Back`/`Escape`, `Close`, a photograph tapped on the map,
+a window that widens past the phone, and `activate_view`'s `Places` (`More`'s row, the palette and the
+key) — so only `Show Map` narrows the page. `Show Map` joined all six `crates/ui/src/i18n/*.tsv`
+catalogues.
+- **Fail-then-pass.** `the_phones_album_menu_shows_only_its_scopes_places` failed on the whole library's
+`3 photos` when `phone_scope_clusters` leaked (the page carried `33.87S 151.21E` too), and on the menu's
+missing `Show Map` when the row was absent; it now walks the menu's row, the page's `2 photos`,
+`Brighton, 2 photos`, `Map of 2 photo(s)` and the absent `33.87S 151.21E`, the page closed back to the
+grid, the whole-library menu's `3 photos`/`Map of 3 photo(s)` with Sydney back, and `More`'s `Places` row
+opening all three with no scope held. The recycle bin's test now names `Show Map` among the rows it does
+not paint.
+- **Gates.** `cargo test -p sortlens-ui --lib` (401 passed), `cargo test -p sortlens-mobile --lib` (114
+passed), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit
+0) and `cargo xtask snapshot` (every published output unchanged). Not run: `cargo xtask deny` (this Mac's
+advisory-db cache recreates AppleDouble `._RUSTSEC-…` files on the external volume, so `cargo deny` fails
+to parse the database; the lock was green on the 209th entry), `cargo xtask mobile android` (the NDK still
+lacks `aarch64-linux-android-clang`), `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap
+baseline) and the on-device pass (both physical iPhones report `unavailable`, so the row is read in the tree
+the host consumes). Known deviations: `Back` returns to the grid rather than the album menu, the map lists
+the scope's located photographs where the handoff fits `getMapImages`' returned list, and the menu's header
+cover thumbnail remains absent.
+- **Next.** The album menu's header cover thumbnail, then M10's independently observed on-device
+acceptance, still blocked on a phone this machine can see.
+- **Files.** `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` files, `docs/MOBILE_PLAN.md`,
+`docs/ROADMAP.md` and `CHECKPOINT.md`.
+
 ## 2026-12-03 (two-hundred-and-tenth) — the phone's grid opens on the album hero
 
 - **Why.** `grid.tsx` measures an album's hero as 38% of the window (`HERO_HEIGHT`, 56), starts the
