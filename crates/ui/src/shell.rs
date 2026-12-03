@@ -1232,11 +1232,15 @@ struct PhoneDrag {
 /// collections its `Add to Collection` row opens. `None` while the page is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneSelectionPage {
-    /// The run's own actions: Favorite/Unfavorite, Add to Collection, Restore in the rejects scope,
-    /// then Cancel.
+    /// The run's own actions: Favorite/Unfavorite, Share, Add to Collection, Restore in the rejects
+    /// scope, Delete and Cancel.
     Actions,
     /// Every collection the library holds, each row adding the run to it.
     Collections,
+    /// The question a `Delete` asks before it moves a file: the count, the modes and the
+    /// changed-on-disk warning, with one answer that runs the cull batch's executor and leaves the
+    /// receipt the rejects bin restores from.
+    Delete,
 }
 
 /// Everything the shell remembers between frames.
@@ -2798,6 +2802,7 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
         state.phone_selection_page = match page {
             PhoneSelectionPage::Actions => None,
             PhoneSelectionPage::Collections => Some(PhoneSelectionPage::Actions),
+            PhoneSelectionPage::Delete => Some(PhoneSelectionPage::Actions),
         };
         return true;
     }
@@ -4322,8 +4327,9 @@ fn selection_page_row(ui: &mut Ui, t: &Tokens, label: &str) -> bool {
 /// `Favorite`/`Unfavorite` is the handoff's own five-star rating (it sets `star_rating` to 5 or 0 and
 /// calls the run favorited when every frame is at 5), `Add to Collection` lists the collections the
 /// library already holds, and `Restore` appears in the rejects scope where the handoff's recycle bin
-/// has it. `Share` hands the run to the system's own sheet, and `Delete` stays absent rather than
-/// faked: no local affordance deletes arbitrary photographs outside a cull batch's Trash receipt.
+/// has it. `Share` hands the run to the system's own sheet, and `Delete` asks its own question —
+/// the count, the modes and the warning — before its answer runs the same executor a cull batch
+/// uses, so a mistaken delete leaves the receipt the rejects bin restores from.
 ///
 /// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open flag
 /// and a page cannot close itself from inside its own body.
@@ -4347,6 +4353,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     let mut restore = false;
     let mut add_to = None;
     let mut share = false;
+    let mut delete = false;
     match step {
         PhoneSelectionPage::Actions => {
             let title = selection_count_text(ids.len());
@@ -4371,6 +4378,9 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                     }
                 }
                 ui.add_space(6.0);
+                if selection_page_row(ui, t, tl!("Delete")) {
+                    next = Some(PhoneSelectionPage::Delete);
+                }
                 if selection_page_row(ui, t, tl!("Cancel")) {
                     cancelled = true;
                 }
@@ -4391,8 +4401,50 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                 }
             });
         }
+        PhoneSelectionPage::Delete => {
+            dialog_page(ui, t, tl!("Delete selected photos"), "phone_selection_delete", &mut open, |ui| {
+                ui.label(RichText::new(delete_count(ids.len())).size(13.0).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(tl!("What happens to them")).size(11.0).color(t.text_muted));
+                for mode in DeleteMode::ALL {
+                    if ui.radio(state.delete_mode == mode, mode.label()).clicked() {
+                        state.delete_mode = mode;
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!ids.is_empty(), Button::new(RichText::new(tl!("Delete")).size(12.0)))
+                        .clicked()
+                    {
+                        delete = true;
+                    }
+                    if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+                        next = Some(PhoneSelectionPage::Actions);
+                    }
+                });
+            });
+        }
     }
     state.phone_selection_page = if open && !cancelled { next.or(Some(step)) } else { None };
+    if delete {
+        // The same executor a cull batch uses, so the audit, the batch record and the reject bin
+        // follow from one answer. A refused batch keeps the run where it was.
+        match engine.delete_photos(&ids, state.delete_mode.mode()) {
+            Ok(report) => {
+                state.notice(delete_notice(report.applied.len(), report.failed.len()));
+                state.selection.clear();
+                state.phone_selecting = false;
+                state.phone_selection_page = None;
+            }
+            Err(error) => {
+                state.notice_problem(error.to_string());
+                state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+            }
+        }
+    }
     if share {
         // The sheet is the system's, and the run stays ticked: the same frames can be shared again.
         actions.push(Action::SharePhotos(ids.clone()));
@@ -43653,6 +43705,101 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Decision 3 guards the run's Delete: the first tap asks, and only its own answer moves a file.
+    ///
+    /// `photoSelectionMenu.ts` lists `Delete` under a run, and this build had no local affordance
+    /// for it because a click that removes photographs must ask first and leave a record. The
+    /// answer runs through the same executor a cull batch uses, so the rejects bin carries the
+    /// receipt a mistaken delete restores from. This test opens the page from the bar, requires the
+    /// row, proves `Cancel` returns to the actions with every file on disk, and then answers
+    /// `Tag only, move nothing` — the same executor without moving a fixture into the test
+    /// machine's own Trash — leaving both frames flagged, the run put away and the receipt on
+    /// the screen.
+    #[test]
+    fn the_phones_selection_overflow_deletes_the_run_through_its_own_question() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-selection-delete");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        let files: Vec<std::path::PathBuf> = ids[..2]
+            .iter()
+            .map(|id| {
+                let photo = engine.photo(*id).expect("photo");
+                std::path::Path::new(&photo.root).join(&photo.rel)
+            })
+            .collect();
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let (two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&held, "IMG_0002.jpg"));
+        assert_eq!(state.selection.len(), 2);
+
+        // The bar's ellipsis opens the run's page, which carries the handoff's `Delete`.
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&two, "More"));
+        assert!(says(&menu, "Delete"), "the run's page offers Delete: {:?}", spoken_labels(&menu));
+
+        // `Delete` asks its own question: the count, the modes, the warning and the answers, with nothing
+        // moved until one of them is taken.
+        let (question, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Delete"));
+        assert!(
+            says(&question, "2 photo(s)"),
+            "the question names the count: {:?}",
+            spoken_labels(&question)
+        );
+        assert!(
+            says(&question, "Move to the Trash"),
+            "it names the move: {:?}",
+            spoken_labels(&question)
+        );
+        assert!(
+            says(&question, "Tag only, move nothing"),
+            "and the mode that keeps every file: {:?}",
+            spoken_labels(&question)
+        );
+        assert!(files.iter().all(|path| path.exists()), "the question moves nothing: {files:?}");
+
+        // `Cancel` steps back to the run's actions, and both the run and its files stay.
+        let (back, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&question, "Cancel"));
+        assert!(
+            says(&back, "Add to Collection"),
+            "Cancel returns to the actions: {:?}",
+            spoken_labels(&back)
+        );
+        assert_eq!(state.selection.len(), 2, "the run keeps both frames");
+        assert!(files.iter().all(|path| path.exists()), "and both files: {files:?}");
+
+        // `Tag only` goes through the cull batch's executor, so the receipt and the rejects bin follow.
+        let (asked, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&back, "Delete"));
+        let (tagged, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&asked, "Tag only, move nothing"));
+        assert_eq!(state.delete_mode, DeleteMode::TagOnly, "the mode row chooses what Delete does");
+        let (done, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&tagged, "Delete"));
+        assert!(
+            engine.receipt().is_some(),
+            "the answer leaves a receipt the rejects bin can restore"
+        );
+        assert_eq!(state.phone_selection_page, None, "the answer closes the page");
+        assert!(!state.phone_selecting, "and leaves the run");
+        assert!(state.selection.is_empty(), "with nothing ticked");
+        assert!(files.iter().all(|path| path.exists()), "tag only moves nothing: {files:?}");
+        assert!(
+            ids[..2].iter().all(|id| engine.photo(*id).expect("photo").flag == Flag::Reject),
+            "the two frames carry the Reject a restore takes back"
+        );
+        assert!(
+            says(&done, "Batch applied"),
+            "the receipt takes the screen: {:?}",
+            spoken_labels(&done)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A phone's swipe review draws the old app's keep/reject/skip/undo row over the photograph.
     ///
     /// Slice four of decision 6, read from the handoff's `swipe.tsx`: the review card is the screen,

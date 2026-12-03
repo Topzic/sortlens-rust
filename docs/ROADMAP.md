@@ -2286,6 +2286,24 @@ uploads it without a certificate, account or secret.
   (exit 0). Not run: the on-device pass (both phones `unavailable`, no signing identity), `cargo xtask screenshots`
   (the known font-gap baseline) and `cargo xtask deny` (the known AppleDouble advisory-cache parse).
 
+**The run's Delete asks, then runs the cull batch's executor (2026-12-03):** the selection page's overflow now
+carries `Delete` above `Cancel` in both scopes, and its page names the count, the two modes (`Move to the Trash`,
+`Tag only, move nothing`) and the changed-on-disk warning before its one `Delete` answer calls
+`Engine::delete_photos`, the same executor a cull batch uses, so the audit, the `Flag::Reject` on every applied
+frame and the `DeletedBatch` the receipt's `Restore` reads are one path rather than a second delete. `Cancel`,
+Escape and the host's back return to the run's actions with the run and its files untouched; a refused batch says
+why and keeps the run; the receipt opens on the frame after the answer and the rejects bin's `Restore` takes the
+frames back. No new catalogue rows: the desktop's Delete dialog supplied all six. Files:
+`crates/ui/src/shell.rs`, `MOBILE_PLAN.md` (M2) and this row. Tests (fail-then-pass):
+`the_phones_selection_overflow_deletes_the_run_through_its_own_question` failed at the missing row, then at the
+absent receipt when the click took the mode instead of the answer; it now proves the count, both modes, the warning
+and `Cancel` with the files on disk, then `Tag only, move nothing`, the answer's receipt, the closed page, the empty
+run, both files on disk and both frames at `Flag::Reject`. Gates: `cargo test -p sortlens-ui --lib` (394),
+`cargo test -p sortlens-mobile --lib` (114), `cargo test -p xtask` (84), `cargo clippy --all-targets -- -D
+warnings`, `cargo fmt --all -- --check`, `cargo xtask docs` and `cargo xtask ci` (exit 0). Not run: `cargo xtask
+screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline), `cargo xtask deny` (the known AppleDouble
+advisory-cache parse) and the on-device pass (both phones `unavailable`, no signing identity).
+
   - **New direction, 2026-11-28:** replace the current desktop-shaped phone UI with the Rust-based,
     phone-first app described in [`MOBILE_PLAN.md`](MOBILE_PLAN.md), including secure access to a user's
     servers. Its reference-app source is readable as of 2026-11-29: M0 has audited the viewer, the swipe
@@ -2304,7 +2322,8 @@ uploads it without a certificate, account or secret.
     handoff's item counts; All Photos stays the flat grid and the default), and its selection bar now
     opens the run's own overflow page (Favorite/Unfavorite as the handoff's
     five-star rating, Add to Collection over the library's collections, and Restore in the Rejects
-    scope; Delete waits on the cull receipt path and the remote viewer's Share on a remote-file fetch),
+    scope, and Delete, whose own question runs the cull batch's executor; the remote viewer's Share still
+waits on a remote-file fetch),
     and its search screen now ships that tab's local half
     (Recents, clear, and the results count), its For You now ships the card feed's keyword albums and
     memories, its Places page now opens on the map canvas (the shipped Natural Earth land with credited,

@@ -3362,14 +3362,48 @@ Gates: `cargo test -p sortlens-ui --lib` (393), `cargo test -p sortlens-mobile -
 `unavailable`, and there is no signing identity). Next: the independently observed on-device acceptance, still
 blocked on a phone this machine can see.
 
+**Progress (2026-12-03, M2's Delete: the run's page asks, and its answer runs the cull batch's executor).** The
+row decision 6's (7) left absent lands. `photoSelectionMenu.ts` leads album mode with `Share` and lists `Delete`,
+but the selection page painted no `Delete` because a click that removes photographs had to ask first and leave a
+record. `PhoneSelectionPage` in `crates/ui/src/shell.rs` gains `Delete`: the run's ellipsis now carries `Delete`
+above `Cancel` in both scopes, and its page names the count (`{n} photo(s)`), the two modes (`Move to the Trash`,
+`Tag only, move nothing`) and the changed-on-disk warning before its one `Delete` answer calls
+`Engine::delete_photos(&ids, state.delete_mode.mode())` — the same executor a cull batch uses, so the audit, the
+`Flag::Reject` on every applied frame and the `DeletedBatch` the receipt's `Restore` reads are one path, not a
+second delete. `Cancel`, Escape and the host's back return to the run's actions with the whole run and every file
+still there; a refused batch (a file whose bytes moved since it was indexed) says why, keeps the run and returns
+to the actions, nothing claimed to have moved. The receipt opens on its own frame after the answer, and the
+selection and the mode leave together — the rejects bin's `Restore` then takes the frames back. No new catalogue
+rows: the desktop's Delete dialog already supplied all six. Files: `crates/ui/src/shell.rs`, this doc and
+`docs/ROADMAP.md` (SL-J10). Tests (fail-then-pass):
+`the_phones_selection_overflow_deletes_the_run_through_its_own_question` failed first at `the run's page offers
+Delete: ["Cancel", "Add to Collection", "Share", "Favorite", "Close", "2 selected"]`; with the row landed it then
+failed because the answer click took the mode radio and left nothing deleted (receipt absent), proving the
+question's modes and its answer are separate steps. The test now ticks two frames, opens the page, proves the
+count, both modes, the warning and `Cancel` with the files on disk, picks `Tag only, move nothing`, answers
+`Delete`, and reads the receipt (`Batch applied`), the closed page, the empty run, both files still on disk and
+both frames at `Flag::Reject`. Gates: `cargo test -p sortlens-ui --lib` (394), `cargo test -p sortlens-mobile
+--lib` (114), `cargo test -p xtask` (84), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all --
+--check`, `cargo xtask docs` and `cargo xtask ci` (exit 0). Not run: `cargo xtask screenshots` (the known
+`CRAFT_FONTS_DIR` font-gap baseline), `cargo xtask deny` (the known AppleDouble advisory-cache parse) and the
+on-device pass (both physical phones report `unavailable`, and there is no signing identity). Next: the
+independently observed on-device acceptance, still blocked on a phone this machine can see.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the viewer's frame and the run share through the system's own sheet (M2).** The viewer's
+**Latest (2026-12-03): the run's `Delete` asks its own question and answers through the cull batch's executor (M2).**
+The selection page's overflow now carries `Delete` above `Cancel` in both scopes; the row opens a page naming the
+run's count, the two modes and the changed-on-disk warning, and only its `Delete` answer calls
+`Engine::delete_photos`, the executor a cull batch uses, so the audit, the Rejects flag and the receipt's `Restore`
+are one path. `Cancel` and back return to the actions with the run and its files untouched, and a refused batch
+keeps the run and says why. Its next slice is the independently observed on-device acceptance pass (it needs the
+owner, an unlocked paired phone and the identity).
+**Previous (2026-12-03): the viewer's frame and the run share through the system's own sheet (M2).** The viewer's
 overflow is now three rows — `Share`, `Info`, `Export…` — and the selection page's `Share` leads its actions; both
 hand over the library's own file, one sheet for the whole run, with a frame whose file is gone counted rather than
 claimed, and the iOS host's `sortlens_mobile_share_files` bridge presents a `UIActivityViewController` while every
-other host says sharing is unavailable. Its next slice is the independently observed on-device acceptance pass (it
-needs the owner, an unlocked paired phone and the identity), then `Delete`'s cull receipt path.
+other host says sharing is unavailable. Its next slice was `Delete`'s cull receipt path, which lands above and
+leaves the independently observed on-device acceptance pass.
 **Previous (2026-12-02): the phone's Library grid has pull-to-refresh (M10).** A straight pull down from the
 top of the grid raises a spoken `Pull to reload` capsule, turns it into `Release to reload` at 64 points, and
 the lift asks the host to re-read the library; a grid scrolled away from its top is scrolling, not refreshing,
