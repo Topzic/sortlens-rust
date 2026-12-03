@@ -3428,6 +3428,40 @@ is the next slice. Files: `Cargo.lock`, this doc, `docs/ROADMAP.md` and `CHECKPO
 `cargo xtask deny` (exit 0) and `cargo xtask ci` (exit 0: fmt, clippy, workspace tests, layers, roots,
 assets, fonts, version, attribution, a11y, docs, templates and workflows). Next: the simulator interaction
 pass on the booted iPhone 17 simulator.
+**Progress (2026-12-03, M5's memory grid carries the reference's pushed-route back to For You).** The
+finding is read from the handoff, not inferred: `grid.tsx` reads `back_title` from its route params
+(70, 94) and, when the screen that pushed it named itself, paints a `GlassPill` holding a
+`chevron-back` and that name, labelled `Back to <name>`, whose press calls `router.back()`
+(733–742); with no name it paints a bare chevron circle instead (747). `(tabs)/for-you.tsx` hands
+`back_title: 'For You'` from its tag album (267) and people (255) pushes, but the memory card's push
+(397–413) sends `title`, `session`, `id` and `count` only, so a memory's grid keeps the plain chevron
+and a person or keyword album keeps the named pill. The phone's memory grid had neither: the bar's
+`Library` and the header's `All Photos` both go to the whole library, so leaving a memory for For You
+meant reopening the feed from scratch. `canvas` (in `crates/ui/src/shell.rs`) now reads
+`memory_in_effect()` before its header row and paints a `‹ For You` back button above the title while a
+memory is in effect, with the accessible name `Back to For You`; it puts `phone_memory` away and lands
+on `View::ForYou` on the next frame, so the feed is the screen the person left. The pill is painted
+even though the reference's memory push names no `back_title`, because the phone has no navigation
+stack to pop: the named pill is the reference's own control for "the screen behind this one", and the
+bar's sources stay up here rather than being replaced by it. The first cut painted the pill inside the
+title row; on a 402-point canvas it took the room the memory's count is measured against, so the count
+stepped aside (`HEADER_COUNT_GAP`) and the existing `2 photos` assertion failed — the pill moved to its
+own line for that reason, and the test is what found it. `crates/ui/src/icons.rs` gains `Icon::ChevronLeft`
+(`ALL` is 43 now) over the new `assets/icons/chevron-left.svg`, a left-facing chevron at the catalog's
+24-unit, two-stroke, `currentColor` shape; every locale has the row `Back to For You` (ar, ja, ko, th,
+vi, zh-TW) so a screen reader in any offered language is not read English. Red first:
+`the_phones_for_you_feed_opens_an_album_and_a_memory` failed with `Back to For You is in the tree:` and
+the frame's spoken labels (the memory grid had no back control at all), then on the dropped `2 photos`
+when the pill shared the title line, and passes now walking feed → card → grid → back → feed → card →
+grid → back with the memory put away and the whole library behind the feed. Files: `crates/ui/src/shell.rs`,
+`crates/ui/src/icons.rs`, `assets/icons/chevron-left.svg` and the six catalogues. Still open from the
+reference: the slideshow play button in the grid chrome's top right (`grid.tsx:770–775`, offered when
+the grid holds photographs and no selection is up), the overflow menu beside it (781–800) and the
+album hero's compressed-name/small-count header the chrome title block becomes on scroll
+(`AlbumHero` + `chromeTitleStyle`). Known deviations kept: `{n} photos` rather than the reference's
+`N Items`, and the pill is always the named `For You` form rather than the reference's plain chevron
+for pretitled pushes.
+
 **Progress (2026-12-03, M0/M5's For You memory opens its grid, not one photograph).** The finding is
 from this tick's simulator pass and from `(tabs)/for-you.tsx`: a memory card there starts a viewer
 session over its `image_ids` and pushes `/grid` with the memory's `ids`, its title and its count
@@ -3448,7 +3482,7 @@ album half — a wheel down the feed, the `Beach` card and its keyword scope —
 the change the card opened `View::Detail` and the test failed on that first assertion. Decision
 recorded: the grid counts `2 photos` in the interface language rather than the reference's `2 Items`,
 and the way out is the bar or `All Photos` rather than the reference's pushed-route back button, which
-stays a follow-up. Simulator: `cargo xtask mobile ios` installed the build on the booted iPhone 17 and
+the newest entry above supplies for a memory. Simulator: `cargo xtask mobile ios` installed the build on the booted iPhone 17 and
 `maestro test scripts/maestro/phone-viewer.yaml` walked the viewer to green — `Library`, `final-drop.jpg`,
 `Back to the grid`, `1 of 6`, a tap that hides the strips, a second that brings them back, `More` →
 `Info` → `Close`, and `Back to the grid` to `Library` — with each step COMPLETED and its frames in
@@ -3465,7 +3499,23 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03): the phone's For You memory opens its grid, and the simulator walk is green.** The
+**Latest (2026-12-03, the memory's grid carries the reference's pushed-route back).** `grid.tsx` tops a
+pushed grid with a back pill to the screen that pushed it (`back_title: 'For You'` from
+`(tabs)/for-you.tsx:255` and `router.back()` at 733–742); the phone's memory grid had only the bar and
+`All Photos`, both of which go back to the *library*. The header now paints `‹ For You` on a line of its
+own while a memory is in effect (`crates/ui/src/shell.rs`, the `canvas` header; `chevron-left` in
+`crates/ui/src/icons.rs` and `assets/icons/chevron-left.svg`; the row `Back to For You` in all six
+catalogues), and it puts the memory away and lands on `View::ForYou`. Beside the title on a 402-point
+canvas the pill took the room the memory's count was measured against and the count stepped aside, so it
+rides its own line: the same test failed on `2 photos` leaving the tree before the move. Gates:
+`cargo test -p sortlens-ui --lib` (395 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`,
+`cargo fmt --all -- --check`, `cargo xtask ci` (exit 0) and `cargo xtask deny` (exit 0, the lock is
+untouched). No device or simulator walk this tick: both physical phones are `unavailable`, and the last
+installed walk (above) predates this pill, so the shell test is the only witness for the control. Next: the
+simulator interaction pass continued to For You itself (the installed fixtures raise no memory yet) and
+the remaining M5 screens.
+
+**Previous (2026-12-03): the phone's For You memory opens its grid, and the simulator walk is green.** The
 memory card now scopes the phone's grid to the memory's own ids under its own name, with pull-to-refresh
 and `Load more photos` standing down and the bar, `All Photos`, the Albums rows, `activate_view` and
 `apply_source` putting it away (`crates/ui/src/shell.rs`, `phone_memory`), and

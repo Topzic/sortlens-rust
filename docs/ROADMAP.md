@@ -2260,14 +2260,33 @@ opened from a cell returns to the memory. The test `the_phones_for_you_feed_open
 failed on the card opening `View::Detail` and walks the card, the set, the count, the pull, the viewer
 round trip and the bar after the change; a Maestro flow (`scripts/maestro/phone-viewer.yaml`) walks the
 viewer on the booted iPhone 17 simulator. Known deviation: `{n} photos` in the interface language rather
-than the reference's `N Items`, and the way out is the bar or `All Photos` rather than a pushed-route back
-button.
+than the reference's `N Items`, and the way out is the bar or `All Photos`; a memory's grid gains the
+reference's `‹ For You` back pill in the entry below.
 **The yanked `pin-project-lite` entry is bumped (2026-12-03):** the `deny` job failed on `main` (run
 47142780792) with `error[yanked]` naming `pin-project-lite 0.2.18` in `Cargo.lock`; crates.io reports
 0.2.18 yanked and 0.2.19 current, and `cargo update -p pin-project-lite` moved only that entry and its
 checksum. `cargo xtask deny` failed on the restored old lock (`advisories FAILED`) and passes on 0.2.19
 with all four checks ok, and `cargo xtask ci` exits 0. The pushed run's `deny` job is the confirmation;
 the next slice is the simulator interaction pass.
+**A memory's grid carries the reference's pushed-route back to For You (2026-12-03):** `grid.tsx` reads
+`back_title` from its params (70, 94) and, when the screen that pushed it named itself, paints a
+`GlassPill` with a `chevron-back` and that name, labelled `Back to <name>`, whose press calls
+`router.back()` (733–742); with no name it paints a bare chevron circle (747). `(tabs)/for-you.tsx` passes
+`back_title: 'For You'` from its tag album (267) and people (255) pushes, but the memory card's push
+(397–413) sends `title`, `session`, `id` and `count` only. The phone's memory grid had neither the pill nor
+the bare chevron: the bar's `Library` and the header's `All Photos` both go to the whole library, so
+leaving a memory for For You meant reopening the feed. `canvas` (`crates/ui/src/shell.rs`) now paints a
+`‹ For You` back button above the title while `memory_in_effect()` holds, named `Back to For You`, and it
+puts `phone_memory` away and lands on `View::ForYou`. It rides its own line because at 402 points beside
+the title it took the room the memory's count is measured against and the count vanished — the existing
+`2 photos` assertion is what caught it. `Icon::ChevronLeft` (43 in `ALL`) is drawn by the new
+`assets/icons/chevron-left.svg`, and all six catalogues carry the row. Red first:
+`the_phones_for_you_feed_opens_an_album_and_a_memory` failed on `Back to For You is in the tree:`, then on
+the dropped count, and now walks feed → card → grid → back → feed → card → grid → back. Gates:
+`cargo test -p sortlens-ui --lib` (395 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`
+and `cargo fmt --all -- --check`; simulator, the physical phones and the remaining M5 chrome (the grid's
+slideshow play button and overflow menu, the album hero's compressed header) stay next.
+
 **The release workflow's iOS test reads a Windows checkout (2026-12-03):** `ci (windows-latest)` failed in
 `the_release_workflow_packs_and_attaches_the_ios_bundle` because the test searched the workflow's LF job
 headers in bytes a CRLF checkout does not have; `release_workflow_jobs` (`xtask/src/ios.rs`) settles the line

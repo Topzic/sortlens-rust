@@ -7144,10 +7144,12 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             // and the right one edits it.
             // A memory is a scope of its own: the handoff pushes `/grid` with the memory's title,
             // so the header wears that name rather than the name of the library underneath it.
+            let memory = state.memory_in_effect().is_some();
             let title = match state.memory_in_effect() {
                 Some(memory) => memory.title.clone(),
                 None => view_word(state.view).to_owned(),
             };
+            let mut leave_memory = false;
             let status = canvas_status(total, state.selection.len());
             // The count is measured before it is offered: "does it fit" is an answer rather than a hope. The
             // title is what the row is about; the count is a statement the filter strip repeats and the live
@@ -7162,6 +7164,28 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 )
                 .size()
                 .x;
+            // The reference's pushed route carries a back pill to the screen that pushed it:
+            // `grid.tsx` takes `back_title: 'For You'` from `(tabs)/for-you.tsx:255` and its
+            // pill calls `router.back()` (733–742). The bar's sources stay up on this shell, so
+            // the pill is the memory's own way out rather than a second way into the library,
+            // and it rides a line of its own: beside the title on a 402-point canvas it took the
+            // room the memory's count was measured against and the count stepped aside.
+            if memory {
+                let colour = t.text_muted;
+                let back = ui.add(
+                    egui::Button::image_and_text(
+                        crate::icons::image(crate::icons::Icon::ChevronLeft, 12.0).tint(colour),
+                        RichText::new(tl!("For You")).size(11.5).color(colour),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE),
+                );
+                crate::a11y::label_widget(ui, &back, egui::Role::Button, tl!("Back to For You"), false);
+                if back.clicked() {
+                    leave_memory = true;
+                }
+                ui.add_space(4.0);
+            }
             let _ = egui::containers::Sides::new().spacing(6.0).shrink_left().truncate().show(
                 ui,
                 |ui| {
@@ -7256,6 +7280,12 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                     }
                 },
             );
+            // The reference's back returns to the screen that pushed the grid: For You, with
+            // the memory put away rather than the whole library put in its place.
+            if leave_memory {
+                state.phone_memory = None;
+                state.view = View::ForYou;
+            }
             if state.root.is_some() {
                 breadcrumbs(ui, t, state);
             }
@@ -22714,6 +22744,38 @@ mod tests {
             says(&whole, "Library"),
             "and the grid is titled the library again: {:?}",
             spoken_labels(&whole)
+        );
+
+        // The reference's pushed route carries a back pill to For You, and that is how a
+        // memory's grid is left: the handoff's `grid.tsx` takes `back_title: 'For You'`
+        // from `(tabs)/for-you.tsx:255` and its pill calls `router.back()` (733–742), while
+        // the bar's Library tab is a different question (the whole library, not the screen
+        // that pushed the grid).
+        let for_you_tab = middle(&whole, "For You");
+        let (again_feed, _) = phone_click(ctx, state, engine, thumbs, for_you_tab);
+        assert_eq!(state.view, View::ForYou, "the bar opens the feed");
+        let again_card = word_rects(&again_feed, "Never looked at")
+            .into_iter()
+            .next()
+            .expect("the memory card again")
+            .center();
+        let (again_memory, _) = phone_click(ctx, state, engine, thumbs, again_card);
+        assert_eq!(state.view, View::Library, "the memory opens its grid again");
+        assert_eq!(engine.count(&state.filter()), 2, "and holds the memory again");
+        let back = middle(&again_memory, "Back to For You");
+        let (left, _) = phone_click(ctx, state, engine, thumbs, back);
+        assert_eq!(
+            state.view,
+            View::ForYou,
+            "the reference's back pill returns to For You: {:?}",
+            state.view
+        );
+        assert!(state.filter().ids.is_none(), "and puts the memory away: {:?}", state.filter());
+        assert_eq!(engine.count(&state.filter()), 20, "the whole library is behind the feed");
+        assert!(
+            says(&left, "1 Album · 1 Memory"),
+            "and the feed is back with its count: {:?}",
+            spoken_labels(&left)
         );
     }
 

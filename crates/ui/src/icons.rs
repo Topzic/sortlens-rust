@@ -30,6 +30,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("bell", include_bytes!("../../../assets/icons/bell.svg")),
     ("chart", include_bytes!("../../../assets/icons/chart.svg")),
     ("chevron", include_bytes!("../../../assets/icons/chevron.svg")),
+    ("chevron-left", include_bytes!("../../../assets/icons/chevron-left.svg")),
     ("chevron-right", include_bytes!("../../../assets/icons/chevron-right.svg")),
     ("clock", include_bytes!("../../../assets/icons/clock.svg")),
     ("close", include_bytes!("../../../assets/icons/close.svg")),
@@ -105,6 +106,8 @@ pub enum Icon {
     Chart,
     /// A menu below this control.
     Chevron,
+    /// The way back to the screen that pushed this one.
+    ChevronLeft,
     /// A section that is folded away.
     ChevronRight,
     /// Similar-photo results.
@@ -161,11 +164,12 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
         Self::Chevron,
+        Self::ChevronLeft,
         Self::ChevronRight,
         Self::Clock,
         Self::Close,
@@ -213,6 +217,7 @@ impl Icon {
             Self::Bell => "bell",
             Self::Chart => "chart",
             Self::Chevron => "chevron",
+            Self::ChevronLeft => "chevron-left",
             Self::ChevronRight => "chevron-right",
             Self::Clock => "clock",
             Self::Close => "close",
