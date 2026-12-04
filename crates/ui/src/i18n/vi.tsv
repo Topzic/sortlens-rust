@@ -1300,3 +1300,9 @@
 	{n} folder offline — some photos may not load	{n} thư mục ngoại tuyến — một số ảnh có thể không tải được
 	{n} folders offline — some photos may not load	{n} thư mục ngoại tuyến — một số ảnh có thể không tải được
 	Offline folders	Thư mục ngoại tuyến
+	The folder this library replaced is kept as the rollback	Thư mục mà thư viện này thay thế được giữ làm thư mục khôi phục
+	Reopen {folder}…	Mở lại {folder}…
+	Reopening it makes this library the rollback folder; neither copy is written.	Mở lại sẽ biến thư viện này thành thư mục khôi phục; không bản sao nào bị ghi.
+	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
+	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
+	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại

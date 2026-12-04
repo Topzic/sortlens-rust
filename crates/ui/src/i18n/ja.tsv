@@ -1301,3 +1301,9 @@
 	{n} folder offline — some photos may not load	{n}件のフォルダがオフラインです — 一部の写真が読み込めない可能性があります
 	{n} folders offline — some photos may not load	{n}件のフォルダがオフラインです — 一部の写真が読み込めない可能性があります
 	Offline folders	オフラインのフォルダ
+	The folder this library replaced is kept as the rollback	このライブラリが置き換えたフォルダーはロールバック用として保持されます
+	Reopen {folder}…	{folder} を開き直す…
+	Reopening it makes this library the rollback folder; neither copy is written.	開き直すとこのライブラリがロールバック用フォルダーになり、どちらのコピーも書き換えられません。
+	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
+	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
+	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します

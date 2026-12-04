@@ -2249,6 +2249,37 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**The phone's Backup page reopens the rollback folder as the library (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
+`adopt` recorded the folder a verified restore replaced and `rollback` answered it, but nothing read that record
+back, so a restore that opened the wrong backup left the person in a folder they did not choose with no door to the
+one it replaced. `backup.rs` gains `reopen(data_dir)`: it re-reads the record (`Ok(None)` when none is recorded or
+the folder was deleted in Files — `rollback` only answers folders that still exist), opens the recorded folder with
+`Engine::open` before it calls `adopt`, and answers the engine on the reopened library with the same `AdoptReport`
+`adopt` gives, so the record swaps both ways and neither folder is written; `Ok(None)`/`Err` leave the record and
+the open library alone. The host calls it in `reopen_rollback_library`, swaps the engine, refreshes
+`ui.phone_rollback` and notices "Reopened {folder} — that folder is the open library now; {previous} is kept as the
+rollback folder" (no record: "No rollback folder is recorded; a restore that replaces this library records one");
+`App::new` and `restore_library` read `rollback_name` so the row is offered the frame after a restore.
+`crates/ui/src/shell.rs` gains `UiState.phone_rollback` (the host's read of the record's folder name; the shell
+never touches the filesystem) and `phone_backup_page`'s last section paints `Reopen {folder}…` with "Reopening it
+makes this library the rollback folder; neither copy is written.", and no record paints the sentence "No restore has
+replaced this library yet" with no row; six new catalogue rows in all six catalogues, and the desktop host's arm
+notices the reopen is the phone's. Red first: `the_phones_backup_page_reopens_the_rollback_folder` failed against
+the page with this tick's section removed ("the page says why there is no way back yet: ["The newest backup that
+verifies is opened …", "Restore into a folder…", …]"), and `cargo test -p sortlens-mobile --lib reopening_`
+failed to compile with `E0425 cannot find function reopen` before the function existed; both pass now, with
+`reopening_the_rollback_folder_walks_both_libraries_without_writing_either` walking the swap in both directions and
+`reopening_without_a_record_is_nothing_and_records_nothing` pinning the no-record answer. Gates: `cargo test -p
+sortlens-ui --lib` (404), `cargo test -p sortlens-mobile --lib` (123), `cargo clippy -p sortlens-mobile -p
+sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask
+docs` and `cargo xtask snapshot` all exit 0; not run: `cargo xtask deny` (the AppleDouble advisory-cache parse
+failure), `cargo xtask screenshots` (the font-gap baseline; no new scene), `cargo xtask mobile` (no host-bridge
+change) and the on-device pass (both phones `unavailable`). Known deviations: one row that walks both directions
+rather than the handoff's two menus, reopening is a page action rather than a pushed route with its own back, and the
+engine swap leaves the grid's sort and filters as the person left them. Files: `apps/sortlens-mobile/src/backup.rs`,
+`apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, this
+doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available, then
+the remaining M10 rungs this doc still names.
 **The phone opens the folder a verified restore unpacks (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
 `restore` unpacked a backup into a fresh `Restored <stamp>` folder beside the archive and handed the path back
 only for the notice ("Restored … — open that folder to use it"), while `App::new` opened

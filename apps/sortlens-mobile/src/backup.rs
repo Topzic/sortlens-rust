@@ -217,6 +217,40 @@ pub fn adopt(data_dir: &Path, restored: &Path) -> Result<AdoptReport, String> {
     })
 }
 
+/// Reopen the recorded rollback folder as the library again and record the folder being left as the
+/// next rollback: the other direction of `restore` + `adopt`, and neither folder is written.
+///
+/// The record is re-read here rather than handed in, so a folder deleted in Files since the last
+/// frame answers `None` instead of opening nothing; the folder is opened before the record is
+/// rewritten, the rule `adopt` keeps. `Ok(None)` is no record to reopen; `Err` is a recorded folder
+/// this app cannot open, which leaves both the record and the open library alone.
+pub fn reopen(data_dir: &Path) -> Result<Option<ReopenReport>, String> {
+    let Some(folder) = rollback(data_dir) else {
+        return Ok(None);
+    };
+    let engine = Engine::open(&folder).map_err(|error| error.to_string())?;
+    let adopted = adopt(data_dir, &folder)?;
+    Ok(Some(ReopenReport { engine, adopted }))
+}
+
+/// A library reopened from the rollback record, with the folder being left as the new rollback.
+pub struct ReopenReport {
+    /// The engine on the reopened library: the host swaps its own for this one, so the folder is
+    /// opened before the record is rewritten.
+    pub engine: Engine,
+    /// The reopened folder and the folder it replaced, the same report `adopt` answers.
+    pub adopted: AdoptReport,
+}
+
+/// The engine holds live image state that prints nothing a test reads; the folders do.
+impl std::fmt::Debug for ReopenReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReopenReport")
+            .field("adopted", &self.adopted)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A path as it is written into the phone's own directory: relative to the app container when it
 /// lives under it, so the container the OS moves takes the record with it.
 fn stored_path(data_dir: &Path, path: &Path) -> String {
@@ -444,6 +478,76 @@ mod tests {
         assert_eq!(photo(&opened).rating, 4, "the backup's decision came back");
         let kept = Engine::open(rollback(&data_dir).expect("a rollback folder")).expect("the rollback opens");
         assert_eq!(photo(&kept).rating, 1, "the previous library was not written");
+    }
+
+    /// The Backup page's way back: reopening the rollback folder makes the folder just left the next
+    /// rollback, and a second tap walks back to the restored library, writing neither folder.
+    ///
+    /// A restore keeps the library it replaced as the rollback; without a way back, a restore that
+    /// opened the wrong backup would leave the person in a folder they did not choose. The record is
+    /// re-read on each tap, so the swap is the same calls in the other direction rather than a second
+    /// record, and neither library is written: the reopened engine answers the other folder's state.
+    #[test]
+    fn reopening_the_rollback_folder_walks_both_libraries_without_writing_either() {
+        let fixture = Fixture::new("phone-reopen-both");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let library = crate::places::library_dir(&data_dir);
+        let backups = folder(&data_dir);
+        let mut engine = Engine::open(&library).expect("library opens");
+        scan(&mut engine, &fixture.root().join("photos"));
+        let id = photo(&engine).id;
+        engine.rate(&[id], 4).expect("rate the backed-up state");
+        export(&mut engine, &backups).expect("backup");
+        engine.rate(&[id], 1).expect("change after the backup");
+
+        let source = latest(&backups).expect("read").expect("a backup to restore");
+        let restored = restore(&source, &backups).expect("restore into a separate folder");
+        adopt(&data_dir, &restored.directory).expect("the restored folder is adopted");
+        assert_eq!(open_library(&data_dir), restored.directory);
+        assert_eq!(rollback(&data_dir), Some(library.clone()));
+
+        let first = reopen(&data_dir).expect("read").expect("a rollback folder to reopen");
+        assert_eq!(first.adopted.library, library, "the rollback folder is the library again");
+        assert_eq!(
+            first.adopted.rollback, restored.directory,
+            "the folder just left is the next rollback"
+        );
+        assert_eq!(
+            photo(&first.engine).rating,
+            1,
+            "the reopened library kept the change made after the backup"
+        );
+        assert_eq!(open_library(&data_dir), library, "the next launch opens the reopened folder");
+        assert_eq!(rollback(&data_dir), Some(restored.directory.clone()));
+
+        let second = reopen(&data_dir).expect("read").expect("a rollback folder to reopen");
+        assert_eq!(
+            second.adopted.library, restored.directory,
+            "a second tap walks back to the restored folder"
+        );
+        assert_eq!(
+            photo(&second.engine).rating,
+            4,
+            "the restored library still holds the backup's decision"
+        );
+        assert_eq!(open_library(&data_dir), restored.directory);
+        assert_eq!(rollback(&data_dir), Some(library.clone()));
+
+        // Neither folder was written by the two swaps: each still answers its own decision.
+        let left = Engine::open(&library).expect("the folder just left opens");
+        assert_eq!(photo(&left).rating, 1, "reopening wrote neither folder");
+        let kept = Engine::open(&restored.directory).expect("the restored folder opens");
+        assert_eq!(photo(&kept).rating, 4, "the restored folder kept its own decision");
+    }
+
+    #[test]
+    fn reopening_without_a_record_is_nothing_and_records_nothing() {
+        let fixture = Fixture::new("phone-reopen-none");
+        let data_dir = fixture.root().join("data");
+        assert!(reopen(&data_dir).expect("read").is_none(), "no record is nothing to reopen");
+        assert_eq!(open_library(&data_dir), crate::places::library_dir(&data_dir), "no choice was made");
+        assert_eq!(rollback(&data_dir), None, "no rollback was recorded");
     }
 
     #[test]

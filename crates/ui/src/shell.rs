@@ -311,6 +311,10 @@ pub enum Action {
     BackupNow,
     /// Unpack the phone's newest backup into a fresh folder beside it.
     RestoreBackupNow,
+    /// Reopen the folder the open library replaced as the library again, so the folder being left
+    /// becomes the next rollback. The phone's own two-way swap; a desktop's restore already picks
+    /// the destination folder.
+    ReopenRollbackLibrary,
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
@@ -1741,6 +1745,11 @@ pub struct UiState {
     /// desktop buttons, but a phone has no save or folder dialog; this page says where the file
     /// goes and that a restore always lands in a new folder beside it.
     pub phone_backup: bool,
+    /// The folder the open library replaced, as its own name, or `None` when no verified restore has
+    /// adopted one. The host reads the record this phone keeps and hands over the folder's last
+    /// component, so the Backup page can name the row that reopens it without the shell touching the
+    /// filesystem or inferring a folder the host never adopted.
+    pub phone_rollback: Option<String>,
     /// Whether the paired desktop's library is the screen: the browse surface M8's page makes
     /// possible, reached from `More` and standing the local shell down. `None` means the desktop
     /// has not been asked yet; the host reads its first page when this opens.
@@ -1989,6 +1998,7 @@ impl UiState {
             phone_map_cluster: None,
             phone_stats: false,
             phone_backup: false,
+            phone_rollback: None,
             phone_place: None,
             phone_map_centre: None,
             phone_map_zoom: None,
@@ -19355,6 +19365,11 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
 /// restores into a fresh folder beside the archive, so the open catalog is never rewritten by an
 /// older backup. Both buttons stay ordinary shared `Action`s; only this host decides where they
 /// land.
+///
+/// The way back is the last section: the host records the folder a verified restore replaced, and
+/// while that folder is still on disk the page offers `Reopen {folder}…`, whose action asks the
+/// host for the same swap in the other direction. The row is not painted when no restore has
+/// replaced this library, and the page says so rather than offering a button that opens nothing.
 fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
     if !state.narrow {
         return;
@@ -19396,6 +19411,35 @@ fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
             .size(10.5)
             .color(t.text_faint),
         );
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tl!("The folder this library replaced is kept as the rollback"))
+                .size(11.0)
+                .color(t.text_faint),
+        );
+        ui.add_space(6.0);
+        match state.phone_rollback.clone() {
+            Some(folder) => {
+                let reopen = crate::i18n::fmt(tl!("Reopen {folder}…"), &[("folder", &folder)]);
+                if ui.button(RichText::new(reopen).size(13.0)).clicked() {
+                    actions.push(Action::ReopenRollbackLibrary);
+                }
+                ui.label(
+                    RichText::new(tl!("Reopening it makes this library the rollback folder; neither copy is written."))
+                        .size(10.5)
+                        .color(t.text_faint),
+                );
+            }
+            None => {
+                ui.label(
+                    RichText::new(tl!("No restore has replaced this library yet"))
+                        .size(10.5)
+                        .color(t.text_faint),
+                );
+            }
+        }
     });
     state.phone_backup = open;
 }
@@ -42000,6 +42044,59 @@ mod tests {
             "Clear hands the wipe to the host, which owns the data: {actions:?}"
         );
         assert!(state.confirm_action.is_none(), "the answer closes the question");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Backup page's way back: the folder the last verified restore replaced stays on the page
+    /// as a row that reopens it, so a restore that opened the wrong backup can be taken back.
+    ///
+    /// A restore lands in a separate folder and keeps the library it replaced, so a choice made by
+    /// mistake would otherwise leave the person in the restored folder with no door back. The row
+    /// names the rollback folder the host recorded and asks the host to swap the two; a phone whose
+    /// library no restore has replaced says why it has no row rather than painting a button that
+    /// opens nothing.
+    #[test]
+    fn the_phones_backup_page_reopens_the_rollback_folder() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.phone_backup = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // No restore has replaced this library, so the page says so and offers no row.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        assert!(
+            spoken.iter().any(|label| label == "No restore has replaced this library yet"),
+            "the page says why there is no way back yet: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label.starts_with("Reopen ")),
+            "a row that opens nothing is not painted: {spoken:?}"
+        );
+
+        // The host recorded the folder the last verified restore replaced.
+        state.phone_rollback = Some("Restored 1796349664".to_string());
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let name = "Reopen Restored 1796349664…";
+        let row = spoken_node(&output, name)
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the page names the row that reopens the rollback folder");
+        assert!(
+            row.x0 as f32 >= PHONE_CONTENT.left() - 0.5 && row.x1 as f32 <= PHONE_CONTENT.right() + 0.5,
+            "the row is on the phone, not off its edge: {row:?}"
+        );
+        let at = pos2(((row.x0 + row.x1) / 2.0) as f32, ((row.y0 + row.y1) / 2.0) as f32);
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::ReopenRollbackLibrary),
+            "the row hands the swap to the host, which owns the record: {actions:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

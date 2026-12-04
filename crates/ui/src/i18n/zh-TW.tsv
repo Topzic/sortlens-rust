@@ -1300,3 +1300,9 @@
 	{n} folder offline — some photos may not load	{n} 個資料夾離線 — 部分照片可能無法載入
 	{n} folders offline — some photos may not load	{n} 個資料夾離線 — 部分照片可能無法載入
 	Offline folders	離線資料夾
+	The folder this library replaced is kept as the rollback	這個圖庫所取代的資料夾會保留為復原資料夾
+	Reopen {folder}…	重新開啟 {folder}…
+	Reopening it makes this library the rollback folder; neither copy is written.	重新開啟會讓這個圖庫成為復原資料夾；兩份副本都不會被寫入。
+	No restore has replaced this library yet	尚未有還原取代這個圖庫
+	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
+	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆

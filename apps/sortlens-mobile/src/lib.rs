@@ -119,6 +119,12 @@ fn forget_previous_containers(engine: &mut Engine, data_dir: &Path) -> usize {
     forgotten
 }
 
+/// The Backup page's way back: the recorded rollback folder's own name, or `None` when no verified
+/// restore has adopted one or the folder it named was deleted in Files.
+fn rollback_name(data_dir: &Path) -> Option<String> {
+    backup::rollback(data_dir).map(|path| places::folder_name(&path.to_string_lossy()))
+}
+
 /// The application: one engine, one shell, one settings file.
 pub struct App {
     engine: Engine,
@@ -201,6 +207,9 @@ impl App {
         // Android build leaves the row out rather than promising a setting it cannot read.
         ui.system_appearance = appearance::available();
         store.get().apply(&mut ui);
+        // The Backup page's way back: the folder the last verified restore replaced, named while it
+        // is still on disk. A record naming a folder deleted in Files is no folder to reopen.
+        ui.phone_rollback = rollback_name(&data_dir);
         // The trait handler runs outside a frame, so the context it should wake is kept where the
         // host's call can find it. The edge-back recognizer needs the same kind of door.
         appearance::remember(&cc.egui_ctx);
@@ -766,6 +775,9 @@ impl App {
                 match backup::adopt(&self.data_dir, &report.directory) {
                     Ok(adopted) => {
                         self.engine = engine;
+                        // The library the restore replaced is the rollback the Backup page names,
+                        // so the row that reopens it is offered on the frame after the restore.
+                        self.ui.phone_rollback = rollback_name(&self.data_dir);
                         let files = i18n::count(report.files as u64);
                         let name =
                             |path: &std::path::Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -784,6 +796,31 @@ impl App {
             Err(error) => self.ui.notice(error),
         }
     }
+    /// Reopen the folder the open library replaced as the library again, so the folder being left
+    /// becomes the next rollback: the two-way swap a verified restore makes, in the other direction,
+    /// and neither folder is written by it.
+    fn reopen_rollback_library(&mut self) {
+        // `backup::reopen` reads the record, opens the folder and swaps both files in that order: a
+        // recorded folder this app cannot open leaves the record and the open library alone.
+        match backup::reopen(&self.data_dir) {
+            Ok(Some(reopened)) => {
+                let adopted = reopened.adopted;
+                self.engine = reopened.engine;
+                // The folder just left is what a second tap would reopen, so the row moves with it.
+                self.ui.phone_rollback = rollback_name(&self.data_dir);
+                let name = |path: &std::path::Path| places::folder_name(&path.to_string_lossy());
+                self.ui.notice(i18n::fmt(
+                    "Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder",
+                    &[("folder", &name(&adopted.library)), ("previous", &name(&adopted.rollback))],
+                ));
+            }
+            Ok(None) => self.ui.notice(i18n::tr(
+                "No rollback folder is recorded; a restore that replaces this library records one",
+            )),
+            Err(error) => self.ui.notice(error),
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // Every appearance or order choice is written to the document before it is shown, so the
         // next launch opens the way this one ended: the OS may end the process at any moment, and
@@ -900,6 +937,7 @@ impl App {
             Action::Backup => self.ui.phone_backup = true,
             Action::BackupNow => self.back_up_library(),
             Action::RestoreBackupNow => self.restore_library(),
+            Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
             Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;

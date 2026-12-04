@@ -3577,7 +3577,56 @@ this doc and `docs/ROADMAP.md`.
 
 ## Next slice and execution rules
 
-**Latest (2026-12-04, the phone opens the folder a verified restore unpacks).** The gap was read from
+**Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
+from this doc's own tail and from `apps/sortlens-mobile/src/backup.rs`, not inferred: `adopt` recorded the
+folder a verified restore replaced and `rollback` answered it, but nothing ever read that record back — the phone
+opened the restored folder for good, so a restore that opened the wrong backup left the person in a folder they did
+not choose with no door to the one it replaced. `backup.rs` gains `reopen(data_dir)`: it re-reads the record
+(`Ok(None)` when none is recorded or the folder was deleted in Files, because `rollback` only answers folders that
+still exist), opens the recorded folder with `Engine::open` *before* it calls `adopt`, and answers the engine on the
+reopened library with the same `AdoptReport` `adopt` gives — so the record swaps both ways: the reopened folder is
+the library and the folder being left becomes the next rollback, and neither folder is written by either swap.
+`Ok(None)` and `Err` leave the record and the open library alone (`Err` is a recorded folder this app cannot
+open). The iOS/Android host (`apps/sortlens-mobile/src/lib.rs`) calls it in `reopen_rollback_library`, swaps the
+engine, refreshes `ui.phone_rollback` and says both: the notice reads "Reopened {folder} — that folder is the open
+library now; {previous} is kept as the rollback folder", no record reads "No rollback folder is recorded; a restore
+that replaces this library records one", and a folder that cannot be opened is its own sentence. `App::new` reads
+`rollback_name(&data_dir)` at launch and `restore_library` refreshes it after adopting, so the row is offered on
+the frame after a restore. The shell (`crates/ui/src/shell.rs`) gains `UiState.phone_rollback: Option<String>` —
+the host's read of the record's folder name; the shell never touches the filesystem — and `phone_backup_page`'s
+last section paints `Reopen {folder}…` while the record names a folder still on disk, with "Reopening it makes this
+library the rollback folder; neither copy is written.", and with no record paints no row and says "No restore has
+replaced this library yet". Six new catalogue rows in all six catalogues; the desktop host's new arm notices
+"Reopen the rollback folder is the phone's; a desktop restore already asks where the restored library goes".
+- **Fail-then-pass.** Red first against the real previous build. `the_phones_backup_page_reopens_the_rollback_folder`
+was run with this tick's third section removed from `phone_backup_page` and failed on its first assertion, `the page
+says why there is no way back yet: ["The newest backup that verifies is opened …", "Restore into a folder…", … "Close",
+"Backup", …]` (the previous page's labels, no `Reopen ` row), and it passes now. With `backup::reopen` removed,
+`cargo test -p sortlens-mobile --lib reopening_` failed to compile with the compiler's `E0425 cannot find function
+`reopen` in module `backup`` (once for the host's call, three times in the tests), and passes now:
+`reopening_the_rollback_folder_walks_both_libraries_without_writing_either` opens the rollback folder's engine
+(reading the `1` given after the backup), walks a second tap back to the restored folder (reading the backup's `4`),
+and reopens both folders with `Engine::open` to prove neither was written; `reopening_without_a_record_is_nothing_and_records_nothing`
+pins `Ok(None)` with the app's own folder still the library and no rollback recorded. The existing backup tests stay
+green.
+- **Gates.** `cargo test -p sortlens-ui --lib` (404), `cargo test -p sortlens-mobile --lib` (123),
+`cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the
+full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot` (exit 0). Not run: `cargo xtask deny` (this
+Mac's advisory cache recreates AppleDouble `._RUSTSEC-…` files and cargo deny fails to parse them),
+`cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline; this slice paints no new scene),
+`cargo xtask mobile` (no host-bridge change; probed this tick, not inherited: Xcode 27.2 is installed, an iPhone 17
+simulator is booted, the only `iphoneos` entry in `xcrun xcdevice list` reports `available: false`, and one Apple
+Development identity exists — its name and numbers stay out of the repo) and the on-device pass (both phones
+`unavailable`).
+- **Known deviations.** The swap is one row that walks both directions rather than the handoff's two separate
+menus, and reopening is a page action, not a pushed route with its own back button; the engine swap also leaves the
+grid's sort/filters as the person left them, so the reopened library is shown through the same choice. Files:
+`apps/sortlens-mobile/src/backup.rs`, `apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`, the six
+`crates/ui/src/i18n/*.tsv` catalogues, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device
+acceptance when a phone is available (the restore and the way back both need a walk on the glass), then the remaining
+M10 rungs this doc still names; the parity matrix's unchecked screens wait on their audits, not on inference.
+
+**Previous (2026-12-04, the phone opens the folder a verified restore unpacks).** The gap was read from
 `apps/sortlens-mobile/src/backup.rs` and `apps/sortlens-mobile/src/lib.rs`, not inferred: `restore` unpacked
 the archive into a fresh `Restored <stamp>` folder beside it and handed the path back only for the notice
 ("Restored … — open that folder to use it"), while `App::new` opened `places::library_dir`

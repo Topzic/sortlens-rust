@@ -639,6 +639,9 @@ impl App {
             // Clearing the phone's cache is the phone host's; a desktop library keeps its
             // files and its own settings, so the row is never painted here and nothing is done.
             Action::ClearLocalData => {}
+            // Reopening the rollback folder is the phone's two-way swap: a desktop restore already
+            // asks where the restored library goes, so this host keeps no rollback record to reopen.
+            Action::ReopenRollbackLibrary => {}
         }
     }
 }

@@ -1302,3 +1302,9 @@
 	{n} folder offline — some photos may not load	{n} โฟลเดอร์ออฟไลน์ — รูปบางรูปอาจไม่แสดง
 	{n} folders offline — some photos may not load	{n} โฟลเดอร์ออฟไลน์ — รูปบางรูปอาจไม่แสดง
 	Offline folders	โฟลเดอร์ออฟไลน์
+	The folder this library replaced is kept as the rollback	โฟลเดอร์ที่คลังภาพนี้แทนที่ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
+	Reopen {folder}…	เปิด {folder} อีกครั้ง…
+	Reopening it makes this library the rollback folder; neither copy is written.	การเปิดอีกครั้งจะทำให้คลังภาพนี้เป็นโฟลเดอร์ย้อนกลับ และไม่มีการเขียนทับสำเนาใด
+	No restore has replaced this library yet	ยังไม่มีการกู้คืนใดแทนที่คลังภาพนี้
+	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	เปิด {folder} อีกครั้งแล้ว — โฟลเดอร์นั้นเป็นคลังภาพที่เปิดอยู่แล้ว และ {previous} ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
+	No rollback folder is recorded; a restore that replaces this library records one	ยังไม่ได้บันทึกโฟลเดอร์ย้อนกลับ การกู้คืนที่แทนที่คลังภาพนี้จะบันทึกไว้

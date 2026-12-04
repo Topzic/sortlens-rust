@@ -1300,3 +1300,9 @@
 	{n} folder offline — some photos may not load	{n}개 폴더가 오프라인입니다 — 일부 사진이 로드되지 않을 수 있습니다
 	{n} folders offline — some photos may not load	{n}개 폴더가 오프라인입니다 — 일부 사진이 로드되지 않을 수 있습니다
 	Offline folders	오프라인 폴더
+	The folder this library replaced is kept as the rollback	이 라이브러리가 대체한 폴더는 롤백용으로 보관됩니다
+	Reopen {folder}…	{folder} 다시 열기…
+	Reopening it makes this library the rollback folder; neither copy is written.	다시 열면 이 라이브러리가 롤백 폴더가 되며, 어느 쪽 사본도 기록되지 않습니다.
+	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
+	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
+	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
