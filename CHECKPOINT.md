@@ -1,5 +1,41 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-twelfth) — the phone's album menu heads its rows with the album's cover
+
+- **Why.** The handoff's `ios-app/src/components/AlbumOverflowMenu.tsx` opens its `GlassActionMenu` with a
+`header` block: a 44-point `AuthImage` of the scope's cover (`coverImageId`, `styles.thumb` 44×44, rounded
+10, `thumbFallback` when the album has none) beside the album's name and its count. The phone's album menu
+named the scope in its shared page header and painted only the count in the body, so a collection, a folder
+or the recycle bin opened without the frame that identifies it.
+- **What shipped.** `phone_album_menu_header` in `crates/ui/src/shell.rs` is the menu's first row: the
+scope's first frame read through `Engine::page`/`state.filter()` and `Thumbnails::sharp_or_blur` at
+`GRID_SIZE`, painted in a 44-point square with `cover_uv` and `cached_tint`, and the hero's `IMG` plate and
+faint type when no texture is resident. The count sits beside it, the cover is an `Image` node named
+`Cover of {title}` through `crate::a11y::label_widget`, and the count a `Label` of its own words.
+`phone_album_menu_page` takes `thumbs` and every caller hands it the grid's own store; both the collection
+menu and the recycle bin's rows carry the cover, and the hero's `Cover of {title}` row is reused, so no
+catalogue row is new.
+- **Fail-then-pass.** The new assertion in `the_phones_grid_opens_its_album_menu_and_deletes_the_collection`
+failed with `the menu's header carries the album's cover: ["Trips", "2 photos", "Share", "Add photos", "Show
+Map", "Delete Album"]` and now reads the `Cover of Trips` image beside the count. `scripts/maestro/phone-album-menu.yaml`
+walks the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6
+photos`, and `Close` back to the grid.
+- **Gates.** `cargo test -p sortlens-ui --lib` (401 passed), `cargo clippy -p sortlens-ui --all-targets -- -D
+warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (every
+published output unchanged). Not run: `cargo xtask deny` (this Mac's advisory cache recreates AppleDouble
+`._RUSTSEC-…` files on the external volume, so `cargo deny` fails to parse the database: `invalid utf-8
+sequence of 1 bytes from index 37`), `cargo xtask mobile android` and `cargo xtask mobile ios` both
+built (exit 0, `ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/26.3.11579264`), and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0). Not run: the on-device pass (both physical iPhones report `unavailable`, so the
+row is read in the tree the host consumes).
+- **Known deviations.** The handoff paints the cover, name and count in one header band; the phone keeps the
+shared `dialog_page` 52-point title (every page's one header) and paints the cover beside the count in the
+body's first row. The cover is square where the handoff rounds it 10 points, the same as the album hero's
+cover above it.
+- **Files.** `crates/ui/src/shell.rs`, `scripts/maestro/phone-album-menu.yaml`, `docs/MOBILE_PLAN.md`,
+`docs/ROADMAP.md` and `CHECKPOINT.md`.
+- **Next.** M10's independently observed on-device acceptance when a phone is available; until then the
+phone-side restore path for a verified library backup.
+
 ## 2026-12-03 (two-hundred-and-eleventh) — the phone's album menu shows the map of the album's own places
 
 - **Why.** The handoff's `grid.tsx` pushes `/places` with the album's `collection_id` or its `folder_ids`

@@ -1,0 +1,15 @@
+appId: app.sortlens.mobile
+name: The phone's album menu heads its rows with the album's cover
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Library"
+# The grid chrome's second ellipsis opens the scope's own menu, and its header now carries the
+# album's own cover beside the count the way the handoff's AlbumOverflowMenu does.
+- tapOn: "Album actions"
+- assertVisible: "Cover of Library"
+- assertVisible: "6 photos"
+- takeScreenshot: 01-album-menu-cover
+- tapOn: "Close"
+- assertVisible: "Library"
+- takeScreenshot: 02-back-to-grid

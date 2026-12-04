@@ -2785,7 +2785,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // album whose chrome painted it. It never stacks on a run's page: the run's chrome is what
     // the grid shows instead, so only one of the two is up at a time.
     if state.phone_album_page.is_some() {
-        phone_album_menu_page(ui, state, t, engine, actions);
+        phone_album_menu_page(ui, state, t, engine, thumbs, actions);
     }
     if state.bell_open {
         bell_popover(ui, state, t);
@@ -4826,6 +4826,49 @@ fn phone_album_hero(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engin
     let count_response = ui.interact(count_rect, ui.scope_id().with("phone_hero_count"), Sense::hover());
     crate::a11y::label_widget(ui, &count_response, egui::Role::Label, &count, false);
 }
+/// The album menu's own header: `AlbumOverflowMenu.tsx` heads its rows with a 44-point cover
+/// beside the album's name and its count, and the phone's menu painted only the count. The page's
+/// shared header names the scope already, so this row is the cover beside the count; the cover is
+/// the grid's own first frame, an `Image` named `Cover of {title}`, and a scope whose file has no
+/// texture yet keeps the handoff's empty plate rather than a letter.
+fn phone_album_menu_header(ui: &mut Ui, t: &Tokens, state: &UiState, engine: &Engine, thumbs: &mut Thumbnails, total: usize) {
+    let width = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+    let cover = Rect::from_min_size(row.min, Vec2::splat(44.0));
+    let title = phone_album_title(state, engine);
+    let count = phone_album_count_text(total);
+    let filter = state.filter();
+    let first = engine.page(&filter, state.sort, 0, 1).photos.into_iter().next();
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(row));
+    if let Some(photo) = first.as_ref()
+        && let Some((texture, _)) = thumbs.sharp_or_blur(ui.ctx(), photo, GRID_SIZE)
+    {
+        let uv = cover_uv(texture.size_vec2(), cover.size());
+        painter.image(texture.id(), cover, uv, cached_tint(photo));
+    } else {
+        painter.rect_filled(cover, 10.0, t.thumb_bg);
+        painter.text(cover.center(), Align2::CENTER_CENTER, "IMG", t.font(13.0), t.text_faint);
+    }
+    let text = Rect::from_min_max(pos2(cover.right() + 12.0, row.top()), pos2(row.right(), row.bottom()));
+    painter.text(
+        pos2(text.left(), text.center().y),
+        Align2::LEFT_CENTER,
+        &count,
+        t.font(13.0),
+        t.text_muted,
+    );
+    let cover_response = ui.interact(cover, ui.scope_id().with("phone_album_menu_cover"), Sense::hover());
+    crate::a11y::label_widget(
+        ui,
+        &cover_response,
+        egui::Role::Image,
+        &crate::i18n::fmt("Cover of {title}", &[("title", &title)]),
+        false,
+    );
+    let count_response = ui.interact(text, ui.scope_id().with("phone_album_menu_count"), Sense::hover());
+    crate::a11y::label_widget(ui, &count_response, egui::Role::Label, &count, false);
+}
+
 /// The grid's album menu: decision 6's second ellipsis, the handoff's `AlbumOverflowMenu`.
 ///
 /// `grid.tsx` puts an ellipsis beside the play control (779–786) that opens
@@ -4844,7 +4887,14 @@ fn phone_album_hero(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engin
 ///
 /// A choice is read after the page has painted, because [`dialog_page`] owns the frame's open
 /// flag and a page cannot close itself from inside its own body.
-fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+fn phone_album_menu_page(
+    ui: &mut Ui,
+    state: &mut UiState,
+    t: &Tokens,
+    engine: &mut Engine,
+    thumbs: &mut Thumbnails,
+    actions: &mut Vec<Action>,
+) {
     if !state.narrow {
         state.phone_album_page = None;
         return;
@@ -4887,7 +4937,7 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
     match step {
         PhoneAlbumPage::Actions if recycle => {
             dialog_page(ui, t, &title, "phone_album_actions", &mut open, |ui| {
-                hint(ui, t, &phone_album_count_text(total));
+                phone_album_menu_header(ui, t, state, engine, thumbs, total);
                 ui.add_space(10.0);
                 // The handoff's bin rows (AlbumOverflowMenu.tsx:87-106): Restore All on its own row,
                 // a divider, then the destructive Delete All.
@@ -4902,7 +4952,7 @@ fn phone_album_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &
         }
         PhoneAlbumPage::Actions => {
             dialog_page(ui, t, &title, "phone_album_actions", &mut open, |ui| {
-                hint(ui, t, &phone_album_count_text(total));
+                phone_album_menu_header(ui, t, state, engine, thumbs, total);
                 ui.add_space(10.0);
                 if nav_row(ui, t, crate::icons::Icon::Export, tl!("Share"), "", false).clicked() {
                     share = true;
@@ -43146,6 +43196,16 @@ mod tests {
         for label in ["Trips", "2 photos", "Share", "Add photos", "Delete Album"] {
             assert!(spoken.iter().any(|said| said == label), "the menu carries {label}: {spoken:?}");
         }
+        // The handoff heads the menu's rows with the album's own 44-point cover
+        // (`AlbumOverflowMenu.tsx`: `header`/`thumb`), not only its name and count.
+        let cover = spoken_node(&menu, "Cover of Trips")
+            .unwrap_or_else(|| panic!("the menu's header carries the album's cover: {:?}", painted_texts(&menu)));
+        assert_eq!(
+            cover.role(),
+            egui::accesskit::Role::Image,
+            "the cover is an image, not a second title: {:?}",
+            painted_texts(&menu)
+        );
         assert!(
             !spoken.iter().any(|said| said == "Delete 1 collection"),
             "the question is not painted before it is asked: {spoken:?}"
