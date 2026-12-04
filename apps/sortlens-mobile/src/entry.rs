@@ -46,7 +46,7 @@ pub extern "C" fn sortlens_ios_main() {
 /// Recording here rather than in the delegate keeps the capped, atomic report in one owner; a
 /// build that has not chosen its directory yet drops the event instead of guessing a path.
 ///
-/// The four functions below are the host's only other entry points besides `sortlens_ios_main`.
+/// The five functions below are the host's only other entry points besides `sortlens_ios_main`.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_mobile_scene_foreground(generation: u64) {
@@ -83,6 +83,15 @@ pub extern "C" fn sortlens_mobile_appearance_changed() {
 #[unsafe(no_mangle)]
 pub extern "C" fn sortlens_mobile_system_back() {
     crate::back::request();
+}
+
+/// iOS: the window's keyboard observer calls this with the height, in points, of the part of the
+/// window the keyboard covers, and zero when it is down. UIKit delivers the frame between the
+/// app's frames, so the keyboard is read as a layout inset by the frame that follows.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn sortlens_mobile_keyboard_inset(points: f64) {
+    crate::keyboard::set(points);
 }
 
 /// eframe's default asks the GPU for wgpu's default limits, and the iOS Simulator's Metal adapter
