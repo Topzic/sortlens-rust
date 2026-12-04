@@ -1,5 +1,58 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-eighteenth) — the phone's settings learn which library it reads
+
+- **Why.** SL-J11 runs the phone's whole shell on either this phone's library or the paired desktop's,
+chosen in onboarding and switchable later. Phase 0 recorded where that choice belongs —
+`apps/sortlens-mobile/src/prefs.rs`, beside `PhonePrefs`, never `crates/ui`'s `Source`, which is the
+sidebar's photo filter — and phase 2 starts with the model: today the phone has one library and no way
+to say which one it is.
+- **What shipped.** `LibrarySource { Phone, Server, Both }` and `ActiveSource { Phone, Server }` live in
+`prefs.rs` with `id`/`parse` over the ids the document stores (`phone`, `server`, `both`), so an id a
+later build wrote reads as a default instead of a damaged file. `PhonePrefs::library_source` answers the
+stored choice, or — in a file from before it existed — what the pairing it records means: a paired phone
+has both libraries configured, an unpaired one has only its own. A stored choice that reads the desktop
+answers `Phone` while the file records no pairing (`DesktopPrefs::paired` reads the address, the port and
+the device name the server gave, because the token is a credential and lives in the vault), so Settings'
+Remove and Clear local data cannot leave the shell naming a desktop it forgot; Clear local data now
+forgets the choice with the pairing it named. `PhonePrefs::active_source` answers the stored active
+source when the mode offers it — a server-only setup reads the desktop whatever the active id says, and
+`Both` opens on this phone's library until the person asks otherwise. `prefs::migrate_sources` writes the
+inferred choice once at launch, before any surface can change it, and rewrites no part of the pairing.
+`places::active_library_dir` names the two catalogs: this phone's library keeps the `Library/` folder it
+has always had, so an upgrade opens the catalog it left, and the desktop's mirror gets `Server/Library`;
+neither is inside the other, so clearing or rebuilding one cannot take the other. Nothing reads the
+choice on this frame yet — the shell still opens this phone's library, and the folder the server's source
+names is opened by the `SourceManager` this row still owes and filled by the mirror in phase 4.
+- **Fail-then-pass.** The five tests were written first and did not compile against the previous build:
+`cargo test -p sortlens-mobile --lib` answered `error: could not compile sortlens-mobile (lib test) due to
+44 previous errors` (exit 101) — `E0425 cannot find function migrate_sources`/`active_library_dir`,
+`E0433 cannot find type LibrarySource`/`ActiveSource`, `E0599 no method named
+library_source`/`active_source`/`paired`. They pass now:
+`an_unpaired_phone_migrates_to_its_own_library_and_keeps_the_answer` (no pairing answers `Phone`/`Phone`,
+the ids land in the file, and a relaunch does not migrate again),
+`a_paired_phone_migrates_to_both_and_never_resets_the_pairing` (a `[desktop]` file answers `Both` on
+`Phone`, the address/port/device come back byte-identical through the migration and a relaunch, and a
+switch to the desktop survives), `a_server_choice_is_honoured_only_while_a_desktop_is_configured` (a
+`server` choice with no desktop answers `Phone`; with one it answers `Server` whatever the active id says;
+and an unknown id such as `cloud` reads as the default and is replaced),
+`clearing_the_local_data_forgets_the_source_choice_too`, and
+`places::tests::the_servers_library_is_a_folder_of_its_own_and_the_phones_never_moves`.
+- **Gates.** `cargo test -p sortlens-mobile --lib` (128 passed), `cargo clippy -p sortlens-mobile
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0: fmt,
+clippy, workspace tests, layers, roots, assets, fonts, version, attribution, a11y, docs, templates and
+workflows) and `cargo xtask snapshot` (every published output unchanged; no scene, string or catalogue
+touched). `cargo xtask mobile` checks both phone targets and passes, but only with `ANDROID_NDK_HOME` set
+— a fresh shell here has the NDK installed and the variable unset, and the gate then answers
+`failed to find tool "aarch64-linux-android-clang"`. Not run: `cargo xtask screenshots` (no paint
+changed) and `cargo xtask deny` (the AppleDouble advisory-cache parse failure this machine's earlier
+entries record).
+- **Next.** The rest of SL-J11.2: a host `SourceManager` that opens the active source's catalog at launch
+and swaps engines without writing the other (the `backup::reopen` pattern), then phase 3's
+where-are-your-photos question, Settings → Library source and the source chip. Applies to the ROADMAP's
+SL-J11.2 row, which stays unchecked with a `Part landed` note.
+- **Files.** `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/places.rs`,
+`apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
 ## 2026-12-04 (two-hundred-and-seventeenth) — the documents say the phone's library is a choice
 
 - **Why.** SL-J11 makes the phone's whole shell run on either the phone's own library or the owner's computer,

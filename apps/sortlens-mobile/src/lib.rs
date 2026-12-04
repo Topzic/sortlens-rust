@@ -249,6 +249,11 @@ impl App {
         // The installation id is not a credential, but it is what lets a re-pair revoke this
         // phone's previous server token; a file from an older build mints it once, here.
         let install = prefs::ensure_install(&mut store);
+        // The library-source choice (SL-J11) is written down once, from the pairing the file
+        // records, before any surface can change it. Nothing reads it on this frame: the shell
+        // still opens this phone's library until the desktop's catalog is mirrored (phase 4), and
+        // the server's folder is opened by the switcher that lands with the mirror.
+        let _ = prefs::migrate_sources(&mut store);
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
             engine,

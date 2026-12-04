@@ -4026,6 +4026,13 @@ the on-device Files/Documents round trip remains open.
   - [ ] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
     `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both` and never resets a
     pairing, per-source data dirs and a host `SourceManager` that swaps engines without writing the other.
+    **Part landed 2026-12-04:** the two types and their ids, the once-only migration that reads the pairing
+    the file records (a paired phone becomes `Both` on `Phone`, an unpaired one `Phone`; the pairing is
+    never rewritten), the rule that a stored server choice is answered `Phone` while no pairing is
+    recorded, Clear local data forgetting the choice with the pairing, and `places::active_library_dir`
+    (`Library/` for this phone, `Server/Library` for the mirror); five tests, red then green. Still open
+    for this row: the host `SourceManager` that opens the active source at launch and swaps engines
+    without writing the other.
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per

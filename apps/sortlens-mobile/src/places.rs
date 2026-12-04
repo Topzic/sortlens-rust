@@ -4,10 +4,26 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::prefs::ActiveSource;
+
 /// The catalog directory under the app's private data directory.
 #[must_use]
 pub fn library_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Library")
+}
+
+/// The catalog folder the active library source opens (SL-J11).
+///
+/// This phone's own library keeps the folder it has always had, so an upgrade opens the catalog it
+/// left rather than an empty one beside it. The desktop's catalog is mirrored into a folder of its
+/// own: never inside the phone's library, so clearing or rebuilding one cannot take the other, and
+/// a folder this phone never scans, watches or imports from because its rows are the server's.
+#[must_use]
+pub fn active_library_dir(data_dir: &Path, active: ActiveSource) -> PathBuf {
+    match active {
+        ActiveSource::Phone => library_dir(data_dir),
+        ActiveSource::Server => data_dir.join("Server").join("Library"),
+    }
 }
 
 /// The thumbnail cache, beside the library and safe to delete.
@@ -361,6 +377,31 @@ mod tests {
             !photo_import_dir(data).starts_with(library_dir(data)),
             "imported derivatives live in the cache, not inside the catalog"
         );
+    }
+
+    /// SL-J11: the phone's own catalog keeps the folder it has always had, so an upgrade opens
+    /// the library it left; the server's mirror gets one of its own, beside it and never inside it.
+    #[test]
+    fn the_servers_library_is_a_folder_of_its_own_and_the_phones_never_moves() {
+        let data = Path::new("/data/app");
+        assert_eq!(
+            active_library_dir(data, ActiveSource::Phone),
+            library_dir(data),
+            "a phone that upgrades opens the catalog it already had"
+        );
+        let server = active_library_dir(data, ActiveSource::Server);
+        assert_eq!(server, Path::new("/data/app/Server/Library"));
+        assert_ne!(server, library_dir(data), "two sources, two catalogs");
+        assert!(
+            !server.starts_with(library_dir(data)) && !library_dir(data).starts_with(&server),
+            "neither catalog lives inside the other: clearing one cannot take the other"
+        );
+        for source in ActiveSource::ALL {
+            assert!(
+                !active_library_dir(data, source).starts_with(cache_dir(data)),
+                "a catalog is never a cache folder"
+            );
+        }
     }
 
     #[test]
