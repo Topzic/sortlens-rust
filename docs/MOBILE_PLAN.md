@@ -200,7 +200,9 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     `videocam`) calls it with `'video'`. Each `openBrowse` is the already-audited `/grid` route with
     `media_type` as its only browse parameter, so the section opens the server's grid, not a screen of
     its own. **Gaps,
-    explicit:** no People & Places row; only the create/upload/auto-upload menu's local half (its
+    explicit:** the `People & Places` section paints its `Places` row only (2026-12-03) and no `People`
+    row, because the handoff's face groups are its server's data and this engine has none; only the
+    create/upload/auto-upload menu's local half (its
     `Collections` header `+ New Collection…` row landed 2026-12-03 over `Engine::create_collection`,
     while `New Album`, `Upload` and `Auto-upload` are server-only and wait on M8); local roots
     and collections rather than the server's `RegisteredFolder`/`Collection`; every section reads the
@@ -1585,9 +1587,9 @@ and the per-card thumbnail search. The page's evolution is under M5
   untouched. The red test `the_phones_albums_page_lists_scopes_and_opens_one` first failed to find `Albums`
   in `More` and now reads the page's `Folders`, `Collections`, `Field notes, 1` and `photos, 3`, opens the
   collection to one grid cell and the folder back to three, and closes on Escape. Still M5's: search, For
-  You, the handoff's server-only sections (People & Places, Media Types, Utilities — its Keywords chips
-  landed 2026-11-29), the create/upload/auto-upload menu and the server semantics, each after its own
-  audit; the phone's people page remains M7/M5 work, and M7's map canvas is not on the phone's path (its
+  You, the handoff's albums-page rows this engine cannot back (the `People` row waits on M8's face
+  groups; the `Places` row landed 2026-12-03), the create/upload/auto-upload menu and the server
+  semantics, each after its own audit; the phone's people page remains M7/M5 work, and M7's map canvas is not on the phone's path (its
   places page landed 2026-11-29).
   **Progress (2026-11-29): the phone's search screen is the handoff's Recents page, and its results
   name their count.** The audit above (`search.tsx`, `recentSearches.ts`, `SearchChromeContext.tsx`)
@@ -1774,10 +1776,11 @@ and the per-card thumbnail search. The page's evolution is under M5
    android` each exit 0. Not run: `cargo xtask screenshots` (the opt-in GPU baselines) and a real
    iPhone interaction pass; Xcode 27.2 and the booted iPhone 17 simulator are present, but a
    simulator screenshot is not an interaction test.
-   **Still gaps, by the audit:** People & Places has no row, the create/upload
+   **Still gaps, by the audit:** People & Places paints its `Places` row only and no `People` row
+   (2026-12-03), the create/upload
    /auto-upload menu is unported, the `Recents` row uses the app's capture-time order rather than the
    handoff's server `exif_date` param, and every section reads the local catalog because the phone's
-   server client is M8 work. Next: People & Places, which needs face groups the engine does not have
+   server client is M8 work. Next: the people page, which needs face groups the engine does not have
    (per the M0 audit); the server client follows its M8 transport work.
 - **Progress (2026-11-30, M2's viewer): the top strip names the date and the place under the
   position.** The audit is `ios-app/app/viewer.tsx`: `viewerChromeLabels` (178–226) builds the
@@ -3501,11 +3504,41 @@ Files: `crates/ui/src/shell.rs`, `scripts/maestro/phone-viewer.yaml`, this doc a
 
 
 
+**Progress (2026-12-03, the phone's Albums page heads the handoff's People & Places section).** The audit is
+`ios-app/app/(tabs)/albums.tsx` (543–557), not a screenshot: the handoff puts a `People & Places` heading
+between its collections and its media types, with two rows under it — `People` (`people` glyph, "Review face
+groups and add names", tint `#AF52DE`, pushing `/people`) and `Places` (`map` glyph, "Photos with GPS", tint
+`#FF9500`, pushing `/places` with no browse params). The phone's Albums page had Folders, Collections, Media
+Types, Tools and Keywords and no such section, so the whole library's map the handoff reaches from Albums could
+only be reached through `More` here. `crates/ui/src/shell.rs` gains `AlbumChoice::Places`; `albums_page_body`
+paints the section after Collections with the `Places` row (`Icon::Pin`), whose press closes the page and calls
+`activate_view(state, engine, View::Places)` — the road `More`'s row and the memory grid's take — so the page it
+opens is the whole library's map over the shipped land, with its own sentences, pins and `Show all places`, not
+an album's. The row carries the library's own located count (`Engine::geotagged`) where the handoff's carries a
+descriptive subtitle, the same trade the Media Types rows make, because the phone's list row has one accessory
+and the count is the question the row answers. `People & Places` has a row in all six catalogues and no other
+literal is new. The section's `People` row is withheld, not faked: face groups are the handoff's server data and
+this engine has none (M8 work), the same way the album menu withholds `Upload` and `Auto-upload`; a row that
+opens nothing would promise a screen the phone does not have. Red first: `the_phones_albums_page_opens_the_places_it_holds`
+failed with `the page heads the handoff's section: ["No keywords yet.", "0", "Keywords", "Rejects", … "Media
+Types", …]` while the section was withheld, and now walks Albums → `People & Places` → `Places, 3` → the whole
+library's `Map of 3 photo(s) with a location, in 2 pin(s)…`, `Brighton, 2 photos` and `33.87S 151.21E, 1 photo`
+→ Escape → the grid naming all four photographs, with no `People` row in the tree. A Maestro flow
+(`scripts/maestro/phone-albums-places.yaml`) walks the same road on the booted iPhone 17 simulator. Known
+deviations: the section's heading carries one row where the handoff's carries two, and the map's back closes to
+the grid rather than to the Albums page it was pushed from (the Places page has no pushed-route pill; the memory
+grid's `‹ For You` is the precedent for one). Open: the handoff's `People` row and its people page wait on M8's
+face groups, and the Albums header's create/upload/auto-upload menu is the server client's. Files:
+`crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, `scripts/maestro/phone-albums-places.yaml`,
+this doc and `docs/ROADMAP.md`.
+
 **Progress (2026-12-03, M5's album menu heads its rows with the album's own cover).** The finding is read from the handoff, not inferred: `ios-app/src/components/AlbumOverflowMenu.tsx` opens its `GlassActionMenu` with a `header` block (`styles.header`: 14/10 padding, gap 12) holding a 44-point `AuthImage` whose `coverImageId` the caller passes — the scope's own cover, with a `thumbFallback` plate when it has none — beside the album's name and its count (`styles.thumb`: 44×44, `borderRadius` 10). The phone's menu named the scope and counted it but painted no cover: the page's shared `dialog_page` header is one 52-point title line and the body's first row was the count `hint`. `crates/ui/src/shell.rs` gains `phone_album_menu_header`, the menu's own first row: the scope's first frame through `Engine::page`/`state.filter()` and `Thumbnails::sharp_or_blur` at `GRID_SIZE`, painted with `cover_uv` and `cached_tint` in a 44-point square, the `IMG` plate and faint type when no texture is resident, and the count beside it. The cover is an `Image` node named `Cover of {title}` through `crate::a11y::label_widget`, and the count a `Label` of its own words, so a reader hears the frame and the number as one header rather than two anonymous glyphs. `phone_album_menu_page` takes `thumbs` and every caller hands it the grid's own store; both the collection menu and the recycle bin's rows carry the cover, and the hero's `Cover of {title}` row is reused, so no catalogue row is new. Red first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection`'s new cover assertion failed with `the menu's header carries the album's cover: ["Trips", "2 photos", "Share", "Add photos", "Show Map", "Delete Album"]` and now reads the `Cover of Trips` image beside the count. Known deviations: the handoff paints the cover, name and count in one header band, where the phone keeps the shared page header's 52-point title and paints the cover beside the count in the body's first row, because `dialog_page` is the one header every page shares and the hero's own cover already names the scope; the cover is square where the handoff rounds it 10 points, the same as the album hero's cover above it. Gates: `cargo test -p sortlens-ui --lib` (401 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0), `cargo xtask snapshot` (every published output unchanged), `cargo xtask mobile android` and `cargo xtask mobile ios` (both built, exit 0, `ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/26.3.11579264`) and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0). Not run: `cargo xtask deny` (the advisory cache recreates AppleDouble `._RUSTSEC-…` files on the external volume, so `cargo deny` fails to parse the database: `invalid utf-8 sequence of 1 bytes from index 37`), `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline; this slice paints on the phone only) and the on-device pass (both physical iPhones report `unavailable`, so the row is read in the tree the host consumes). Files: `crates/ui/src/shell.rs`, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available; until then the phone-side restore path for a verified library backup.
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, M5's album menu heads its rows with the album's own cover).** The handoff's `AlbumOverflowMenu.tsx` heads its rows with the scope's 44-point cover beside the album's name and count, and the phone's menu painted only the count. `phone_album_menu_header` in `crates/ui/src/shell.rs` now paints the scope's first frame through `thumbs.sharp_or_blur` in a 44-point square (the `IMG` plate when no texture is resident) beside the count, an `Image` named `Cover of {title}`, and the count a `Label`; `phone_album_menu_page` takes `thumbs`, both the collection menu and the recycle bin's carry the cover, and no catalogue row is new. Red first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection` failed on the absent image and now reads `Cover of Trips`. Gates: `cargo test -p sortlens-ui --lib` (401), clippy, fmt, `cargo xtask ci` (exit 0), snapshot (outputs unchanged) and `cargo xtask mobile android`/`ios` (exit 0), and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: the cover rides the body's first row beside the count rather than the shared 52-point dialog header's band with the title, and it is square where the handoff rounds it 10 points. Files: `crates/ui/src/shell.rs`, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available; until then the phone-side restore path for a verified library backup.
+**Latest (2026-12-03, the phone's Albums page heads the handoff's `People & Places` section with its `Places` row).** The audit is `(tabs)/albums.tsx` (543–557): a `People & Places` heading between the collections and the media types, with `People` ("Review face groups and add names", pushing `/people`) and `Places` ("Photos with GPS", pushing `/places` with no browse params). The phone's Albums page had no such section, so the whole library's map was reachable only through `More`. `AlbumChoice::Places` and the `Places` row in `albums_page_body` (`crates/ui/src/shell.rs`) now close the page and `activate_view(View::Places)` over the whole library, carrying the library's located count; `People` stays withheld until M8's face groups the way the album menu withholds `Upload`, and `People & Places` is the tick's one new catalogue row. Red first: `the_phones_albums_page_opens_the_places_it_holds` failed on the absent heading and now reads the section, the row's `Places, 3`, the map's sentences and the grid behind Escape. Gates: `cargo test -p sortlens-ui --lib` (402), clippy, fmt, `cargo xtask ci` (exit 0), snapshot, `cargo xtask mobile android`/`ios` (exit 0) and `maestro test scripts/maestro/phone-albums-places.yaml` walked the installed simulator build from `Library` → `Albums` → `People & Places` → `Places, 0` → the library's map page (its empty sentence, the six fixtures carry no GPS) → `Close` → the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: one row where the handoff has two, and the map's back closes to the grid rather than the Albums page it was pushed from. Files: `crates/ui/src/shell.rs`, the six catalogues, the Maestro flow, this doc and `docs/ROADMAP.md`. Next: the people page, which needs M8's face groups; the phone-side restore path for a verified library backup waits on the owner's phone.
+
+**Previous (2026-12-03, M5's album menu heads its rows with the album's own cover).** The handoff's `AlbumOverflowMenu.tsx` heads its rows with the scope's 44-point cover beside the album's name and count, and the phone's menu painted only the count. `phone_album_menu_header` in `crates/ui/src/shell.rs` now paints the scope's first frame through `thumbs.sharp_or_blur` in a 44-point square (the `IMG` plate when no texture is resident) beside the count, an `Image` named `Cover of {title}`, and the count a `Label`; `phone_album_menu_page` takes `thumbs`, both the collection menu and the recycle bin's carry the cover, and no catalogue row is new. Red first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection` failed on the absent image and now reads `Cover of Trips`. Gates: `cargo test -p sortlens-ui --lib` (401), clippy, fmt, `cargo xtask ci` (exit 0), snapshot (outputs unchanged) and `cargo xtask mobile android`/`ios` (exit 0), and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: the cover rides the body's first row beside the count rather than the shared 52-point dialog header's band with the title, and it is square where the handoff rounds it 10 points. Files: `crates/ui/src/shell.rs`, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available; until then the phone-side restore path for a verified library backup.
 
 **Previous (2026-12-03, the phone's album menu shows the map of the album's own places).** The finding is
 read from the handoff: `grid.tsx` pushes `/places` with the album's `collection_id` or its `folder_ids`

@@ -1,5 +1,45 @@
 # Checkpoint
 
+## 2026-12-03 (two-hundred-and-thirteenth) — the phone's Albums page heads the handoff's `People & Places` section
+
+- **Why.** The handoff's `ios-app/app/(tabs)/albums.tsx` (543–557) puts a `People & Places` heading between
+its collections and its media types, with `People` ("Review face groups and add names", `people` glyph,
+pushing `/people`) and `Places` ("Photos with GPS", `map` glyph, pushing `/places` with no browse params).
+The phone's Albums page had Folders, Collections, Media Types, Tools and Keywords and no such section, so
+the whole library's map was reachable only through `More`.
+- **What shipped.** `AlbumChoice::Places` in `crates/ui/src/shell.rs`; `albums_page_body` paints the
+section after Collections with the `Places` row (`Icon::Pin`), whose press closes the page and calls
+`activate_view(state, engine, View::Places)` — the road `More`'s row and the memory grid's take — so the page
+it opens is the whole library's map with its own sentences, pins and `Show all places`, not an album's. The
+row carries the library's own located count (`Engine::geotagged`) where the handoff's carries a
+descriptive subtitle, the same trade the Media Types rows make. `People & Places` has a row in all six
+catalogues and no other literal is new. The section's `People` row is withheld, not faked: face groups are
+the handoff's server data and this engine has none (M8), the way the album menu withholds `Upload` and
+`Auto-upload`.
+- **Fail-then-pass.** `the_phones_albums_page_opens_the_places_it_holds` failed with `the page heads the
+handoff's section: ["No keywords yet.", "0", "Keywords", "Rejects", "Picks", "Recents", "Rated", "Cull",
+"Insights", "6", "Tools", "Videos, 0", "RAW, 0", "Photos, 4", "3", "Media Types", …]` while the section was
+withheld, and now walks Albums → `People & Places` → `Places, 3` → the whole library's `Map of 3 photo(s)
+with a location, in 2 pin(s)…`, `3 photos`, `Brighton, 2 photos` and `33.87S 151.21E, 1 photo` → Escape →
+the grid naming all four, with no `People` row in the tree. `scripts/maestro/phone-albums-places.yaml` walks
+the installed simulator build from `Library` → `Albums` → `People & Places` → `Places, 0` → the library's
+map page (its empty sentence, the six fixtures carry no GPS) → `Close` → the grid → `Albums` again.
+- **Gates.** `cargo test -p sortlens-ui --lib` (402 passed), `cargo clippy -p sortlens-ui --all-targets -- -D
+warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (every
+published output unchanged). Not run: `cargo xtask deny` (this Mac's advisory cache recreates AppleDouble
+`._RUSTSEC-…` files on the external volume, so `cargo deny` fails to parse the database: `invalid utf-8
+sequence of 1 bytes from index 37`) and `cargo xtask screenshots` (the font-gap baseline). `cargo xtask mobile
+android` and `cargo xtask mobile ios` both built (exit 0, `ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/26.3.11579264`),
+and `maestro test scripts/maestro/phone-albums-places.yaml` walked the installed simulator build (exit 0).
+- **Known deviations.** The section's heading carries one row where the handoff's carries two, and the map's
+back closes to the grid rather than to the Albums page it was pushed from (the Places page has no
+pushed-route pill; the memory grid's `‹ For You` is the precedent for one). The row's count replaces the
+handoff's descriptive subtitle, as the Media Types rows' does.
+- **Files.** `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues,
+`scripts/maestro/phone-albums-places.yaml`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+- **Next.** The handoff's `People` row and its people page wait on M8's face groups; the phone-side restore path
+for a verified library backup waits on the owner's phone, as does M10's on-device acceptance.
+
 ## 2026-12-03 (two-hundred-and-twelfth) — the phone's album menu heads its rows with the album's cover
 
 - **Why.** The handoff's `ios-app/src/components/AlbumOverflowMenu.tsx` opens its `GlassActionMenu` with a

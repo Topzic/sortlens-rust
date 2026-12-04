@@ -18092,6 +18092,8 @@ enum AlbumChoice {
     Keyword(String),
     MediaType(MediaKind),
     Tool(PhoneTool),
+    /// Open the whole library's map: the handoff's `Places` row in its `People & Places` section.
+    Places,
     /// Open the page's own name field, empty: the handoff's `New Collection` prompt.
     NewCollection,
     /// Make the collection the field was given, and open it.
@@ -18884,6 +18886,13 @@ fn phone_albums_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
             }
             state.phone_albums = false;
         }
+        Some(AlbumChoice::Places) => {
+            // The handoff's `Places` row pushes `/places` with no browse params (`(tabs)/albums.tsx`
+            // 551–557), so it opens the whole library's map and the Albums page stands down behind
+            // it — the same road `More`'s row takes, through the same `activate_view`.
+            state.phone_albums = false;
+            activate_view(state, engine, View::Places);
+        }
         Some(AlbumChoice::NewCollection) => {
             // The field is the page's own state, so opening it leaves the list and every
             // narrowing exactly where they were: Cancel has to give back the page it came from.
@@ -18968,6 +18977,20 @@ fn albums_page_body(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engin
         if nav_row(ui, t, crate::icons::Icon::Layers, &name, &count, selected).clicked() {
             *chosen = Some(AlbumChoice::Collection(collection));
         }
+    }
+    ui.add_space(14.0);
+    // The handoff's `People & Places` section (543–557), between its collections and its media types:
+    // two rows, `People` (`people`, "Review face groups and add names") and `Places` (`map`, "Photos
+    // with GPS"). The face groups are the handoff's server data and this engine has none (M8), so the
+    // phone paints the section's `Places` row alone: the page it opens is the app's own Places page
+    // over the whole library, the same road `More`'s row takes. The row carries the library's own
+    // located count where the handoff's carries a descriptive subtitle, the same trade the `Media
+    // Types` rows below make, because the phone's list row has one accessory and the count is the
+    // question the row answers.
+    albums_heading(ui, t, tl!("People & Places"), 1);
+    let located = engine.geotagged();
+    if nav_row(ui, t, crate::icons::Icon::Pin, tl!("Places"), &format_count(located as u64), false).clicked() {
+        *chosen = Some(AlbumChoice::Places);
     }
     ui.add_space(14.0);
     // The handoff's `Media Types` section (559–579), between its collections and its utilities. Its
@@ -23986,6 +24009,121 @@ mod tests {
             ],
         );
         assert!(!state.phone_albums, "Escape puts the page away");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Albums page heads the handoff's `People & Places` section with its `Places` row,
+    /// and the row opens the whole library's map.
+    ///
+    /// `(tabs)/albums.tsx` (543–557) puts `People` and `Places` between its collections and its
+    /// media types; `Places` pushes `/places` with no browse params (551–557), so the page it
+    /// opens is the whole library's and its count is the library's located photographs. The
+    /// handoff's face groups are its server's data and this engine has none (M8), so the phone
+    /// paints the section's `Places` row alone rather than a `People` row that would open nothing.
+    #[test]
+    fn the_phones_albums_page_opens_the_places_it_holds() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-albums-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("phone-albums-places");
+        for (name, lat, lon) in [
+            ("BRIGHTON_1.jpg", 50.8225, -0.1372),
+            ("BRIGHTON_2.jpg", 50.8227, -0.1370),
+            ("SYDNEY_1.jpg", -33.8688, 151.2093),
+        ] {
+            std::fs::copy(fixture.jpeg_with_location(name, [40, 90, 160], 48, 32, lat, lon), root.join(name)).expect("copy");
+        }
+        std::fs::copy(fixture.jpeg("NOWHERE_1.jpg", [10, 20, 30], 48, 32), root.join("NOWHERE_1.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(engine.all_photos().len(), 4);
+        assert_eq!(engine.geotagged(), 3, "three of the four carry a location");
+        std::fs::write(dir.join("places.txt"), "Brighton\t51\t0\n").expect("gazetteer");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let (bar, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let albums = word_rects(&bar, "Albums")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("Albums is a tab")
+            .center();
+        let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, albums);
+        assert!(state.phone_albums, "the tab opens the page");
+        assert!(
+            says(&page, "People & Places"),
+            "the page heads the handoff's section: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            says(&page, "Places, 3"),
+            "the row carries the library's located count: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(
+            spoken_labels(&page)
+                .iter()
+                .all(|said| said != "People" && !said.starts_with("People, ")),
+            "no row opens the face groups this engine does not hold: {:?}",
+            spoken_labels(&page)
+        );
+
+        // The row opens the whole library's map, not an album's, and the Albums page stands down.
+        let (places, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&page, "Places, 3"));
+        assert!(!state.phone_albums, "the page stands down behind the map");
+        assert!(state.phone_places, "the row opens the map");
+        assert!(state.phone_places_scope.is_none(), "the whole library's, not an album's");
+        assert!(
+            spoken_labels(&places).iter().any(|said| said.starts_with("Map of 3 photo(s)")),
+            "the canvas counts the library's three located photographs: {:?}",
+            spoken_labels(&places)
+        );
+        for word in ["3 photos", "Brighton, 2 photos", "33.87S 151.21E, 1 photo"] {
+            assert!(says(&places, word), "the map names {word}: {:?}", spoken_labels(&places));
+        }
+
+        // The system back key closes the map rather than reaching anything behind it.
+        let escape = || {
+            vec![
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (closed, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, escape());
+        assert!(!state.phone_places, "the map closes");
+        assert!(!state.phone_albums, "and the page it was pushed from stays put away");
+        for name in ["BRIGHTON_1.jpg", "SYDNEY_1.jpg", "NOWHERE_1.jpg"] {
+            assert!(
+                says(&closed, name),
+                "the grid it returns to is the whole library and names {name}: {:?}",
+                spoken_labels(&closed)
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

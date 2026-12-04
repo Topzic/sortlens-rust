@@ -1,0 +1,29 @@
+appId: app.sortlens.mobile
+name: The phone's album page heads its People & Places section and opens the whole library's map
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Library"
+# The handoff's `(tabs)/albums.tsx` (543–557) puts its `People & Places` section between the
+# collections and the media types. This phone paints the section's `Places` row, whose count is the
+# library's located photographs; the row opens the app's own Places page over the whole library, and
+# Close comes back to the grid. The installed simulator library's six fixtures carry no GPS, so the
+# page it opens is the empty sentence rather than the drawn land — the count, the pins and the map's
+# own words are `the_phones_albums_page_opens_the_places_it_holds`'s (a located fixture), not this
+# walk's.
+- tapOn: "Albums"
+- assertVisible: "People & Places"
+- assertVisible: "Places, .*"
+- takeScreenshot: 01-people-and-places
+- tapOn: "Places, .*"
+# The map replaces the page: its Folders and Collections sections are gone.
+- assertNotVisible: "Folders"
+- assertNotVisible: "New Collection…"
+- assertVisible: "Places"
+- takeScreenshot: 02-the-librarys-map
+- tapOn: "Close"
+# The map closes to the grid, not to the Albums page it was pushed from.
+- assertVisible: "Library"
+- tapOn: "Albums"
+- assertVisible: "Folders"
+- takeScreenshot: 03-the-page-again
