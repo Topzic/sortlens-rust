@@ -216,7 +216,7 @@ impl App {
         if resumed.is_some() {
             ui.photo_more = true;
         }
-        let mut engine = match Engine::open(places::library_dir(&data_dir)) {
+        let mut engine = match Engine::open(backup::open_library(&data_dir)) {
             Ok(engine) => engine,
             Err(error) => {
                 ui.notice(i18n::fmt(
@@ -689,7 +689,6 @@ impl App {
         }
     }
 
-    /// The actions a phone answers; the desktop-only ones say so rather than doing nothing.
     /// Write a backup into the folder the phone exposes, without replacing an earlier one.
     fn back_up_library(&mut self) {
         let folder = backup::folder(&self.data_dir);
@@ -710,7 +709,6 @@ impl App {
         }
     }
 
-    /// Unpack the newest backup into a folder of its own; the open library is not written.
     /// Hand the chosen frames to the system's share sheet, as the viewer's overflow and the
     /// selection page ask. One sheet carries the run; a photograph whose file is gone is named in
     /// the answer rather than dropped, and a host without a sheet shows its own sentence.
@@ -732,7 +730,9 @@ impl App {
         }
     }
 
-    /// Unpack the newest backup into a folder of its own; the open library is not written.
+    /// Unpack the newest verified backup, open the folder it unpacked as this phone's library,
+    /// and keep the one that was open as the rollback folder; neither the previous library nor the
+    /// archive is written.
     fn restore_library(&mut self) {
         let folder = backup::folder(&self.data_dir);
         // The folder's newest archive is read and checked before anything is offered: a damaged
@@ -750,16 +750,36 @@ impl App {
         };
         match backup::restore(&source, &folder) {
             Ok(report) => {
-                let files = i18n::count(report.files as u64);
-                let name = report
-                    .directory
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.ui.notice(i18n::fmt(
-                    "Restored {files} file(s) into {folder} — open that folder to use it",
-                    &[("files", &files), ("folder", &name)],
-                ));
+                // The restored folder is opened before it is recorded: a folder this app cannot
+                // read is not made the one the next launch opens, and the library in hand stays
+                // the one in hand.
+                let engine = match Engine::open(&report.directory) {
+                    Ok(engine) => engine,
+                    Err(error) => {
+                        self.ui.notice(i18n::fmt(
+                            "The library could not be opened: {error}",
+                            &[("error", &error.to_string())],
+                        ));
+                        return;
+                    }
+                };
+                match backup::adopt(&self.data_dir, &report.directory) {
+                    Ok(adopted) => {
+                        self.engine = engine;
+                        let files = i18n::count(report.files as u64);
+                        let name =
+                            |path: &std::path::Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.ui.notice(i18n::fmt(
+                            "Restored {files} file(s) into {folder} — that folder is the open library now; {previous} is kept as the rollback folder",
+                            &[
+                                ("files", &files),
+                                ("folder", &name(&report.directory)),
+                                ("previous", &name(&adopted.rollback)),
+                            ],
+                        ));
+                    }
+                    Err(error) => self.ui.notice(error),
+                }
             }
             Err(error) => self.ui.notice(error),
         }
@@ -1476,7 +1496,7 @@ mod tests {
             "the pairing thread could not start: {error}",
             "the test thread could not start: {error}",
             "Backed up {files} file(s) to {folder}",
-            "Restored {files} file(s) into {folder} — open that folder to use it",
+            "Restored {files} file(s) into {folder} — that folder is the open library now; {previous} is kept as the rollback folder",
             "No backup file is in the phone's backup folder.",
         ] {
             assert!(keys.iter().any(|seen| seen == key), "the listing lost {key:?}");

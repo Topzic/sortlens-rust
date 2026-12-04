@@ -3,7 +3,10 @@
 //! The shared row asks the host to choose a file and a destination; a phone has no file dialog
 //! and cannot open a second library. This module makes the phone's answer explicit: a backup is
 //! written into the app's visible Documents folder (or its private Backups folder off iOS), and a
-//! restore always unpacks into a fresh sibling folder, never into the open catalog. The file is the
+//! restore always unpacks into a fresh sibling folder, never into the open catalog. A verified
+//! restore is then adopted as the phone's library — the folder it unpacked is the one the next
+//! launch opens — and the library that was open stays where it is, recorded as the rollback
+//! folder; nothing this module does writes the open catalog. The file is the
 //! catalog crate's one format, read and checked before a byte is written, so the desktop and the
 //! phone back each other up.
 
@@ -150,6 +153,111 @@ pub fn restore(source: &Path, folder: &Path) -> Result<RestoreReport, String> {
         directory,
         files,
     })
+}
+
+/// The file the phone records the library it opens in, beside the settings and never inside a
+/// library.
+const OPEN_FILE: &str = "open_library";
+
+/// The name a save writes first, renamed over the choice once the whole path is on disk.
+const OPEN_TEMP: &str = "open_library.tmp";
+
+/// The file naming the folder a restore replaced: the person's previous library, kept in place.
+const ROLLBACK_FILE: &str = "rollback_library";
+
+/// The name a save writes first, renamed over the rollback once the whole path is on disk.
+const ROLLBACK_TEMP: &str = "rollback_library.tmp";
+
+/// A library a verified restore adopted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptReport {
+    /// The folder this phone opens from now on.
+    pub library: PathBuf,
+    /// The folder the previous library stays in, untouched.
+    pub rollback: PathBuf,
+}
+
+/// The library this phone opens: the folder a verified restore adopted, or the app's own catalog
+/// directory when nothing was adopted or the adopted folder is gone.
+///
+/// A recorded folder that no longer exists is no library to open: one the person deleted in Files
+/// falls back to the app's own folder rather than refusing to launch.
+#[must_use]
+pub fn open_library(data_dir: &Path) -> PathBuf {
+    read_path(data_dir, OPEN_FILE).unwrap_or_else(|| crate::places::library_dir(data_dir))
+}
+
+/// The folder the open library replaced, kept as its own rollback, or `None` when no restore has
+/// adopted one.
+#[must_use]
+pub fn rollback(data_dir: &Path) -> Option<PathBuf> {
+    read_path(data_dir, ROLLBACK_FILE)
+}
+
+/// Adopt a restored folder as this phone's library, recording the one it replaces as the rollback.
+///
+/// A verified restore unpacks beside the archive; this is what makes that folder the one the next
+/// launch opens, measured after `Engine::open` has proved it reads. The previous library is never
+/// written or moved: its path is recorded, so the person can be offered it back as the rollback
+/// without a second copy of anyone's catalog. Both paths are kept relative to the app container
+/// when they live under it, so an install that moves the container still finds them.
+pub fn adopt(data_dir: &Path, restored: &Path) -> Result<AdoptReport, String> {
+    if !restored.is_dir() {
+        return Err(format!("{}: the restored library is gone", restored.display()));
+    }
+    let previous = open_library(data_dir);
+    // The rollback is written first: a choice that landed without one would open a library the
+    // person cannot leave, and a rollback without the choice still names the library in hand.
+    write_path(data_dir, ROLLBACK_FILE, ROLLBACK_TEMP, &previous)
+        .map_err(|error| format!("{}: {error}", data_dir.join(ROLLBACK_FILE).display()))?;
+    write_path(data_dir, OPEN_FILE, OPEN_TEMP, restored).map_err(|error| format!("{}: {error}", data_dir.join(OPEN_FILE).display()))?;
+    Ok(AdoptReport {
+        library: restored.to_path_buf(),
+        rollback: previous,
+    })
+}
+
+/// A path as it is written into the phone's own directory: relative to the app container when it
+/// lives under it, so the container the OS moves takes the record with it.
+fn stored_path(data_dir: &Path, path: &Path) -> String {
+    if let Some(container) = crate::places::app_container(data_dir)
+        && let Ok(relative) = path.strip_prefix(&container)
+    {
+        return relative.to_string_lossy().into_owned();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// The path a record holds, resolved against the container when it is relative, and only when the
+/// folder it names still exists: a restored library deleted in Files is not opened.
+fn read_path(data_dir: &Path, file: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(data_dir.join(file)).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(text);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        crate::places::app_container(data_dir)?.join(path)
+    };
+    path.is_dir().then_some(path)
+}
+
+/// Write one record atomically: a write that fails or is cut short leaves the previous one in
+/// place rather than half a path.
+fn write_path(data_dir: &Path, file: &str, temporary: &str, path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let temporary = data_dir.join(temporary);
+    std::fs::write(&temporary, format!("{}\n", stored_path(data_dir, path)))?;
+    match std::fs::rename(&temporary, data_dir.join(file)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -299,5 +407,111 @@ mod tests {
 
         let again = restore(&source, &documents).expect("a second restore");
         assert_ne!(again.directory, restored.directory, "each restore gets its own folder");
+    }
+
+    #[test]
+    fn a_verified_restore_opens_as_the_library_and_keeps_the_previous_as_its_rollback() {
+        let fixture = Fixture::new("phone-adopt-restore");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let library = crate::places::library_dir(&data_dir);
+        let backups = folder(&data_dir);
+        let mut engine = Engine::open(&library).expect("library opens");
+        scan(&mut engine, &fixture.root().join("photos"));
+        let id = photo(&engine).id;
+        engine.rate(&[id], 4).expect("rate the backed-up state");
+        export(&mut engine, &backups).expect("backup");
+        engine.rate(&[id], 1).expect("change after the backup");
+
+        assert_eq!(open_library(&data_dir), library, "nothing is adopted yet");
+        let source = latest(&backups).expect("read").expect("a backup to restore");
+        let restored = restore(&source, &backups).expect("restore");
+        let adopted = adopt(&data_dir, &restored.directory).expect("the restored folder is adopted");
+
+        assert_eq!(adopted.library, restored.directory);
+        assert_eq!(adopted.rollback, library, "the library that was open is the rollback");
+        assert_eq!(
+            open_library(&data_dir),
+            restored.directory,
+            "the next launch opens the restored folder"
+        );
+        assert_eq!(
+            rollback(&data_dir).as_ref(),
+            Some(&library),
+            "the previous folder stays the rollback"
+        );
+        let opened = Engine::open(open_library(&data_dir)).expect("the adopted library opens");
+        assert_eq!(photo(&opened).rating, 4, "the backup's decision came back");
+        let kept = Engine::open(rollback(&data_dir).expect("a rollback folder")).expect("the rollback opens");
+        assert_eq!(photo(&kept).rating, 1, "the previous library was not written");
+    }
+
+    #[test]
+    fn a_recorded_library_survives_the_app_container_moving() {
+        let fixture = Fixture::new("phone-adopt-container");
+        let container = fixture.root().join("Containers/Data/Application/AAAA");
+        let data_dir = container.join("Library/Application Support/Sortlens");
+        std::fs::create_dir_all(&data_dir).expect("the container exists");
+        // The app opened its own library before the restore, so the folder exists to be recorded.
+        std::fs::create_dir_all(crate::places::library_dir(&data_dir)).expect("the previous library exists");
+        let restored = folder(&data_dir).join("Restored 1796349664");
+        std::fs::create_dir_all(&restored).expect("the restored folder exists");
+        adopt(&data_dir, &restored).expect("adopt");
+
+        let moved = fixture.root().join("Containers/Data/Application/BBBB");
+        std::fs::rename(&container, &moved).expect("the container moves");
+        let moved_data = moved.join("Library/Application Support/Sortlens");
+
+        assert_eq!(
+            open_library(&moved_data),
+            folder(&moved_data).join("Restored 1796349664"),
+            "the record followed the container it was written in"
+        );
+        let record = std::fs::read_to_string(moved_data.join(OPEN_FILE)).expect("the record reads");
+        assert!(!record.contains("AAAA"), "no path from the old container is kept: {record:?}");
+        assert_eq!(
+            rollback(&moved_data),
+            Some(crate::places::library_dir(&moved_data)),
+            "the previous library followed too"
+        );
+    }
+
+    #[test]
+    fn a_recorded_library_deleted_in_files_falls_back_to_the_apps_own_folder() {
+        let fixture = Fixture::new("phone-adopt-deleted");
+        let data_dir = fixture.root().join("data");
+        // The app opened its own library before the restore, so the rollback folder is real.
+        std::fs::create_dir_all(crate::places::library_dir(&data_dir)).expect("the previous library exists");
+        let restored = folder(&data_dir).join("Restored 7");
+        std::fs::create_dir_all(&restored).expect("the restored folder exists");
+        adopt(&data_dir, &restored).expect("adopt");
+        assert_eq!(open_library(&data_dir), restored);
+        let record = std::fs::read_to_string(data_dir.join(OPEN_FILE)).expect("the record reads");
+        assert!(
+            Path::new(record.trim()).is_absolute(),
+            "outside a container the record keeps the absolute path: {record:?}"
+        );
+
+        std::fs::remove_dir_all(&restored).expect("the person deletes it in Files");
+        assert_eq!(
+            open_library(&data_dir),
+            crate::places::library_dir(&data_dir),
+            "a vanished folder is not the library, and the app's own folder still opens"
+        );
+        assert!(rollback(&data_dir).is_some(), "the rollback stays recorded");
+    }
+
+    #[test]
+    fn adopting_a_folder_that_is_gone_is_a_sentence_and_records_nothing() {
+        let fixture = Fixture::new("phone-adopt-missing");
+        let data_dir = fixture.root().join("data");
+        let error = adopt(&data_dir, &fixture.root().join("gone")).expect_err("nothing to adopt");
+        assert!(error.contains("gone"), "the sentence names the folder: {error}");
+        assert_eq!(
+            open_library(&data_dir),
+            crate::places::library_dir(&data_dir),
+            "no choice was recorded"
+        );
+        assert_eq!(rollback(&data_dir), None, "no rollback was recorded");
     }
 }

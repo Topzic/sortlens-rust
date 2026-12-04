@@ -969,9 +969,10 @@
 	Restored {files} file(s) into {folder} — open that folder to use it	파일 {files}개를 {folder}에 복원했습니다. 그 폴더를 열어 사용하세요
 	Backed up {files} file(s) to {folder}	파일 {files}개를 {folder}에 백업했습니다
 	Restored {files} file(s) into {folder}	파일 {files}개를 {folder}에 복원했습니다
+	Restored {files} file(s) into {folder} — that folder is the open library now; {previous} is kept as the rollback folder	파일 {files}개를 {folder}에 복원했습니다. 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No backup file is in the phone's backup folder.	휴대폰의 백업 폴더에 백업 파일이 없습니다.
 	The backup is written to the phone's own backup folder.	백업은 휴대폰의 자체 백업 폴더에 저장됩니다.
-	The newest backup that verifies is restored into a new folder beside it; the open library is not touched.	검증된 최신 백업은 옆의 새 폴더로 복원되며 열린 라이브러리는 변경되지 않습니다.
+	The newest backup that verifies is opened as this phone's library; the previous one is kept, untouched, as the rollback folder.	검증된 최신 백업이 이 전화의 라이브러리로 열리며, 이전 라이브러리는 롤백 폴더로 그대로 남습니다.
 	Serving the library — the pairing code is in Settings → Sync & devices	라이브러리 제공 중 — 페어링 코드는 설정 → 동기화 및 기기에서 확인하세요
 	The server is stopped; the library's write lock is free again	서버가 중지되었습니다. 라이브러리의 쓰기 잠금이 다시 풀렸습니다
 	The device's token is removed; it cannot call this library any more	기기의 토큰을 제거했습니다. 더 이상 이 라이브러리를 호출할 수 없습니다

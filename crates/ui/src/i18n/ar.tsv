@@ -970,9 +970,10 @@
 	Restored {files} file(s) into {folder} — open that folder to use it	استُعيد {files} ملف إلى {folder} — افتح ذلك المجلد لاستخدامه
 	Backed up {files} file(s) to {folder}	نُسّخ {files} ملف احتياطيًا إلى {folder}
 	Restored {files} file(s) into {folder}	استُعيد {files} ملف إلى {folder}
+	Restored {files} file(s) into {folder} — that folder is the open library now; {previous} is kept as the rollback folder	استُعيد {files} ملف إلى {folder} — أصبح ذلك المجلد هو المكتبة المفتوحة؛ يُحتفظ بـ {previous} مجلدَ تراجع
 	No backup file is in the phone's backup folder.	لا يوجد ملف نسخ احتياطي في مجلد النسخ الاحتياطي على الهاتف.
 	The backup is written to the phone's own backup folder.	تُكتب النسخة الاحتياطية في مجلد النسخ الاحتياطي الخاص بالهاتف.
-	The newest backup that verifies is restored into a new folder beside it; the open library is not touched.	تُستعاد أحدث نسخة احتياطية سليمة في مجلد جديد بجانبها؛ لا تُمس المكتبة المفتوحة.
+	The newest backup that verifies is opened as this phone's library; the previous one is kept, untouched, as the rollback folder.	تُفتح أحدث نسخة احتياطية سليمة مكتبةً لهذا الهاتف؛ ويُترك السابق كما هو في مجلد التراجع.
 	Serving the library — the pairing code is in Settings → Sync & devices	تقديم المكتبة — رمز الاقتران في الإعدادات ← المزامنة والأجهزة
 	The server is stopped; the library's write lock is free again	الخادم متوقف؛ قفل الكتابة على المكتبة متاح مجددًا
 	The device's token is removed; it cannot call this library any more	أُزيل رمز الجهاز؛ لم يعد بإمكانه استدعاء هذه المكتبة
