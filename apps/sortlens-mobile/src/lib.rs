@@ -25,6 +25,7 @@ pub mod prefs;
 pub mod secret;
 pub mod send;
 pub mod share;
+pub mod source;
 
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,7 @@ use sortlens_ui::{Action, RemoteSaved, Thumbnails, UiState, apply as apply_theme
 
 use crate::prefs::PhonePrefs;
 use crate::send::DesktopLink;
+use crate::source::SourceManager;
 
 /// The rectangle the shell may paint in: the window less the phone's safe-area insets, clipped to
 /// the window. A desktop reports no insets, so its layout is exactly the whole window.
@@ -125,9 +127,11 @@ fn rollback_name(data_dir: &Path) -> Option<String> {
     backup::rollback(data_dir).map(|path| places::folder_name(&path.to_string_lossy()))
 }
 
-/// The application: one engine, one shell, one settings file.
+/// The application: one library, one shell, one settings file.
 pub struct App {
-    engine: Engine,
+    /// The catalog the shell reads and the swap between this phone's library and the desktop's; the
+    /// choice in the settings names which one opens at launch.
+    sources: SourceManager,
     ui: UiState,
     /// The choices the shell offers, kept on the device: the file is what a restart opens from.
     store: SettingsStore<PhonePrefs>,
@@ -225,19 +229,6 @@ impl App {
         if resumed.is_some() {
             ui.photo_more = true;
         }
-        let mut engine = match Engine::open(backup::open_library(&data_dir)) {
-            Ok(engine) => engine,
-            Err(error) => {
-                ui.notice(i18n::fmt(
-                    "The library could not be opened: {error}",
-                    &[("error", &error.to_string())],
-                ));
-                Engine::new()
-            }
-        };
-        // A previous install's container can leave roots behind that can never be read again; they
-        // are dropped before anything scans, so the live library is not counted twice.
-        forget_previous_containers(&mut engine, &data_dir);
         // The bearer token is a credential: an older build left it in the settings file, so it
         // moves into the platform's vault before the link opens, and the file never holds it again.
         let vault = secret::open(&data_dir);
@@ -250,13 +241,21 @@ impl App {
         // phone's previous server token; a file from an older build mints it once, here.
         let install = prefs::ensure_install(&mut store);
         // The library-source choice (SL-J11) is written down once, from the pairing the file
-        // records, before any surface can change it. Nothing reads it on this frame: the shell
-        // still opens this phone's library until the desktop's catalog is mirrored (phase 4), and
-        // the server's folder is opened by the switcher that lands with the mirror.
+        // records, before any surface can change it. This frame reads it: the manager opens the
+        // catalog the active source names — this phone's library, the desktop's mirror folder, or
+        // whichever the file says is active. An upgrade still opens this phone's library, because
+        // the migration never switches a person onto a catalog the sync has not filled.
         let _ = prefs::migrate_sources(&mut store);
+        let (mut sources, failure) = SourceManager::open(&data_dir, store.get().active_source());
+        if let Some(error) = failure {
+            ui.notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
+        }
+        // A previous install's container can leave roots behind that can never be read again; they
+        // are dropped before anything scans, so the live library is not counted twice.
+        forget_previous_containers(sources.engine_mut(), &data_dir);
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
-            engine,
+            sources,
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
@@ -350,7 +349,7 @@ impl App {
         // can exceed the budget by. A scan in progress is not interrupted on purpose — a
         // derivative it has not read yet must not vanish under it — so the pass waits for the
         // next tap in that window. A cache that cannot be tidied must not refuse the page.
-        if self.engine.scan_progress().is_none() {
+        if self.sources.engine().scan_progress().is_none() {
             let _ = photos_cache::evict(&directory, photos_cache::BUDGET_BYTES);
         }
         if photos::export_page(&directory, self.import_cursor.as_ref(), photos::IMPORT_LIMIT) {
@@ -451,12 +450,12 @@ impl App {
 
     /// Start the next queued folder when the engine's one scan slot is free.
     fn start_next_scan(&mut self) {
-        if self.deferred_roots.len() == 0 || self.engine.scan_progress().is_some() {
+        if self.deferred_roots.len() == 0 || self.sources.engine().scan_progress().is_some() {
             return;
         }
         for root in self.deferred_roots.by_ref() {
             let text = root.to_string_lossy().to_string();
-            match self.engine.begin_scan(text.clone()) {
+            match self.sources.engine_mut().begin_scan(text.clone()) {
                 Ok(()) => {
                     self.own_folders.remember(std::slice::from_ref(&root));
                     let folder = places::folder_name(&text);
@@ -478,7 +477,7 @@ impl App {
         // An import owns the frame and ends by scanning its own folders, and a scan already in
         // flight owns the engine's one slot. Wait for both, rather than replacing a queue this
         // resume did not create.
-        if self.importing || self.engine.scan_progress().is_some() || self.deferred_roots.len() > 0 {
+        if self.importing || self.sources.engine().scan_progress().is_some() || self.deferred_roots.len() > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
             return;
         }
@@ -706,7 +705,7 @@ impl App {
     /// Write a backup into the folder the phone exposes, without replacing an earlier one.
     fn back_up_library(&mut self) {
         let folder = backup::folder(&self.data_dir);
-        match backup::export(&mut self.engine, &folder) {
+        match backup::export(self.sources.engine_mut(), &folder) {
             Ok(report) => {
                 let files = i18n::count(report.files as u64);
                 let name = report
@@ -727,7 +726,7 @@ impl App {
     /// selection page ask. One sheet carries the run; a photograph whose file is gone is named in
     /// the answer rather than dropped, and a host without a sheet shows its own sentence.
     fn share_photos(&mut self, ids: &[sortlens_core::PhotoId]) {
-        match share::share(&self.engine, ids, &mut share::sheet) {
+        match share::share(self.sources.engine(), ids, &mut share::sheet) {
             Ok(report) => {
                 let shared = i18n::count(report.paths.len() as u64);
                 if report.missing > 0 {
@@ -779,7 +778,7 @@ impl App {
                 };
                 match backup::adopt(&self.data_dir, &report.directory) {
                     Ok(adopted) => {
-                        self.engine = engine;
+                        self.sources.adopt_phone_library(engine);
                         // The library the restore replaced is the rollback the Backup page names,
                         // so the row that reopens it is offered on the frame after the restore.
                         self.ui.phone_rollback = rollback_name(&self.data_dir);
@@ -810,7 +809,7 @@ impl App {
         match backup::reopen(&self.data_dir) {
             Ok(Some(reopened)) => {
                 let adopted = reopened.adopted;
-                self.engine = reopened.engine;
+                self.sources.adopt_phone_library(reopened.engine);
                 // The folder just left is what a second tap would reopen, so the row moves with it.
                 self.ui.phone_rollback = rollback_name(&self.data_dir);
                 let name = |path: &std::path::Path| places::folder_name(&path.to_string_lossy());
@@ -864,14 +863,14 @@ impl App {
             Action::SetSort(sort) => self.ui.sort = sort,
             Action::Notice(text) => self.ui.notice(text),
             Action::PickFolder => self.add_device_photos(),
-            Action::Rescan(root) => match self.engine.begin_scan(root.clone()) {
+            Action::Rescan(root) => match self.sources.engine_mut().begin_scan(root.clone()) {
                 Ok(()) => {
                     let folder = places::folder_name(&root);
                     self.ui.notice(i18n::fmt("Rescanning {folder}…", &[("folder", &folder)]));
                 }
                 Err(error) => self.ui.notice(error.to_string()),
             },
-            Action::RemoveRoot(root) => match self.engine.remove_root(&root) {
+            Action::RemoveRoot(root) => match self.sources.engine_mut().remove_root(&root) {
                 Ok(count) => {
                     let n = i18n::count(count as u64);
                     let folder = places::folder_name(&root);
@@ -880,7 +879,7 @@ impl App {
                 }
                 Err(error) => self.ui.notice(error.to_string()),
             },
-            Action::StartSuggest => match self.engine.begin_batch_suggest() {
+            Action::StartSuggest => match self.sources.engine_mut().begin_batch_suggest() {
                 Ok(0) => self.ui.notice(i18n::tr("Nothing to suggest: the library is empty")),
                 Ok(count) => {
                     let n = i18n::count(count as u64);
@@ -888,19 +887,19 @@ impl App {
                 }
                 Err(error) => self.ui.notice(error.to_string()),
             },
-            Action::CancelSuggest => self.engine.cancel_batch(),
-            Action::ClearSuggest => self.engine.clear_batch(),
-            Action::AcceptSuggestion(id, tag) => match self.engine.accept_suggestion(id, &tag) {
+            Action::CancelSuggest => self.sources.engine_mut().cancel_batch(),
+            Action::ClearSuggest => self.sources.engine_mut().clear_batch(),
+            Action::AcceptSuggestion(id, tag) => match self.sources.engine_mut().accept_suggestion(id, &tag) {
                 Ok(true) => self.ui.notice(i18n::fmt("Tagged “{tag}”", &[("tag", &tag)])),
                 Ok(false) => self.ui.notice(i18n::fmt("Already tagged “{tag}”", &[("tag", &tag)])),
                 Err(error) => self.ui.notice(error.to_string()),
             },
             Action::SetPack(name, on) => {
-                if let Err(error) = self.engine.set_pack(&name, on) {
+                if let Err(error) = self.sources.engine_mut().set_pack(&name, on) {
                     self.ui.notice(error.to_string());
                 }
             }
-            Action::UndoMove(id) => match self.engine.undo_move(id) {
+            Action::UndoMove(id) => match self.sources.engine_mut().undo_move(id) {
                 Ok(count) => {
                     self.ui.move_receipt = None;
                     let n = i18n::count(count as u64);
@@ -972,7 +971,7 @@ impl App {
                 self.ui.notice(i18n::tr("Cleared this phone’s caches and saved choices"));
             }
             Action::SendToDesktop(ids, remove) => {
-                let items = send::items_for(&ids, &self.engine, remove);
+                let items = send::items_for(&ids, self.sources.engine(), remove);
                 if items.is_empty() {
                     self.ui
                         .notice(i18n::tr("Nothing to send: the chosen photos have no readable files"));
@@ -1104,12 +1103,12 @@ impl eframe::App for App {
         if let Some(deadline) = tick.next_deadline {
             ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
         }
-        if let Some(count) = self.engine.poll_batch() {
+        if let Some(count) = self.sources.engine_mut().poll_batch() {
             let n = i18n::count(count as u64);
             self.ui.notice(i18n::fmt("{n} photo(s) have something to suggest", &[("n", &n)]));
             ctx.request_repaint();
         }
-        if self.engine.batch_progress().is_some() {
+        if self.sources.engine().batch_progress().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         self.poll_link(&ctx);
@@ -1122,7 +1121,13 @@ impl eframe::App for App {
         let tokens = self.ui.theme.tokens();
         ui.painter().rect_filled(screen, 0, tokens.bg);
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, insets)));
-        let actions = sortlens_ui::show(&mut content, &mut self.ui, &mut self.engine, &mut self.thumbs);
+        let App {
+            sources,
+            ui: shell,
+            thumbs,
+            ..
+        } = self;
+        let actions = sortlens_ui::show(&mut content, shell, sources.engine_mut(), thumbs);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
         // says whether a photograph owns the screen: under one they are the picture's own black, so the
         // field runs to the phone's edges instead of ending in two bar-coloured bands.
@@ -1149,7 +1154,7 @@ impl eframe::App for App {
     /// Every change is appended to the catalog's log as it is made, so the phone loses nothing when
     /// the OS ends the process; this only pushes the buffered tails out on a clean exit.
     fn on_exit(&mut self) {
-        let _ = self.engine.close();
+        let _ = self.sources.engine_mut().close();
         let _ = self.store.flush();
     }
 }
@@ -1171,7 +1176,7 @@ impl App {
         if self.held_import_notice.is_none() {
             return;
         }
-        if self.engine.scan_progress().is_some() || self.deferred_roots.len() > 0 {
+        if self.sources.engine().scan_progress().is_some() || self.deferred_roots.len() > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -1235,7 +1240,7 @@ impl App {
             ctx.request_repaint();
         }
         if let Some(outcome) = self.link.take_outcome() {
-            let removal = send::remove_from_phone(&mut self.engine, &outcome, sortlens_cull::trash::Mode::Trash);
+            let removal = send::remove_from_phone(self.sources.engine_mut(), &outcome, sortlens_cull::trash::Mode::Trash);
             let mut text = send::sentence(&outcome);
             text.push_str(&removal.coda);
             self.link.set_last(text);

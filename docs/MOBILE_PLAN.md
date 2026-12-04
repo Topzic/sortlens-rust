@@ -3580,13 +3580,16 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
-2026-12-04, and phase 2 has its source model and settings; the shell does not read the choice yet. The phone can
+**Status:** phases 0 (audit and design record), 1 (docs-first reconciliation) and 2 (source model,
+settings and the host manager) landed 2026-12-04: the shell opens the catalog the choice names at
+launch, and the manager can swap to the other one without writing the one it leaves. No surface offers
+that swap yet — the first-run question, Settings → Library source and the source chip are phase 3 — and
+the desktop's folder stays an empty mirror until the sync in phase 4 fills it. The phone can
 already *open* the paired desktop's library on a screen of its own, but the shell around that screen —
-the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads this phone's
-own catalog and knows nothing about a server. SL-J11 is the work that makes the whole shell run on
-either library, chosen in onboarding and switchable later, with `Both` meaning both configured and one
-active at a time (product decision 2 above: never silently merge identities).
+the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads one catalog
+at a time, whichever the choice names, and never both at once. SL-J11 is the work that makes the whole
+shell run on either library, chosen in onboarding and switchable later, with `Both` meaning both
+configured and one active at a time (product decision 2 above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -3605,7 +3608,9 @@ Read, not inferred — these are the pieces a whole-shell source has to move, an
   `Engine::open(backup::open_library(&data_dir))`, with the thumbnails, the photo-page cursor and the
   desktop page cache all rooted at the same `data_dir`. The one existing swap is `backup::reopen` (the
   Backup page's rollback rung), which opens the recorded folder *before* adopting it and leaves the
-  other folder untouched — that is the `SourceManager` pattern to copy, not a new one to invent.
+  other folder untouched — that is the `SourceManager` pattern to copy, not a new one to invent. Phase 2
+  now wraps that open in `source.rs`, so the launch still opens one catalog — the one the active source
+  names — and nothing else in this audit moved.
 - **The desktop is already a screen, not a source.** `PhoneTab::Desktop` and `UiState.phone_shelf`
   paint the paired desktop as a page of its own; `RemoteBrowse`/`RemoteRow` carry one paged window of
   rows (`library.page`) and `RemoteView` carries one photograph's preview and annotation writes. The
@@ -3778,6 +3783,38 @@ discovery UDP port was in use; it is a different flake, and it did not reproduce
 unchanged — the rest of phase 2, a host `SourceManager` that opens the active source's catalog at
 launch and swaps engines without writing the other, then phase 3's onboarding question and
 switcher.
+
+**Progress (2026-12-04, phase 2's rest: the shell opens the catalog the choice names, and one swap).**
+The launch no longer opens one hard-coded folder. `apps/sortlens-mobile/src/source.rs` adds
+`SourceManager`, which owns the engine, the active source and the folder that catalog lives in:
+`open` reads the catalog the choice names — this phone's is the folder a verified restore adopted
+when one is recorded, the desktop's is `Server/Library`, never inside the phone's library — and
+`switch` opens the target catalog before adopting it, the rule `backup::reopen` keeps. A folder
+this app cannot read answers `Err` and leaves the open engine, the active source and the recorded
+folder exactly as they were; the catalog being left is never written, so its cursors, culls and
+held edits are the ones the person left there. The host (`lib.rs`) no longer holds a bare engine:
+the shell's one `show`, every action, the scan queue, backup, share and the clean-exit flush go
+through the manager, and restore and rollback re-point it with `adopt_phone_library`, so the frame
+after a restore reads the folder it adopted. A launch whose catalog cannot be opened still opens
+the app with the sentence it always gave, and no new string is introduced. No surface switches
+yet: the first-run question, Settings → Library source and the source chip are SL-J11.3, and the
+desktop's folder is opened by the sync in SL-J11.4. Files: `apps/sortlens-mobile/src/source.rs`
+(new), `apps/sortlens-mobile/src/lib.rs`, this section and `docs/ROADMAP.md`. Fail-then-pass: the
+four tests were written first and did not compile (`cargo test -p sortlens-mobile --lib source` →
+five `error[E0433]: cannot find type SourceManager in this scope`, exit 101); they pass now —
+`the_launch_opens_the_catalog_the_active_source_names`,
+`a_launch_after_a_restore_opens_the_folder_the_restore_adopted`,
+`a_switch_opens_the_other_library_and_leaves_the_one_it_left_unwritten` (fingerprints every file
+under the folder being left, before and after each direction) and
+`a_folder_that_cannot_be_opened_leaves_the_open_library_and_its_engine_in_place`. Gates:
+`cargo test -p sortlens-mobile --lib` (132 passed), `cargo clippy -p sortlens-mobile --all-targets
+-- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0), `cargo xtask
+snapshot` (every published output unchanged; no scene, string or catalogue changed) and `cargo
+xtask layers`. Not run: `cargo xtask screenshots` (no paint changed), the Android half of
+`cargo xtask mobile` (no NDK on this machine) and `cargo xtask deny` (the known AppleDouble
+advisory-cache parse failure this machine's entries record). Next: SL-J11.3, the
+where-are-your-photos question on first run with `Set up later` falling back to Phone, then the
+connect flow and the source chip that call `switch`.
 
 ## Next slice and execution rules
 

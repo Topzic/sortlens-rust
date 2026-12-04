@@ -1,5 +1,48 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twentieth) — the shell opens the library its settings name
+
+- **Slice.** The rest of SL-J11.2: a host `SourceManager` that opens the active source's catalog at launch
+  and swaps engines without writing the one it leaves. Phase 2's model and settings had landed in the
+  previous entries, but the host still held a bare `Engine` opened from `backup::open_library` on every
+  launch, so the choice existed, nothing read it, and no code could change catalogs.
+- **What shipped.** `apps/sortlens-mobile/src/source.rs` adds `SourceManager` (the engine, the active
+  source, the folder it lives in and the data dir) with `open`, `engine`/`engine_mut`, `active`, `library`,
+  `switch` and `adopt_phone_library`. `catalog_dir` resolves this phone's library through
+  `backup::open_library` — so the folder a verified restore adopted is what a launch reads, not an empty
+  catalog beside it — and the desktop's through `places::active_library_dir` (`Server/Library`, never
+  inside the phone's library). `switch` opens the target before adopting it: a folder this app cannot
+  read answers `Err` and leaves the open engine, the source and the recorded folder exactly as they were,
+  and the catalog being left is never written. `App` now holds the manager instead of an `Engine`, and
+  every engine use — the shell's one `show`, the action match, the scan queue, backup, share, the batch
+  poll and the clean-exit flush — goes through it; restore and rollback hand their opened engine to
+  `adopt_phone_library`, so the frame after a restore reads the adopted folder. A launch whose catalog
+  cannot be opened still opens the app with the sentence it already gave, so no string and no catalogue
+  row is new. No surface switches yet: the first-run question, Settings → Library source and the source
+  chip are SL-J11.3, and the desktop's folder stays an empty mirror until the sync in SL-J11.4.
+- **Fail-then-pass.** The four tests were written first: `cargo test -p sortlens-mobile --lib source`
+  failed to compile with five `error[E0433]: cannot find type SourceManager in this scope` (exit 101).
+  They pass now — the launch opens the catalog each source names; a launch after a restore opens the
+  adopted folder; a switch opens the other library and leaves the one it left byte-for-byte unwritten in
+  both directions; and a folder that cannot be opened leaves the open library and its engine in place.
+- **Gates.** `cargo test -p sortlens-mobile --lib` (132 passed), `cargo clippy -p sortlens-mobile
+  --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0, `xtask
+  layers`, `docs` and the rest reported ok), `cargo xtask snapshot` (5 tests, every published output
+  unchanged) and `cargo xtask mobile ios` (the iOS target checks). Not run: `cargo xtask screenshots` (no
+  paint changed), the Android half of `cargo xtask mobile` (no NDK on this machine, so CI's runner is the
+  Android check) and `cargo xtask deny` (the known AppleDouble advisory-cache parse failure this machine's
+  entries record).
+- **Divergence.** A sibling worktree of this loop took the same slice from `97d3e6c` and pushed it as
+  `0cd9e7c` on `t3/phone-library-source-switch` (`sources.rs` with `swap`/`replace_engine`, two tests, and
+  its own two-hundred-and-nineteenth entry that shares its number with this branch's CI fix). The two
+  branches are alternative implementations of this one row: merge one, not both, or `lib.rs` gets two
+  managers. This branch's also carries the Windows click fix (`bff5cba`) the sibling lacks.
+- **Files.** `apps/sortlens-mobile/src/source.rs` (new), `apps/sortlens-mobile/src/lib.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.3 — the where-are-your-photos question on first run with `Set up later` falling back to
+  Phone, then the connect flow (discover, fingerprint, code, test, done), Settings → Library source and the
+  source chip that calls `switch`, with connection state and all six catalogues.
+
 ## 2026-12-04 (two-hundred-and-nineteenth) — a settings switch keeps its id while a worker's row lands above it
 
 - **Slice.** Main's CI, not an SL-J11 phase: run `47406102416` at `97d3e6c` failed `ci (windows-latest)`

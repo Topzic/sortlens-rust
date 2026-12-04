@@ -1030,7 +1030,8 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   Android activity, a `staticlib` for the iOS app, an `rlib` for tests. It is the desktop host with the
   desktop taken out: the same `sortlens-engine` and `sortlens-ui` driven by an eframe `App`, minus the title
   bar, file dialogs, reveal-in-folder and the sync server. The photographs are on the device, so the phone
-  opens its own catalog under the app's private directory and indexes the camera roll (`places`); the
+  opens the catalog the library-source choice names under the app's private directory (`source.rs`, below)
+  and indexes the camera roll (`places`); the
   two entry points (`android_main`, `sortlens_ios_main`) are the only unsafe code in the application and
   sit in one module. `cargo xtask mobile` checks both targets, which keeps the shared crates portable.
   The choices its shell offers live in `config.toml` in that same private directory, read and written
@@ -1043,7 +1044,7 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   bottom bar's tray keeps every control on screen (docs/UX.md §2). Not yet done: trimming the embedded font
   set for a phone binary, and the iOS Photos library (until then iOS reads the Files-visible Documents
   folder).
-- **Library sources (SL-J11, planned): the phone's shell runs on one active source.** `Phone`,
+- **Library sources (SL-J11, partly shipped): the phone's shell runs on one active source.** `Phone`,
   `Server` or `Both` in `apps/sortlens-mobile/src/prefs.rs`, chosen in onboarding and switchable in
   Settings; `Both` keeps both configured with one active at a time and their caches apart, so no
   identity is ever silently merged. The Server source is a **mirror catalog** in its own data dir,
@@ -1052,7 +1053,10 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   library they read; writes leave through the allow-list's annotate and cull scopes and `pending.rs`,
   reconciled on `StaleRevision`. The host swaps engines the way `backup::reopen` swaps a restored
   library — open and verify before adopting — and the mirror is never scanned, watched or treated as a
-  root. The audit, the rejected UI data-provider alternative and the phase queue are
+  root. `apps/sortlens-mobile/src/source.rs` is that host piece now: `SourceManager` owns the
+  engine, opens the catalog the active source names at launch, and `switch` opens the target catalog
+  before adopting it, leaving the catalog it leaves unwritten. Nothing on screen switches yet, and the
+  mirror is still empty until the sync lands. The audit, the rejected UI data-provider alternative and the phase queue are
   `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
 - `Catalog::open_memory`, `Engine::open_memory` and `library.snapshot` (shipped 2026-11-24): a catalog
   opened from snapshot JSON alone — no directory, log or lock — with the same undo, redo and
