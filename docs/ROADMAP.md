@@ -4004,6 +4004,44 @@ the on-device Files/Documents round trip remains open.
     signing needs the Apple identity the M10 table names); an AAB (Play-distribution tooling, for a Play
     listing); and a release key that lets one APK update another in place (a release secret the owner can add).
 
+- [x] 3c. **Library sources (SL-J11)** — the phone's whole shell runs on either its own library or the
+  paired desktop's, chosen in onboarding and switchable later, instead of the desktop being one screen
+  beside a shell that only reads the phone. Phase 0 landed 2026-12-04: the audit and the design record
+  are `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section, whose evidence is `Source` being a
+  filter not a library (so the new type is `LibrarySource`), the one engine opened from
+  `backup::open_library(&data_dir)` at launch, `PhoneTab::Desktop`/`phone_shelf`/`RemoteBrowse` as a screen rather than a
+  source, the allow-list's existing read rows over `/api`, `library.snapshot` + `Client::snapshot` +
+  `Engine::open_memory` as the mirror's transport with no delta behind it, and `Photo.key` as the only
+  cheap identity dedupe can use. The decision is a mirror catalog in its own data dir (writes through
+  the allow-list and `pending.rs`), not a UI data-provider trait, because `Engine` already owns every
+  read and write the shell makes. Contract: `docs/scheduled_prompts/sortlens-sources-loop.md`.
+  - [ ] SL-J11.1 Docs-first reconciliation: README (no third-party cloud; optionally your own computer),
+    `docs/PLAN.md` non-goals and locked decisions, `docs/MOBILE_PLAN.md` decision 2, the security
+    constraint and the M3/M8/M9 notes that deny a remote library browser, `docs/ARCHITECTURE.md` §10,
+    `docs/UX.md`, `docs/FEATURES.md`, `docs/BEHAVIOUR.md`, `docs/RELEASE.md`, `docs/USER_TESTING.md` and
+    the SL-J10 loop contract, each with a dated note. Gate: `cargo xtask docs`.
+  - [ ] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
+    `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both` and never resets a
+    pairing, per-source data dirs and a host `SourceManager` that swaps engines without writing the other.
+  - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
+    back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
+    and a source chip with connection state; all six catalogues, safe areas, one accessible element per
+    control, screenshots, desktop layout unchanged.
+  - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
+    lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
+  - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
+    optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
+    behind a confirmation naming the count and destination, an audit entry and an undo receipt.
+  - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
+    per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
+  - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
+    timeline with a source badge, identity by content hash.
+  - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
+    one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
+    loopback and Android Keystore parity or an honest note.
+  - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
+    recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
+
 ### Phase 5 — Autonomous GitHub maintenance setup
 
 - [x] 1. `.github/ISSUE_TEMPLATE/bug_report.yml` (OS, version, repro, expected vs actual, `sortlens-cli diagnostics`),

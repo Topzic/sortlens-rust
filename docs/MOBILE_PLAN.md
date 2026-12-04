@@ -3575,6 +3575,119 @@ this doc and `docs/ROADMAP.md`.
 
 **Progress (2026-12-03, M5's album menu heads its rows with the album's own cover).** The finding is read from the handoff, not inferred: `ios-app/src/components/AlbumOverflowMenu.tsx` opens its `GlassActionMenu` with a `header` block (`styles.header`: 14/10 padding, gap 12) holding a 44-point `AuthImage` whose `coverImageId` the caller passes — the scope's own cover, with a `thumbFallback` plate when it has none — beside the album's name and its count (`styles.thumb`: 44×44, `borderRadius` 10). The phone's menu named the scope and counted it but painted no cover: the page's shared `dialog_page` header is one 52-point title line and the body's first row was the count `hint`. `crates/ui/src/shell.rs` gains `phone_album_menu_header`, the menu's own first row: the scope's first frame through `Engine::page`/`state.filter()` and `Thumbnails::sharp_or_blur` at `GRID_SIZE`, painted with `cover_uv` and `cached_tint` in a 44-point square, the `IMG` plate and faint type when no texture is resident, and the count beside it. The cover is an `Image` node named `Cover of {title}` through `crate::a11y::label_widget`, and the count a `Label` of its own words, so a reader hears the frame and the number as one header rather than two anonymous glyphs. `phone_album_menu_page` takes `thumbs` and every caller hands it the grid's own store; both the collection menu and the recycle bin's rows carry the cover, and the hero's `Cover of {title}` row is reused, so no catalogue row is new. Red first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection`'s new cover assertion failed with `the menu's header carries the album's cover: ["Trips", "2 photos", "Share", "Add photos", "Show Map", "Delete Album"]` and now reads the `Cover of Trips` image beside the count. Known deviations: the handoff paints the cover, name and count in one header band, where the phone keeps the shared page header's 52-point title and paints the cover beside the count in the body's first row, because `dialog_page` is the one header every page shares and the hero's own cover already names the scope; the cover is square where the handoff rounds it 10 points, the same as the album hero's cover above it. Gates: `cargo test -p sortlens-ui --lib` (401 passed), `cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo xtask ci` (exit 0), `cargo xtask snapshot` (every published output unchanged), `cargo xtask mobile android` and `cargo xtask mobile ios` (both built, exit 0, `ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/26.3.11579264`) and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0). Not run: `cargo xtask deny` (the advisory cache recreates AppleDouble `._RUSTSEC-…` files on the external volume, so `cargo deny` fails to parse the database: `invalid utf-8 sequence of 1 bytes from index 37`), `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline; this slice paints on the phone only) and the on-device pass (both physical iPhones report `unavailable`, so the row is read in the tree the host consumes). Files: `crates/ui/src/shell.rs`, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available; until then the phone-side restore path for a verified library backup.
 
+## Library sources (SL-J11)
+
+**Status:** phase 0 (audit and design record) landed 2026-12-04; phases 1–9 are open. The phone can
+already *open* the paired desktop's library on a screen of its own, but the shell around that screen —
+the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads this phone's
+own catalog and knows nothing about a server. SL-J11 is the work that makes the whole shell run on
+either library, chosen in onboarding and switchable later, with `Both` meaning both configured and one
+active at a time (product decision 2 above: never silently merge identities).
+
+The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
+the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
+of the first open phase, with the failing-then-passing test, its gates and a dated progress note here.
+
+### What the audit found (2026-12-04)
+
+Read, not inferred — these are the pieces a whole-shell source has to move, and what each one is today:
+
+- **`Source` is a filter, not a library.** `crates/ui/src/shell.rs`'s `Source` is `All`/`Added`/`Picks`/
+  `Rated`/`Missing`/`Rejects`, the sidebar's photo scope, and every screen already switches on it. The
+  SL-J11 type therefore cannot be called `Source`: the contract's `LibrarySource { Phone, Server, Both }`
+  and `ActiveSource` go in `apps/sortlens-mobile/src/prefs.rs` beside `PhonePrefs`, whose `Library` is
+  today only the grid's sort and column count.
+- **One engine, one folder, at launch.** `apps/sortlens-mobile/src/lib.rs` opens exactly one catalog:
+  `Engine::open(backup::open_library(&data_dir))`, with the thumbnails, the photo-page cursor and the
+  desktop page cache all rooted at the same `data_dir`. The one existing swap is `backup::reopen` (the
+  Backup page's rollback rung), which opens the recorded folder *before* adopting it and leaves the
+  other folder untouched — that is the `SourceManager` pattern to copy, not a new one to invent.
+- **The desktop is already a screen, not a source.** `PhoneTab::Desktop` and `UiState.phone_shelf`
+  paint the paired desktop as a page of its own; `RemoteBrowse`/`RemoteRow` carry one paged window of
+  rows (`library.page`) and `RemoteView` carries one photograph's preview and annotation writes. The
+  grid, Search, Albums, collections, keywords, stats and the cull surface never read any of it. The
+  bar offers that screen only while `SendSurface.paired`, so an unpaired phone never shows a door onto
+  nothing.
+- **The pairing surface exists.** `SendSurface` (host, port, paired, sending, checking, discovering,
+  `SendAttempt` backoff, `RemoteBrowse`) is fed by the host every frame; Settings → `Sync & devices`
+  paints the desktop address, the pairing code, the test and the discovered rows; `DesktopLink`
+  (`apps/sortlens-mobile/src/send.rs`) owns pair/test/discover/read-page and the pinned TLS `Pin`; the
+  token lives in the vault (`apps/sortlens-mobile/src/secret.rs`), never in `[desktop]`.
+- **The wire is the registry with an allow-list.** `apps/sortlens-server` answers `GET /health`,
+  `POST /pair`, `POST /api`, `POST /upload` (+ `GET /upload/<id>`), `GET /thumb/<id>/<n>`; `crates/remote`'s
+  `allowlist::TABLE` names the accepted commands, and its `audit()` runs at server start. The read
+  scope already reaches `library.page`, `library.stats`, `library.roots`, `library.history`,
+  `library.jobs`, `library.health`, `library.changed`, `library.deleted`, `library.audit`,
+  `library.snapshot`, `tag.keywords`, `tag.registry`, `collection.search` and `memories.list`; the
+  annotate and cull scopes reach the writes the shell already makes. No second API is needed for the
+  read path.
+- **A mirror has its transport today, not its driver.** `Client::snapshot` reads `library.snapshot`
+  under the read scope and `Engine::open_memory` opens that JSON, so a phone-side mirror needs no new
+  endpoint. What is missing is the delta: `library.history` reports a `seq` but is a recent-change log,
+  not a replayable op stream, and `library.changed` is a disk-health check, not a change feed.
+- **Dedupe has a cheap key, not a content hash.** `Photo.key` (a scan-time `u64` identity) is in every
+  `library.page` row and in the snapshot; the perceptual hash lives only in the engine's similarity-
+  pass cache, so phase 6 can dedupe on `key` and would need an engine-side answer for anything finer.
+  `RemoteRow` currently drops `key`, so phase 6 adds it to the row it reads.
+
+### Design decision: a mirror catalog, not a UI data provider
+
+The contract's phase 0 asks for the comparison and the winner. **The mirror wins.** `Engine` already
+owns filtering, sorting, search, keywords, collections, stats, cull decision and the viewer's page; a
+UI-side data-provider trait would have to stand a second implementation under each of those reads and
+under every write, and would put the source question in the shell instead of in the host that owns the
+catalog. The mirror keeps one shell and one `Engine` API: the Server source opens an `Engine` over a
+catalog written from the desktop's snapshot, in its own data directory, and writes go out through the
+allow-list and `pending.rs` (held edits, reconciled on `StaleRevision`) exactly as the remote viewer's
+do today. Costs, recorded so they are not discovered as defects: a large desktop's snapshot must be
+saved and re-read between sessions (bounded by the sync, not by the frame), and the mirror must keep
+the desktop's `root`/`rel` for the server facts while never treating them as local files — the mirror
+is not a root and must not be scanned, watched or imported from.
+
+### Phases (dependency order; one bounded slice per tick)
+
+- **0 — Audit and design record.** This section and the `SL-J11.x` rows; no behaviour change.
+  **Done 2026-12-04.**
+- **1 — Docs-first reconciliation.** Amend, each with a dated note: `README.md` (no third-party cloud;
+  optionally your own computer), `docs/PLAN.md` non-goals and locked decisions, `docs/MOBILE_PLAN.md`
+  decision 2, the security-constraint paragraph and the M3/M8/M9 notes that say the phone has no remote
+  library browser, `docs/ARCHITECTURE.md` §10, `docs/UX.md`, `docs/FEATURES.md`, `docs/BEHAVIOUR.md`,
+  `docs/CLI.md` if the server gains verbs, `docs/RELEASE.md`, `docs/USER_TESTING.md` and
+  `docs/scheduled_prompts/sortlens-continue-loop.md`. Gate: `cargo xtask docs`.
+- **2 — Source model and settings.** `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
+  `prefs.rs`; migrate an old `[desktop]` token to `Both` and no token to `Phone` without ever resetting
+  a pairing; per-source data dirs; a host `SourceManager` that swaps engines without writing the other
+  (the `backup::reopen` pattern).
+- **3 — Onboarding and switcher.** First run asks where the photos are (This phone / My computer /
+  Both, with `Set up later` falling back to Phone); connect flow (discover, confirm fingerprint, code,
+  test, done); Settings → Library source; a source chip with connection state. Every string through
+  `tl!` with rows in all six catalogues; safe areas; one accessibility element per control; screenshots.
+  The desktop layout stays unchanged.
+- **4 — Server read path.** Background mirror sync on the phone (snapshot first, a delta when the wire
+  has one), lazy byte-budgeted thumbnails and previews, and offline reads from the last mirror with a
+  `last synced` label.
+- **5 — Server write path.** Rate, flag, label, tag and collection through the allow-list and
+  `pending.rs`, optimistic apply, reconcile on `StaleRevision`; staged cull syncing; the server-side
+  delete scope behind its own confirmation, audit entry and undo receipt.
+- **6 — Cloud upload.** Dedupe on `key`, resumable upload, per-item progress, Wi-Fi-only, keep-or-remove
+  after upload, and `On server` badges.
+- **7 — Both-mode extras (owner opt-in).** Copy or move between sources; the optional merged timeline
+  with a source badge, identity by content hash.
+- **8 — Connectivity hardening.** QR or deep-link pairing payload (host, port, fingerprint, one-time
+  code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off loopback, and
+  Android Keystore parity or an honest note.
+- **9 — Verification and docs sweep.** Full gates, a fresh toolchain and device probe, an honestly
+  recorded on-device or simulator walk, the ROADMAP ticked, `README.md` status, a CHECKPOINT entry and
+  a search for the stale phrases (`no cloud`, `phone does not yet expose a remote library`).
+
+**Progress (2026-12-04).** Phase 0: the audit above and the design decision are written; the loop's
+contract was restored to the repository (`docs/scheduled_prompts/sortlens-sources-loop.md` — it existed
+only as an uncommitted file and in a checkpoint, and this doc's section now names it as authoritative).
+Files: this section, `docs/ROADMAP.md`'s `SL-J11.x` rows and the contract file. Gates: `cargo xtask ci`,
+`cargo xtask docs` and `cargo xtask snapshot` (no scene or string changed; the catalogues are untouched).
+Next: phase 1, the docs-first reconciliation, or phase 2 if the docs sweep is claimed by another loop
+first.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

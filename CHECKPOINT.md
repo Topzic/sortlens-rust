@@ -11662,6 +11662,39 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   writing the open library), then repeatable signing/device testing and release packaging, or the on-device pass
   when a phone is available.
 
+## 2026-12-04 (two-hundredth) — the phone's whole shell learns it has two libraries
+
+- **Slice.** SL-J11 phase 0, the audit and design record for running the phone's whole shell on either this
+  phone's library or the paired desktop's. The contract's phase 0 is explicitly no-behaviour-change, so this
+  tick's proof is the docs gate, not a failing test: there is nothing yet that can fail. `docs/MOBILE_PLAN.md`
+  gains the "Library sources (SL-J11)" section (phase list, evidence, decision) and `docs/ROADMAP.md` the
+  3c row plus `SL-J11.1`–`SL-J11.9`.
+- **What the audit found, from the code.** `crates/ui/src/shell.rs`'s `Source` is the sidebar's photo filter
+  (`All`/`Added`/`Picks`/…) and every screen already switches on it, so the SL-J11 type is `LibrarySource`.
+  The phone opens one catalog forever: `apps/sortlens-mobile/src/lib.rs`'s `Engine::open(backup::open_library
+  (&data_dir))`, with one data dir under the thumbnails, the photo-page cursor and the desktop page cache;
+  the one swap that exists is `backup::reopen`. `PhoneTab::Desktop`/`phone_shelf`/`RemoteBrowse` make the
+  paired desktop a screen of its own that the grid, Search, Albums, collections, keywords, stats and the cull
+  surface never read. The pairing surface (`SendSurface`, `DesktopLink`, the vault token, the pinned TLS pin,
+  discovery) and the allow-listed read rows over `POST /api` are in place, and `library.snapshot` +
+  `Client::snapshot` + `Engine::open_memory` is a mirror's transport — but `library.history`'s `seq` is a
+  recent-change log, not a replayable op stream, so there is no delta yet. Dedupe has only `Photo.key`.
+- **Decision recorded.** A mirror catalog in its own data dir, not a UI data-provider trait: `Engine` already
+  owns every read and write the shell makes, so the trait would stand a second implementation under each of
+  them and move the source question into the shell. Costs named in the section (a snapshot save/re-read between
+  sessions; desktop `root`/`rel` kept as facts and never treated as local files).
+- **Contract restored.** `docs/scheduled_prompts/sortlens-sources-loop.md` was untracked (it existed only in
+  the working tree and in an orchestration checkpoint), so this tick commits it — this doc's section names it
+  as the authoritative contract and `CHECKPOINT.md`'s lease note now names its lease id.
+- **Gates.** `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask docs` and
+  `cargo xtask snapshot` (no scene, string or catalogue changed). Not run: `cargo xtask screenshots` (needs
+  the `CRAFT_FONTS_DIR` baseline this Mac lacks and paints nothing new), `cargo xtask mobile` (no crate
+  changed) and the on-device pass.
+- **Files.** `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `docs/scheduled_prompts/sortlens-sources-loop.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11 phase 1, the docs-first reconciliation (README, PLAN, ARCHITECTURE §10, UX, FEATURES,
+  BEHAVIOUR, RELEASE, USER_TESTING and the SL-J10 loop contract, each with a dated note); phase 2 is the
+  `LibrarySource` settings model if the docs sweep is claimed by another loop first.
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -11698,6 +11731,10 @@ moves. The live prompt was re-applied on 2026-11-28 after the previous one was f
 (the hundred-and-ninety-sixth entry). Each tick disables that exact id at STEP 0 and re-enables the same id after the slice is committed and
 pushed, checking the returned `nextRunAt`. The previously-disabled-on-exit behaviour is gone — disabled now
 means "I cannot leave a clean tree this tick owns"; a tick that just shipped a slice re-enables.
+
+The SL-J11 sources loop (`Sortlens: sources loop (Phone and Server library)`) has its own, separate lease,
+`scheduled-task:c7828bd8-7d31-4688-84d9-32127a5fe2c8`; its contract is
+`docs/scheduled_prompts/sortlens-sources-loop.md`, and each of its ticks disables and re-enables only that id.
 
 **Phase 1 — core engine and media gaps**
 1. **Video poster frames** (SL-B11 part 2) — **done 2026-11-22**, see the twenty-first entry.
