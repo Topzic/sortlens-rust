@@ -249,6 +249,11 @@ impl App {
         // The installation id is not a credential, but it is what lets a re-pair revoke this
         // phone's previous server token; a file from an older build mints it once, here.
         let install = prefs::ensure_install(&mut store);
+        // Which library the whole shell reads (SL-J11): a phone that holds a pairing has already said
+        // it wants the desktop, so the first launch of this build records `Both` with the server
+        // active, and an unpaired phone stays on its own library. The record is written once, never
+        // rewrites a choice, and never touches the pairing itself.
+        prefs::adopt_sources(&mut store, !token.is_empty());
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
         Self {
             engine,

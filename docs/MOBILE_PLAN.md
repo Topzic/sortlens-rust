@@ -3577,7 +3577,10 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** phase 0 (audit and design record) landed 2026-12-04; phases 1–9 are open. The phone can
+**Status:** phase 0 (audit and design record) landed 2026-12-04 and phase 2's source model followed
+the same day; phase 1's documents reconciliation is committed and pushed on branch
+`t3/phone-server-library-shell` (f74cdae) but is not on `main` yet, so this checkout still reads the
+older prose and the `SL-J11.1` row stays open. The phone can
 already *open* the paired desktop's library on a screen of its own, but the shell around that screen —
 the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads this phone's
 own catalog and knows nothing about a server. SL-J11 is the work that makes the whole shell run on
@@ -3687,6 +3690,46 @@ Files: this section, `docs/ROADMAP.md`'s `SL-J11.x` rows and the contract file. 
 `cargo xtask docs` and `cargo xtask snapshot` (no scene or string changed; the catalogues are untouched).
 Next: phase 1, the docs-first reconciliation, or phase 2 if the docs sweep is claimed by another loop
 first.
+
+**Progress (2026-12-04, the source model and its migration).** `apps/sortlens-mobile/src/prefs.rs`
+gains the two types the phases below build on. `LibrarySource { Phone, Server, Both }` is the
+answer to "where are your photos"; `ActiveSource { Phone, Server }` is the one library the shell
+reads right now and has no `Both`, so a merged timeline cannot arrive by accident. Both keep a
+stable id in `config.toml` (`phone`/`server`/`both`) and `parse` answers `None` for an id this
+build does not know. The document records the pair in a new `[sources]` section (`mode`,
+`active`), where an empty id means "never asked" rather than absent: the settings writer has no
+null, so a key written once can only be changed by writing a value, and the sentinel is what lets
+Clear cache & local data take the answer back. `adopt_sources(&mut store, paired)` is the
+migration — a phone holding a pairing (the vault token `App::new` already reads) is recorded as
+`Both` with the server active, so the desktop it chose stays one tap away, and an unpaired phone is
+recorded as `Phone`. It writes once, writes only the `[sources]` keys, never the pairing, and never
+overwrites an id it cannot read: a later build's id is answered by the same fallback and left in
+the file for the build that understands it. `App::new` calls it after `secret::adopt`, so a file's
+old token has already moved to the vault when the answer is decided, and `clear_local_data` clears
+the answer with the pairing it came from.
+
+What this does **not** do yet: the shell still opens `backup::open_library(&data_dir)`, so a phone
+recorded as `Server` or `Both` paints its own library until phase 2's per-source data directories
+and `SourceManager` land (next tick) and phase 3 gives the answer a screen. No string is new, so
+the six catalogues are untouched.
+
+Fail-then-pass: `cargo test -p sortlens-mobile --lib source` failed first against the model absent
+— 52 errors: no field `sources` on `PhonePrefs`, no type `LibrarySource` or `ActiveSource`, no
+function `adopt_sources` — and passes now:
+`the_library_source_migrates_from_the_pairing_and_keeps_it` (paired → `Both`/`Server`, unpaired →
+`Phone`/`Phone`, the desktop's host and device name kept, one write and no second),
+`a_recorded_source_choice_outranks_the_migration` (a tap's answer outranks the migration, `Both`
+keeps exactly one active source, and `Both` with no recorded active starts on the server when the
+phone can see one and on this phone when it cannot) and
+`an_unknown_source_id_reads_as_the_migration` (every id round-trips; `mode = "wat"` reads as the
+migration and stays in the file).
+
+Files: `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/lib.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo test -p sortlens-mobile --lib` (126),
+`cargo clippy -p sortlens-mobile --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the
+full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot`. Next: per-source data
+directories and the host `SourceManager` that swaps engines without writing the other
+(`backup::reopen`'s pattern), which finishes SL-J11.2.
 
 ## Next slice and execution rules
 

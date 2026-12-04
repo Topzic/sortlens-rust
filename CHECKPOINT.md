@@ -1,5 +1,60 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-eighteenth) — the phone records which library its shell reads, and a pairing becomes both
+
+- **Why.** SL-J11's whole shell reads either this phone's library or the owner's computer's, and phase 2
+  needs the phone to name that choice before anything can swap an engine behind it: `prefs.rs` stored the
+  grid, the appearance, the desktop link and the searches, and nothing that says which library the shell
+  is meant to be reading. The audit had already refused to call the new type `Source` (the shell's
+  `Source` is the sidebar's photo filter, and every screen switches on it), so the names are
+  `LibrarySource` and `ActiveSource` and they live beside `DesktopPrefs`. (The numbers stay unique across
+  the two SL-J11 branches: the docs reconciliation's entry is two-hundred-and-seventeenth, on
+  `t3/phone-server-library-shell`.)
+- **What shipped.** `apps/sortlens-mobile/src/prefs.rs` gains `LibrarySource { Phone, Server, Both }` and
+  `ActiveSource { Phone, Server }` with `ALL`, `id()` (`phone`/`server`/`both`) and `parse() -> Option<Self>`;
+  `ActiveSource` has no `Both` because `Both` is a configuration, never a state, so one library is always
+  the one being read and a merged timeline cannot arrive by accident. `PhonePrefs` gains a `[sources]`
+  section (`Sources { mode, active }`) whose empty id means "never asked" rather than absent — the
+  settings writer has no null, so a key written once can only be changed by writing a value, and that
+  sentinel is what lets Clear cache & local data take the answer back (the same reason `Library.columns`
+  writes `0`). `Sources::library_source(paired)` and `active_source(paired)` answer from the file and, when
+  the file has never said, from the pairing this launch found; a single-library mode answers by itself, so a
+  stale active id cannot point the shell at a source that is not configured. `adopt_sources(store, paired)`
+  is the migration: a phone holding a pairing (the vault token `App::new` already reads) is recorded as
+  `Both` with the server active, an unpaired phone as `Phone`. It writes once, writes only the two
+  `[sources]` keys, never the pairing, and never overwrites an id it cannot read — a later build's id is
+  answered by the same fallback and left in the file for the build that understands it. `App::new` calls
+  it after `secret::adopt` (so an older file's token has moved to the vault before the answer is decided)
+  and `clear_local_data` clears `sources` with the pairing it came from. No string is new, so the six
+  catalogues are untouched. Known limitation, recorded so it is not read as a defect: the shell still opens
+  `backup::open_library(&data_dir)`, so a phone recorded as `Server` or `Both` paints its own library until
+  phase 2's per-source data directories and `SourceManager` land.
+- **Fail-then-pass.** Red first against the real previous build. `cargo test -p sortlens-mobile --lib source`
+  failed to compile with 52 errors — `E0609 no field 'sources' on type '&prefs::PhonePrefs'`, `E0433 cannot
+  find type 'LibrarySource'` (and `ActiveSource`), `E0425 cannot find function 'adopt_sources'` — and passes
+  now: `the_library_source_migrates_from_the_pairing_and_keeps_it` records `Both`/`Server` on a paired
+  document while keeping the desktop's host and device name, `Phone`/`Phone` on an unpaired one, writes once
+  and not again, and reads the same answer after a restart;
+  `a_recorded_source_choice_outranks_the_migration` proves a tap outranks the migration, that `Both` keeps
+  exactly one active source, that `Both` with no recorded active starts on the server when the phone can see
+  one and on this phone when it cannot, and that every id round-trips;
+  `an_unknown_source_id_reads_as_the_migration` writes `mode = "wat"` and proves the file still reads clean,
+  answers the migration for a paired and an unpaired phone, and keeps the later build's id in the file.
+- **Gates.** `cargo test -p sortlens-mobile --lib` (126), `cargo clippy -p sortlens-mobile --all-targets --
+  -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (its `docs`, `layers`, `roots`,
+  `assets`, `fonts`, `attribution`, `a11y`, `templates` and `workflows` rungs green), `cargo xtask docs` and
+  `cargo xtask snapshot` (exit 0). Not run: `cargo xtask mobile` (this Mac has no Android NDK and CI's
+  mobile jobs are the proof for the two phone targets), `cargo xtask deny` (this Mac's advisory cache
+  recreates AppleDouble `._RUSTSEC-…` files the tool refuses to parse) and `cargo xtask screenshots` (no
+  scene changed). Disk: the worktree's first cold build filled the volume; this tick removed only build
+  caches (its own `target`, the two finished sibling worktrees' `target` directories and three `/tmp`
+  cargo-deny homes) and touched no source file outside the slice.
+- **Next.** Finish SL-J11.2: per-source data directories (`phone` and `server` catalogs, thumbnails, caches)
+  and a host `SourceManager` that swaps engines on the active source without writing the other, following
+  `backup::reopen`'s pattern — then phase 3 puts the answer on screen. Files:
+  `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md` and
+  `docs/ROADMAP.md`.
+
 ## 2026-12-04 (two-hundred-and-sixteenth) — the phone's Backup page reopens the rollback folder as the library
 
 - **Why.** `adopt` in `apps/sortlens-mobile/src/backup.rs` recorded the folder a verified restore replaced, and

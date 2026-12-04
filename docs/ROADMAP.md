@@ -4019,10 +4019,17 @@ the on-device Files/Documents round trip remains open.
     `docs/PLAN.md` non-goals and locked decisions, `docs/MOBILE_PLAN.md` decision 2, the security
     constraint and the M3/M8/M9 notes that deny a remote library browser, `docs/ARCHITECTURE.md` §10,
     `docs/UX.md`, `docs/FEATURES.md`, `docs/BEHAVIOUR.md`, `docs/RELEASE.md`, `docs/USER_TESTING.md` and
-    the SL-J10 loop contract, each with a dated note. Gate: `cargo xtask docs`.
+    the SL-J10 loop contract, each with a dated note. Gate: `cargo xtask docs`. (Committed and pushed
+    2026-12-04 on branch `t3/phone-server-library-shell` as f74cdae — thirteen files, `cargo xtask docs`
+    red on the two retired "no cloud" sentences and green after — but not on `main` yet, so this row
+    stays open here and a later tick should merge rather than repeat it.)
   - [ ] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
     `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both` and never resets a
     pairing, per-source data dirs and a host `SourceManager` that swaps engines without writing the other.
+    (The model, the `[sources]` section and the `adopt_sources` migration landed 2026-12-04: a pairing
+    records `Both` with the server active, an unpaired phone records `Phone`, an id from a later build is
+    read and left alone, and Clear local data takes the answer back. The per-source data directories and
+    the `SourceManager` are the next tick.)
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per

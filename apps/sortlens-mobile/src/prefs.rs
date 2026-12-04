@@ -30,6 +30,8 @@ pub struct PhonePrefs {
     pub library: Library,
     /// The link to a paired desktop, if there is one.
     pub desktop: DesktopPrefs,
+    /// Which library the phone's whole shell reads (SL-J11).
+    pub sources: Sources,
     /// A random, non-secret id for this app installation. The phone sends it when it pairs, so
     /// pairing again revokes the token this installation held before. Empty in a file from an
     /// older build and filled on the next launch; it names an installation, never a person.
@@ -85,6 +87,122 @@ impl Default for Library {
         Self {
             sort: Sort::Natural.id().into(),
             columns: None,
+        }
+    }
+}
+
+/// Which library the phone's whole shell reads (SL-J11): this phone's own catalog, the paired
+/// desktop's, or both configured with one active at a time.
+///
+/// A fresh phone reads its own library. A phone that already held a pairing has told this app it
+/// wants the desktop, so the first launch of a build that knows this question records `Both` with
+/// the server active rather than silently throwing that pairing away (see [`adopt_sources`]).
+/// `Both` never means one merged library: each source keeps its own identity and cache, and
+/// exactly one is active — [`ActiveSource`] is the type that cannot say `Both`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySource {
+    /// The catalog in this app's own data directory.
+    Phone,
+    /// The paired desktop's library, read over the paired wire.
+    Server,
+    /// Both configured, one active at a time.
+    Both,
+}
+
+impl LibrarySource {
+    /// Every answer the first-run question and Settings offer, in the order they are offered.
+    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
+
+    /// The id this file keeps. Stable: it is written into `config.toml`, so an id names the same
+    /// answer on every launch and on every platform.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Server => "server",
+            Self::Both => "both",
+        }
+    }
+
+    /// Parse a stored id. An unknown id is `None` rather than a default, so a file written by a
+    /// later build is answered by the migration and left alone for the build that understands it.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+}
+
+/// The one library the shell is reading right now.
+///
+/// `Both` is a configuration, never a state: the shell always reads exactly one library, so this
+/// type has no `Both` and a merged timeline cannot arrive by accident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveSource {
+    /// This phone's own catalog.
+    Phone,
+    /// The paired desktop's library.
+    Server,
+}
+
+impl ActiveSource {
+    /// Every source the chip can switch to.
+    pub const ALL: [Self; 2] = [Self::Phone, Self::Server];
+
+    /// The id this file keeps.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Server => "server",
+        }
+    }
+
+    /// Parse a stored id; an unknown one is `None`, answered by the migration like
+    /// [`LibrarySource::parse`].
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+}
+
+/// The library-source choices this document records: which libraries are configured, and which one
+/// is active.
+///
+/// An empty id means "never asked", which is what [`adopt_sources`] answers once; an id that is
+/// present is the person's answer and is never rewritten. Empty rather than absent because the
+/// document has no null: a key written once can only be changed by writing a value, so the
+/// sentinel is what lets Clear cache & local data take the answer back. The pairing itself lives
+/// in [`DesktopPrefs`] and the vault, not here, so choosing a source cannot move or reset it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sources {
+    /// The [`LibrarySource`] id, empty before this build recorded one.
+    pub mode: String,
+    /// The [`ActiveSource`] id. Read when the mode configures two libraries; a single-library
+    /// mode decides by itself, so a stale id here cannot make the shell read an unconfigured source.
+    pub active: String,
+}
+
+impl Sources {
+    /// The libraries this phone has configured: the recorded answer, or — when this document has
+    /// never said — the one the pairing suggests, because a paired phone has already chosen the
+    /// desktop. An id this build cannot read answers the same way and stays in the file.
+    #[must_use]
+    pub fn library_source(&self, paired: bool) -> LibrarySource {
+        LibrarySource::parse(&self.mode).unwrap_or(if paired { LibrarySource::Both } else { LibrarySource::Phone })
+    }
+
+    /// The one library the shell reads now. A single-library mode answers by itself, so a stale
+    /// active id cannot make the shell read a source that is not configured; `Both` uses the
+    /// recorded active id and starts on the server when the phone can see one.
+    #[must_use]
+    pub fn active_source(&self, paired: bool) -> ActiveSource {
+        match self.library_source(paired) {
+            LibrarySource::Phone => ActiveSource::Phone,
+            LibrarySource::Server => ActiveSource::Server,
+            LibrarySource::Both => {
+                ActiveSource::parse(&self.active).unwrap_or(if paired { ActiveSource::Server } else { ActiveSource::Phone })
+            }
         }
     }
 }
@@ -209,6 +327,31 @@ pub(crate) fn ensure_install(store: &mut SettingsStore<PhonePrefs>) -> String {
     install
 }
 
+/// Record which library the shell reads, once, for a document that has never said.
+///
+/// A phone holding a pairing has already answered this question by pairing: it becomes `Both` with
+/// the server active, so the desktop it chose is still one tap away instead of being demoted to an
+/// unpaired phone. A phone without one keeps its own library. `paired` is this launch's answer —
+/// the vault holds the token, not this document — and a pairing is never written here, so the
+/// migration cannot unpair a phone.
+///
+/// A recorded mode is the person's answer and is never rewritten, including an id from a later
+/// build (the reader falls back, the writer leaves it for the build that understands it). Returns
+/// true only when this call changed the document, so a launch with nothing to learn writes nothing.
+pub(crate) fn adopt_sources(store: &mut SettingsStore<PhonePrefs>, paired: bool) -> bool {
+    if !store.get().sources.mode.is_empty() {
+        return false;
+    }
+    let sources = store.get().sources.clone();
+    let library = sources.library_source(paired);
+    let active = sources.active_source(paired);
+    store.update(|prefs| {
+        prefs.sources.mode = library.id().to_owned();
+        prefs.sources.active = active.id().to_owned();
+    });
+    true
+}
+
 /// Keep the phone's recent searches in the settings file, the way [`PhonePrefs::apply`] reads
 /// them back.
 ///
@@ -261,6 +404,9 @@ pub(crate) fn clear_local_data(store: &mut SettingsStore<PhonePrefs>) {
             ..Library::default()
         };
         prefs.desktop = DesktopPrefs::default();
+        // The source answer is part of what the pairing meant: with the desktop forgotten there is
+        // no second library to configure, so the next launch migrates to this phone again.
+        prefs.sources = Sources::default();
         prefs.search = Search::default();
     });
 }
@@ -632,6 +778,10 @@ mod tests {
                 device: "Sortlens phone".into(),
                 tls: String::new(),
             },
+            sources: Sources {
+                mode: LibrarySource::Both.id().to_owned(),
+                active: ActiveSource::Server.id().to_owned(),
+            },
             install: install.clone(),
             search: Search {
                 recents: vec!["beach".into(), "dunes".into()],
@@ -653,6 +803,11 @@ mod tests {
             "the stored pinch is replaced by a count no step names, which is how the file spells None"
         );
         assert_eq!(kept.desktop, DesktopPrefs::default(), "the desktop is forgotten");
+        assert_eq!(
+            kept.sources,
+            Sources::default(),
+            "the source answer goes with the pairing it came from, and the next launch migrates again"
+        );
         assert_eq!(kept.install, install, "the installation keeps the id it pairs under");
         assert_eq!(
             kept.appearance.theme, "paper",
@@ -663,5 +818,167 @@ mod tests {
         assert!(shell.recent_searches.is_empty(), "a relaunch opens on the empty Recents page");
         assert_eq!(shell.sort, Sort::Natural, "and on the default order");
         assert!(shell.phone_columns.is_none(), "with the grid at the width's own count");
+    }
+
+    /// Which library the whole shell reads (SL-J11) is one recorded answer, migrated from what
+    /// this phone already knew: a phone holding a pairing becomes `Both` with the server active,
+    /// a phone without one stays on its own library, and the migration never rewrites a pairing.
+    #[test]
+    fn the_library_source_migrates_from_the_pairing_and_keeps_it() {
+        let fixture = Fixture::new("phone-sources-migrate");
+        let (mut store, _) = open(fixture.root());
+        store.set(PhonePrefs {
+            desktop: DesktopPrefs {
+                host: "192.0.2.10".into(),
+                port: 47_831,
+                device: "Sortlens phone".into(),
+                ..DesktopPrefs::default()
+            },
+            ..PhonePrefs::default()
+        });
+        assert!(adopt_sources(&mut store, true), "an unrecorded answer is written once");
+        assert_eq!(store.get().sources.library_source(true), LibrarySource::Both);
+        assert_eq!(store.get().sources.active_source(true), ActiveSource::Server);
+        assert_eq!(store.get().desktop.host, "192.0.2.10", "the pairing is kept, not reset");
+        assert_eq!(store.get().desktop.device, "Sortlens phone");
+        assert!(!adopt_sources(&mut store, true), "a recorded answer is not rewritten");
+        store.flush().expect("the settings file is writable");
+
+        let (reopened, report) = open(fixture.root());
+        assert!(!report.has_problems());
+        assert_eq!(
+            reopened.get().sources.library_source(true),
+            LibrarySource::Both,
+            "and it survives a restart"
+        );
+
+        let unpaired = Fixture::new("phone-sources-unpaired");
+        let (mut store, _) = open(unpaired.root());
+        assert!(adopt_sources(&mut store, false));
+        assert_eq!(store.get().sources.library_source(false), LibrarySource::Phone);
+        assert_eq!(store.get().sources.active_source(false), ActiveSource::Phone);
+    }
+
+    /// The recorded answer is the person's own: a phone that chose its own library keeps it after
+    /// a pairing, one that chose the server keeps it while the desktop is away, and `Both` keeps
+    /// exactly one active source.
+    #[test]
+    fn a_recorded_source_choice_outranks_the_migration() {
+        let fixture = Fixture::new("phone-sources-choice");
+        let chosen = PhonePrefs {
+            sources: Sources {
+                mode: LibrarySource::Phone.id().to_owned(),
+                active: ActiveSource::Server.id().to_owned(),
+            },
+            ..PhonePrefs::default()
+        };
+        let store = round_trip(&fixture, &chosen);
+        assert_eq!(
+            store.get().sources.library_source(true),
+            LibrarySource::Phone,
+            "a pairing does not flip a choice the person made"
+        );
+        assert_eq!(
+            store.get().sources.active_source(true),
+            ActiveSource::Phone,
+            "one source is active by itself"
+        );
+
+        let both = PhonePrefs {
+            sources: Sources {
+                mode: LibrarySource::Both.id().to_owned(),
+                active: ActiveSource::Phone.id().to_owned(),
+            },
+            ..PhonePrefs::default()
+        };
+        let store = round_trip(&fixture, &both);
+        assert_eq!(store.get().sources.library_source(true), LibrarySource::Both);
+        assert_eq!(
+            store.get().sources.active_source(true),
+            ActiveSource::Phone,
+            "Both keeps one active at a time"
+        );
+        // A document that recorded the mode and no active id: `None` cannot be written over a
+        // count an earlier write left, so this case gets its own file.
+        let no_active = Fixture::new("phone-sources-no-active");
+        let store = round_trip(
+            &no_active,
+            &PhonePrefs {
+                sources: Sources {
+                    mode: LibrarySource::Both.id().to_owned(),
+                    active: String::new(),
+                },
+                ..PhonePrefs::default()
+            },
+        );
+        assert_eq!(
+            store.get().sources.active_source(true),
+            ActiveSource::Server,
+            "Both without an answer starts on the server it can see"
+        );
+        assert_eq!(
+            store.get().sources.active_source(false),
+            ActiveSource::Phone,
+            "and on this phone when it cannot"
+        );
+    }
+
+    /// Every id the two types name comes back as itself, and an id from a later build (or a file
+    /// with no `[sources]` section at all) reads as the migration's answer instead of damaging
+    /// the file — the same rule every other id in this document follows.
+    #[test]
+    fn an_unknown_source_id_reads_as_the_migration() {
+        let fixture = Fixture::new("phone-sources-unknown");
+        for source in LibrarySource::ALL {
+            let prefs = PhonePrefs {
+                sources: Sources {
+                    mode: source.id().to_owned(),
+                    active: ActiveSource::Server.id().to_owned(),
+                },
+                ..PhonePrefs::default()
+            };
+            assert_eq!(
+                round_trip(&fixture, &prefs).get().sources.library_source(true),
+                source,
+                "library source {}",
+                source.id()
+            );
+        }
+        for active in ActiveSource::ALL {
+            let prefs = PhonePrefs {
+                sources: Sources {
+                    mode: LibrarySource::Both.id().to_owned(),
+                    active: active.id().to_owned(),
+                },
+                ..PhonePrefs::default()
+            };
+            assert_eq!(
+                round_trip(&fixture, &prefs).get().sources.active_source(true),
+                active,
+                "active source {}",
+                active.id()
+            );
+        }
+
+        std::fs::write(
+            path(fixture.root()),
+            "schema_version = 1\n\n[sources]\nmode = \"wat\"\nactive = \"wat\"\n",
+        )
+        .expect("a writable fixture");
+        let (mut store, report) = open(fixture.root());
+        assert!(!report.has_problems(), "an unknown id is not a damaged file");
+        assert_eq!(store.get().sources.library_source(true), LibrarySource::Both);
+        assert_eq!(store.get().sources.active_source(true), ActiveSource::Server);
+        assert_eq!(
+            store.get().sources.library_source(false),
+            LibrarySource::Phone,
+            "an unpaired phone falls back to its own library"
+        );
+        assert!(
+            !adopt_sources(&mut store, true),
+            "an id from a later build is read, not overwritten by this one"
+        );
+        let kept = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
+        assert!(kept.contains("wat"), "the later build's id stays in the file:\n{kept}");
     }
 }
