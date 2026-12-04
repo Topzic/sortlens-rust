@@ -1062,6 +1062,37 @@ mod tests {
         }
     }
 
+    /// iOS draws the keyboard over the window, so a shell laid out against the whole window paints
+    /// its bottom bar under the keys. The host measures the keyboard's end frame in the window it
+    /// draws into and hands the height to Rust, whose next frame lays the shell above it. A
+    /// floating keyboard is not a resize: its frame does not reach the window's bottom edge, so the
+    /// observer reports zero rather than lifting the shell for a keyboard nobody is hiding behind.
+    #[test]
+    fn the_host_reports_the_keyboard_frame_to_rust() {
+        let host = include_str!("../../apps/sortlens-mobile/ios/main.m");
+        for needle in [
+            "void sortlens_mobile_keyboard_inset(double points);",
+            "UIKeyboardWillChangeFrameNotification",
+            "UIKeyboardFrameEndUserInfoKey",
+            "[strongWindow convertRect:value.CGRectValue fromWindow:nil]",
+            "sortlens_mobile_keyboard_inset((double)height);",
+            "SortlensWatchKeyboard((UIWindow *)window);",
+        ] {
+            assert!(host.contains(needle), "ios/main.m is missing {needle}");
+        }
+        let install = host
+            .find("SortlensWatchKeyboard((UIWindow *)window);")
+            .expect("the window installs the keyboard observer");
+        let run = host.find("sortlens_ios_main();").expect("the event loop starts");
+        assert!(install < run, "the observer exists before the event loop can show a window");
+        let entry = include_str!("../../apps/sortlens-mobile/src/entry.rs");
+        assert!(entry.contains("pub extern \"C\" fn sortlens_mobile_keyboard_inset(points: f64)"));
+        assert!(entry.contains("crate::keyboard::set(points);"));
+        let layout = include_str!("../../apps/sortlens-mobile/src/lib.rs");
+        assert!(layout.contains("layout_insets(insets, keyboard)"));
+        assert!(layout.contains("max_rect(content_rect(screen, layout))"));
+    }
+
     /// The phone's system back is the left-edge pan, not a UINavigationController pop: this app
     /// draws one egui surface. The host has to install the recognizer on the window it creates, and
     /// hand the ended pan to Rust through the back bridge; otherwise the viewer's own Back is the

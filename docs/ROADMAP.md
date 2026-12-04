@@ -2263,6 +2263,27 @@ tests, clippy `-D warnings`, fmt, the full `cargo xtask ci`, `cargo xtask snapsh
 iOS device pass (both phones unavailable), screenshots (no paint); a Maestro left-edge swipe on the
 Albums page and the viewer did not fire the host recognizer, so it is not committed as a flow. Next: an Android device/emulator press of
 the key; SL-J11 phase 3 remains the sources loop's.
+
+**The phone's shell ends above the keyboard (2026-12-04):** iOS overlays the keyboard without resizing the window, and
+`apps/sortlens-mobile` read only `safeAreaInsets`, so the Search screen's bottom bar and the end of its results were
+painted under the keys. `ios/main.m` observes `UIKeyboardWillChangeFrameNotification` on the window the app draws
+into, converts the end frame into that window, reports only an overlap reaching the window's bottom edge (a floating
+keyboard is not a resize), and calls `sortlens_mobile_keyboard_inset`; `entry.rs` forwards the points to the new
+`src/keyboard.rs` (an atomic finite non-negative height, malformed heights are down, wake only on change), and
+`lib.rs`'s `layout_insets` uses the larger of the home indicator and the keyboard for the child `Ui`/`safe_bottom`,
+keeping the safe bands on the real inset. Desktop and Android see zero and the same inset as before. Red first: with
+`layout_insets` returning its argument, `the_keyboard_lifts_the_shell_above_its_top_edge` failed at `left: 34.0,
+right: 336.0`; `the_host_reports_the_keyboard_frame_to_rust` pins the host shape; on the previous installed build
+`scripts/maestro/phone-keyboard.yaml` typed `final` then failed because the tap meant for the bar hit the keyboard's
+`123` key, and on this build the walk sees `2 results for "final"` with the bar above the keys, taps it and reaches
+`All Photos`. Gates: `cargo test -p sortlens-mobile --lib` (131), `cargo clippy -p sortlens-mobile -p xtask
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask docs`,
+`cargo xtask snapshot`, `cargo xtask mobile ios` and `cargo xtask ios sim` + the flow; not run: `cargo xtask mobile
+android` (no NDK: `ANDROID_NDK_HOME` unset and no `aarch64-linux-android-clang`), `cargo xtask deny` (the AppleDouble
+advisory-cache parse failure), `cargo xtask screenshots` (no desktop scene changed) and the on-device pass (both
+phones `unavailable`). Files: `apps/sortlens-mobile/ios/main.m`, `apps/sortlens-mobile/src/{entry,keyboard,lib}.rs`,
+`xtask/src/ios.rs`, `scripts/maestro/phone-keyboard.yaml`, this doc and `docs/ROADMAP.md`. Next: M1's real-device
+launch when a phone is available, then M2's keyboard checks at the remaining sizes and in landscape.
 **The phone's Backup page reopens the rollback folder as the library (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
 `adopt` recorded the folder a verified restore replaced and `rollback` answered it, but nothing read that record
 back, so a restore that opened the wrong backup left the person in a folder they did not choose with no door to the

@@ -14,6 +14,7 @@ pub mod appearance;
 pub mod back;
 pub mod backup;
 pub mod entry;
+pub mod keyboard;
 pub mod launch;
 pub mod mirror;
 pub mod page_cache;
@@ -56,6 +57,20 @@ fn content_rect(screen: Rect, insets: SafeAreaInsets) -> Rect {
         (screen.max.y - insets.0.bottom.max(0.0)).max(min.y),
     );
     Rect::from_min_max(min, max)
+}
+
+/// The safe area with the on-screen keyboard folded into its bottom edge (SL-J10, M1/M2).
+///
+/// The keyboard is drawn over the window, so the shell must stop above it; iOS reports it as a
+/// height of its own rather than as a safe-area inset. The larger of the home indicator and the
+/// keyboard wins because the keyboard already covers the home-indicator strip: a 336-point keyboard
+/// on a phone with a 34-point bottom inset needs 336 points, not 370. A stale or malformed height
+/// is the keyboard down, so a wedged notification cannot leave a permanent band above the keys.
+fn layout_insets(insets: SafeAreaInsets, keyboard: f32) -> SafeAreaInsets {
+    let keyboard = if keyboard.is_finite() { keyboard.max(0.0) } else { 0.0 };
+    let mut margin = insets.0;
+    margin.bottom = margin.bottom.max(keyboard);
+    SafeAreaInsets(margin)
 }
 
 /// The strips the safe area takes from the top and bottom of the window, painted in the shell's
@@ -257,7 +272,12 @@ impl App {
         ui.library_synced = mirror::synced_at(&data_dir);
         // The trait handler runs outside a frame, so the context it should wake is kept where the
         // host's call can find it. The edge-back recognizer needs the same kind of door.
+
+        // These host callbacks run outside a frame, so the context they should wake is kept where
+        // the host's call can find it: the trait handler, the keyboard observer and the edge-back
+        // recognizer all need the same kind of door.
         appearance::remember(&cc.egui_ctx);
+        keyboard::remember(&cc.egui_ctx);
         back::remember(&cc.egui_ctx);
         if let Some(text) = prefs::notice(&report) {
             ui.notice(text);
@@ -1259,8 +1279,10 @@ impl eframe::App for App {
         // it. Everything the shell lays out goes in the part a person can see, and the reserved
         // strips are painted as the bars' chrome so the screen does not end in black bands.
         let insets = ui.input(|input| input.safe_area_insets());
+        let keyboard = keyboard::inset();
+        let layout = layout_insets(insets, keyboard);
         let screen = ui.max_rect();
-        self.ui.safe_bottom = insets.0.bottom.max(0.0);
+        self.ui.safe_bottom = layout.0.bottom.max(0.0);
         let tokens = self.ui.theme.tokens();
         ui.painter().rect_filled(screen, 0, tokens.bg);
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, insets)));
@@ -1273,6 +1295,9 @@ impl eframe::App for App {
             &mut self.thumbs
         };
         let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), thumbs);
+
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, layout)));
+        let actions = sortlens_ui::show(&mut content, &mut self.ui, &mut self.engine, &mut self.thumbs);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
         // says whether a photograph owns the screen: under one they are the picture's own black, so the
         // field runs to the phone's edges instead of ending in two bar-coloured bands.
@@ -1666,7 +1691,7 @@ mod tests {
     use sortlens_testkit::Fixture;
     use sortlens_ui::i18n;
 
-    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, places, rescan_roots, safe_bands};
+    use super::{PageNotice, content_rect, forget_previous_containers, layout_insets, page_notice, places, rescan_roots, safe_bands};
 
     /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
     /// window is the whole screen, but nothing readable may be painted in the bands iOS reserves.
@@ -1687,6 +1712,28 @@ mod tests {
         assert_eq!(bottom.height(), 34.0);
         assert_eq!(top.min.y, 0.0);
         assert_eq!(bottom.max.y, 844.0);
+    }
+
+    /// The keyboard is an overlay, not a resize: the shell has to stop above its top edge or the
+    /// bar a thumb aims at is painted under the keys. The larger of the home indicator and the
+    /// keyboard wins because the keyboard's height already includes the home indicator.
+    #[test]
+    fn the_keyboard_lifts_the_shell_above_its_top_edge() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 844.0));
+        let safe = SafeAreaInsets(MarginF32 {
+            top: 62.0,
+            bottom: 34.0,
+            left: 0.0,
+            right: 0.0,
+        });
+        let typing = layout_insets(safe, 336.0);
+        assert_eq!(typing.0.bottom, 336.0);
+        assert_eq!(content_rect(screen, typing).max.y, 508.0);
+        assert_eq!(content_rect(screen, typing).min.y, 62.0, "the status bar stays reserved");
+        assert_eq!(layout_insets(safe, 0.0).0.bottom, 34.0, "keyboard down keeps the home indicator");
+        assert_eq!(layout_insets(safe, 12.0).0.bottom, 34.0, "a shorter keyboard cannot raise the bar");
+        assert_eq!(layout_insets(safe, f32::NAN).0.bottom, 34.0, "a broken frame is keyboard down");
+        assert_eq!(content_rect(screen, layout_insets(safe, 4000.0)).height(), 0.0);
     }
 
     /// Rotation moves the notch to a side; a desktop reports zero insets and keeps its whole

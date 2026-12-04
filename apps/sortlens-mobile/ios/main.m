@@ -173,6 +173,7 @@ void sortlens_mobile_appearance_changed(void);
 void sortlens_mobile_system_back(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
+void sortlens_mobile_keyboard_inset(double points);
 
 // The scene delegate counts each foreground activation here. Rust cannot learn that the Files app
 // changed the app's Documents folder, and a backgrounded app may not run a frame while it is away,
@@ -305,6 +306,40 @@ static void SortlensInstallBackGesture(UIWindow *window) {
     [window addGestureRecognizer:edge];
 }
 
+// The keyboard is an overlay, not a window resize: UIKit says where its end frame will be and Rust
+// lays the shell out above it. Registered once on the window the app draws into; the frame is
+// converted into that window's coordinates so a rotated window measures the part it loses. A
+// floating keyboard that stops above the window's bottom edge is not a resize, and a hardware
+// keyboard posts no frame, so both leave the layout as it was.
+static id sortlens_keyboard_observer;
+
+static void SortlensWatchKeyboard(UIWindow *window) {
+    if (window == nil || sortlens_keyboard_observer != nil) {
+        return;
+    }
+    __weak UIWindow *weakWindow = window;
+    sortlens_keyboard_observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:UIKeyboardWillChangeFrameNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                    UIWindow *strongWindow = weakWindow;
+                    NSValue *value = note.userInfo[UIKeyboardFrameEndUserInfoKey];
+                    if (strongWindow == nil || value == nil) {
+                        return;
+                    }
+                    CGRect frame = [strongWindow convertRect:value.CGRectValue fromWindow:nil];
+                    CGRect bounds = strongWindow.bounds;
+                    CGRect overlap = CGRectIntersection(bounds, frame);
+                    CGFloat height = 0.0;
+                    if (!CGRectIsNull(overlap) &&
+                        CGRectGetMaxY(frame) >= CGRectGetMaxY(bounds) - 0.5) {
+                        height = CGRectGetHeight(overlap);
+                    }
+                    sortlens_mobile_keyboard_inset((double)height);
+                }];
+}
+
 static IMP sortlens_window_init_with_frame;
 
 static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
@@ -312,6 +347,7 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     SortlensAttachForegroundScene(window);
     SortlensWatchAppearance((UIWindow *)window);
     SortlensInstallBackGesture((UIWindow *)window);
+    SortlensWatchKeyboard((UIWindow *)window);
     return window;
 }
 
@@ -338,6 +374,7 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     // moment it has a style to watch, and a back gesture to carry.
     SortlensWatchAppearance(window);
     SortlensInstallBackGesture(window);
+    SortlensWatchKeyboard(window);
 }
 
 // The other half of a resume. The app may not run a frame while it is away, so the departure is

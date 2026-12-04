@@ -1,0 +1,22 @@
+appId: app.sortlens.mobile
+name: The keyboard leaves the phone's bottom bar reachable
+---
+- launchApp:
+    clearState: false
+- assertVisible: "Library"
+# The Search tab opens a focused field, so iOS raises its keyboard over the window. The host
+# reports the keyboard's height as a layout inset; the bottom bar must end above its top edge.
+- tapOn:
+    point: "68%,90%"
+- assertVisible: "Search photos"
+# A previous walk may have left a query in the field; the two results this flow reads are for this
+# run's word alone.
+- eraseText
+- inputText: "final"
+- assertVisible: "2 results for.*final.*"
+- takeScreenshot: phone-keyboard
+# The bar is above the keys: a thumb can leave Search without dismissing the keyboard first.
+# Tapping where the bar is painted would land on a key if the shell still filled the window.
+- tapOn: "Library"
+# A Library-only control, so this is the grid and not the search screen behind the keyboard.
+- assertVisible: "All Photos"
