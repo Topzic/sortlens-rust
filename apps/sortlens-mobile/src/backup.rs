@@ -82,6 +82,18 @@ pub fn export(engine: &mut Engine, folder: &Path) -> Result<BackupReport, String
     Ok(BackupReport { path, files })
 }
 
+/// The order a backup's name records: the second it was taken, then which of that second's
+/// archives it is (the bare name is the first, `-1-` the second). `None` for a name the scheme does
+/// not know, which sorts with the oldest rather than spoiling the order for the rest.
+fn taken_by(name: &str) -> Option<(u64, u32)> {
+    let rest = name.strip_suffix(FILE_NAME)?.strip_suffix('-')?;
+    let (stamp, attempt) = match rest.split_once('-') {
+        Some((stamp, attempt)) => (stamp, attempt.parse().ok()?),
+        None => (rest, 0),
+    };
+    Some((stamp.parse().ok()?, attempt))
+}
+
 /// The newest backup the folder holds that verifies, or why the newest one does not.
 ///
 /// A restore reads this rather than the newest name on disk: an archive that fails the catalog
@@ -103,12 +115,15 @@ pub fn latest(folder: &Path) -> Result<Option<PathBuf>, String> {
         })
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .collect();
-    // Newest first, by the same key a restore has always used: the modification time, ties falling
-    // back to the whole name so the later `-1-` file of one second still beats the bare one.
+    // Newest first: the modification time, then the order the name records. A folder's clock can be
+    // coarser than the names it holds — the Windows runner dated both archives of one second alike —
+    // and a plain name compare puts the bare `S` above the later `S-1`, restoring the archive the
+    // second export moved past. The name's own numbers keep the second one second.
     candidates.sort_by(|a, b| {
         let key = |entry: &std::fs::DirEntry| {
             let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-            (modified, entry.file_name())
+            let name = entry.file_name();
+            (modified, name.to_str().and_then(taken_by), name)
         };
         key(b).cmp(&key(a))
     });
@@ -350,6 +365,38 @@ mod tests {
         assert_eq!(std::fs::read(&first.path).expect("first still reads"), first_bytes);
         assert!(first.files >= 1 && second.files >= 1);
         assert_eq!(latest(&documents).expect("read"), Some(second.path));
+    }
+
+    /// A folder's clock can be coarser than a tap. The Windows runner dated both archives of one
+    /// second identically, and the tie-break then called the bare name newer than the `-1-` one, so
+    /// a restore would open the archive the second export had already moved past. The name records
+    /// the order, so a tie on the clock still restores the later backup.
+    #[test]
+    fn a_filesystem_clock_tie_still_restores_the_later_backup() {
+        let fixture = Fixture::new("phone-backup-clock-tie");
+        fixture.jpeg("photos/trip.jpg", [20, 90, 150], 48, 48);
+        let documents = fixture.root().join("Documents");
+        let mut engine = Engine::open(fixture.root().join("library")).expect("library opens");
+        scan(&mut engine, &fixture.root().join("photos"));
+
+        // Two archives of one second, as a folder that dates them alike leaves them, so only the
+        // name can tell a restore which one came second.
+        let bare = export(&mut engine, &documents).expect("first backup").path;
+        let stamp = bare.file_name().expect("a name").to_string_lossy().into_owned();
+        let stamp = stamp.strip_suffix(FILE_NAME).expect("the backup name").trim_end_matches('-');
+        let later = documents.join(format!("{stamp}-1-{FILE_NAME}"));
+        std::fs::copy(&bare, &later).expect("the second archive");
+        let taken = std::time::SystemTime::now();
+        for path in [&bare, &later] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("the archive opens")
+                .set_modified(taken)
+                .expect("the clock is set");
+        }
+
+        assert_eq!(latest(&documents).expect("read"), Some(later), "the later name restores");
     }
 
     /// Rewrite one archive's first carried file so its CRC32 no longer matches, as a truncated

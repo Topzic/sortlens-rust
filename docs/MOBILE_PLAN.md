@@ -3779,6 +3779,34 @@ unchanged — the rest of phase 2, a host `SourceManager` that opens the active 
 launch and swaps engines without writing the other, then phase 3's onboarding question and
 switcher.
 
+**Progress (2026-12-04, main's red CI: a clock tie between two backups).** No SL-J11 phase
+advanced this tick: CI on `main` was red at `bff5cba` (run 47438182370, `ci (windows-latest)`), and
+this loop's rule makes fixing it the slice. The failing test is
+`backup::tests::a_backup_is_a_new_file_each_time_in_the_phones_folder`: `latest` answered
+`{stamp}-sortlens-library.backup` where the second export's `{stamp}-1-sortlens-library.backup` was
+expected. The export was not at fault; the ordering was. `latest` sorted a folder newest-first on
+`(modification time, file name)`. A folder whose clock is coarser than the tap — the Windows
+runner's temp folder dated both archives of one second alike — makes the times compare equal, and
+the descending name compare then puts `…-sortlens-library.backup` above
+`…-1-sortlens-library.backup`, because `s` sorts after `1`; a restore would open the archive the
+second export had already moved past. `latest` now also parses the order its own names record
+(`taken_by`: the stamp in seconds, then which of that second's archives it is, the bare name being
+zero) and sorts on `(modified, taken_by, name)`, so a tie resolves on the numbers the name carries;
+a name the scheme does not know sorts with the oldest rather than spoiling the order. Files:
+`apps/sortlens-mobile/src/backup.rs` and this section; `docs/ROADMAP.md` needed no change (no
+`SL-J11.x` row moved). Fail-then-pass: `a_filesystem_clock_tie_still_restores_the_later_backup`
+gives two archives of one second — the first export and a copy of it under the `-1-` name — the
+same modification time and asserts a restore reads the later one; it failed on this Mac with
+exactly the Windows runner's left/right and passes now. Gates: `cargo test -p sortlens-mobile --lib`
+(129 passed), `cargo clippy -p sortlens-mobile --all-targets -- -D warnings`,
+`cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0) and `cargo xtask snapshot`
+(every golden unchanged). `cargo xtask mobile ios` checks the iOS target; the Android half was not
+run because this machine has no NDK (`aarch64-linux-android-clang` is absent), so CI's runner is
+that check. Not run: `cargo xtask screenshots` (no paint changed). The Windows runner itself has
+not re-run this fix; the new test reproduces its ordering on macOS. Next: unchanged — the rest of
+phase 2, a host `SourceManager` that opens the active source's catalog at launch and swaps engines
+without writing the other, then phase 3's onboarding question and switcher.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

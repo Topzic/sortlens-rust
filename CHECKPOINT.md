@@ -11822,6 +11822,32 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11 phase 1, the docs-first reconciliation (README, PLAN, ARCHITECTURE §10, UX, FEATURES,
   BEHAVIOUR, RELEASE, USER_TESTING and the SL-J10 loop contract, each with a dated note); phase 2 is the
   `LibrarySource` settings model if the docs sweep is claimed by another loop first.
+
+## 2026-12-04 (two-hundred-and-first) — a backup restored by a clock that cannot tell two taps apart
+
+- **Slice.** Fixing `main`'s red CI, which this loop takes as the tick's slice when it is red: run
+  47438182370 at `bff5cba` failed `ci (windows-latest)` in
+  `backup::tests::a_backup_is_a_new_file_each_time_in_the_phones_folder`.
+- **Cause.** `backup::latest` ordered a folder newest-first by `(modification time, file name)`. The
+  Windows runner's temp folder dated the two archives of one second alike, so the tie fell to the
+  name — and a descending string compare puts `{stamp}-sortlens-library.backup` above
+  `{stamp}-1-sortlens-library.backup` (`s` after `1`), restoring the archive the second export had
+  already moved past.
+- **Fix.** `latest` parses the order its own names record (`taken_by`: stamp seconds, then which of
+  that second's archives) and sorts `(modified, taken_by, name)`; a name the scheme does not know
+  sorts with the oldest. No format, endpoint, setting or string changed.
+- **Fail-then-pass.** `a_filesystem_clock_tie_still_restores_the_later_backup` — two archives of one
+  second, the first export and a copy under the `-1-` name, given one modification time — was red
+  with the runner's exact left/right and is green.
+- **Gates.** `cargo test -p sortlens-mobile --lib` (129), `cargo clippy -p sortlens-mobile
+  --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0),
+  `cargo xtask snapshot` (every golden unchanged) and `cargo xtask mobile ios`. Not run: the Android
+  half of `cargo xtask mobile` (no NDK on this machine — `aarch64-linux-android-clang` is absent;
+  CI's runner is that check) and `cargo xtask screenshots` (no paint changed).
+- **Files.** `apps/sortlens-mobile/src/backup.rs`, `docs/MOBILE_PLAN.md`, `CHECKPOINT.md`.
+- **Next.** Unchanged: the rest of SL-J11 phase 2 (`SourceManager`), then phase 3's onboarding
+  question and switcher.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
