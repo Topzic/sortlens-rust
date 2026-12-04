@@ -27,6 +27,12 @@ pub const BUNDLE_ID: &str = "app.sortlens.mobile";
 /// The executable inside the bundle, which is also the name ios/main.m builds.
 pub const EXECUTABLE: &str = "Sortlens";
 
+/// The app icon set in the asset catalog, and the catalog itself, which the build compiles into
+/// Assets.car. The same `assets/icon.svg` the desktop dock and window use is the source; the
+/// catalog holds the PNGs iOS asks for, including the opaque 1024 marketing icon.
+pub const APP_ICON: &str = "AppIcon";
+pub const ASSET_CATALOG: &str = "apps/sortlens-mobile/ios/Assets.xcassets";
+
 /// The oldest iOS the host supports: what winit 0.30 and the shell already ask for.
 pub const MINIMUM_OS: &str = "15.0";
 
@@ -172,12 +178,20 @@ pub fn plist(version: &str) -> String {
     add("CFBundleExecutable", EXECUTABLE);
     add("CFBundleIdentifier", BUNDLE_ID);
     add("CFBundleName", EXECUTABLE);
+    add("CFBundleIconName", APP_ICON);
     add("CFBundlePackageType", "APPL");
     add("CFBundleShortVersionString", version);
     add("CFBundleVersion", "1");
     add("MinimumOSVersion", MINIMUM_OS);
     for (key, value) in USAGE_DESCRIPTIONS {
         add(key, value);
+    }
+    // The icon is one asset, not a list of loose files, so both idioms point at the catalog set.
+    // iOS reads the modern name first and falls back to the dictionary for the iPad home screen.
+    for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+        rows.push_str(&format!(
+            "  <key>{key}</key>\n  <dict>\n    <key>CFBundlePrimaryIcon</key>\n    <dict>\n      <key>CFBundleIconName</key>\n      <string>{APP_ICON}</string>\n    </dict>\n  </dict>\n"
+        ));
     }
     // A phone has no folder dialog, so the Files app is how photos reach the app's own Documents
     // folder: these two keys put "Sortlens" under "On My iPhone" and let a photo be opened in place.
@@ -309,6 +323,7 @@ pub fn build(platform: Platform) -> Result<PathBuf, String> {
     if !status.success() {
         return Err("clang could not link the iOS host".to_string());
     }
+    compile_assets(platform, &app, &root.join(ASSET_CATALOG))?;
     Ok(app)
 }
 
@@ -770,6 +785,40 @@ fn sdk_path(platform: Platform) -> Result<String, String> {
     Ok(path)
 }
 
+/// Compile the app icon catalog into the bundle. iOS reads the icon name in Info.plist and
+/// resolves it from Assets.car; without this file the installed app shows the blank placeholder
+/// even though the plist names an icon. The partial plist actool writes is a build artifact, not
+/// bundle metadata, so it is removed after the compile. A failure is reported here, with the
+/// tool's own words already on the terminal, rather than as an app that installs without a face.
+pub fn compile_assets(platform: Platform, app: &Path, catalog: &Path) -> Result<(), String> {
+    if !catalog.is_dir() {
+        return Err(format!("{} is missing the app icon catalog", catalog.display()));
+    }
+    let partial = app
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", app.display()))?
+        .join("asset-info.plist");
+    let status = Command::new("xcrun")
+        .args(["actool", "--compile"])
+        .arg(app)
+        .args(["--platform", platform.sdk()])
+        .args(["--minimum-deployment-target", MINIMUM_OS])
+        .args(["--target-device", "iphone", "--target-device", "ipad"])
+        .args(["--app-icon", APP_ICON])
+        .args(["--output-partial-info-plist"])
+        .arg(&partial)
+        .args(["--output-format", "human-readable-text", "--notices", "--warnings"])
+        .arg(catalog)
+        .status()
+        .map_err(|error| format!("could not run actool: {error}"))?;
+    let _ = fs::remove_file(&partial);
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("actool could not compile {}", catalog.display()))
+    }
+}
+
 fn compile(platform: Platform, sdk: &str, source: &Path, object: &Path) -> Result<(), String> {
     let args = [
         "-arch",
@@ -808,6 +857,22 @@ mod tests {
         assert!(plist.contains(BUNDLE_ID));
         assert!(plist.contains(EXECUTABLE));
         assert!(plist.contains(MINIMUM_OS));
+    }
+
+    /// The installed app is the product, so it wears the product's face. The plist names the
+    /// asset catalog's AppIcon set and the catalog holds the opaque 1024 marketing image actool
+    /// turns into Assets.car; a name with no catalog is exactly the blank icon this fixes.
+    #[test]
+    fn the_bundle_names_the_sortlens_app_icon() {
+        let plist = plist("0.1.0");
+        assert!(plist.contains("<key>CFBundleIconName</key>\n  <string>AppIcon</string>"));
+        assert!(plist.contains("<key>CFBundleIcons</key>"));
+        assert!(plist.contains("<key>CFBundleIcons~ipad</key>"));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask is in the workspace");
+        let catalog = root.join(ASSET_CATALOG).join("AppIcon.appiconset");
+        assert!(catalog.join("Icon-1024.png").is_file(), "{}", catalog.display());
+        let contents = fs::read_to_string(catalog.join("Contents.json")).expect("the catalog manifest");
+        assert!(contents.contains("Icon-1024.png"), "{contents}");
     }
 
     /// The iOS link needs `libsortlens_mobile.a`, not the Android dylib: the dylib leaves the
