@@ -10,7 +10,7 @@ task is recreated with a new lease id, update the "Lease note" at the bottom of
 ## Identity
 
 - **Title:** Sortlens: build the phone replacement (a.k.a. the continuous coder)
-- **Lease id (live):** `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
+- **Lease id (live):** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-builder-2026-12-04`
 - **Stale lease ids:** `scheduled-task:command:mcp:c79b9a35-…:schedule-task:sortlens-continue-loop` — do not use.
 - **Cadence:** roughly every 30–60 minutes; the loop is bounded to one vertical
   slice per tick, so the next tick should not start before this one's work is
@@ -67,7 +67,7 @@ data safety, Android and desktop behavior.
 
 LEASE: STEP 0, before any other work: call list_scheduled_tasks and locate
 this exact task — `Sortlens: build the phone replacement` — whose id is
-`scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`.
+`scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-builder-2026-12-04`.
 Disable it with update_scheduled_task enabled=false so a second tick cannot
 start while this one walks the plan. If the disable fails, stop; do not walk
 with the schedule still armed. On STEP LAST (below) you must re-enable the
@@ -144,7 +144,7 @@ END OF TICK (always):
    still show as dirty; that is allowed.
 2. `git log -1` shows the commit pushed this tick is on the branch.
 3. Re-enable the lease: update_scheduled_task
-   scheduledTaskId=`scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
+   scheduledTaskId=`scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-builder-2026-12-04`
    enabled=true. Verify the result has a nextRunAt. Do this before your
    final reply, even when the tick only shipped docs.
 4. Leave the task disabled only when you cannot leave a clean tree this

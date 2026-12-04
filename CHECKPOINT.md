@@ -12478,7 +12478,7 @@ stays blocked on the handoff folder (`Operation not permitted`); do not write it
 screenshots. No release run is in flight. **The tree was clean when this tick started** (`8788405`); this
 tick stages only its own files, commits them on `main` and pushes. Do not `git clean` or `git checkout .`.
 
-**Lease note.** The live lease is `scheduled-task:command:mcp:6c864c39-52f6-49f8-b58e-82d40c2823ce:schedule-task:sortlens-continue-loop`
+**Lease note.** The live lease is `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-builder-2026-12-04`
 (the "continuous coder" — `Sortlens: build the phone replacement`); the old `c79b9a35` id is stale. The full in-repo
 contract this scheduler is reproducing (commit-and-push-last rules, lease, safety, security, the
 `docs/MOBILE_PLAN.md` doc-update obligation and the bootstrap commit that adds the doc to git) lives at
@@ -12492,6 +12492,13 @@ The SL-J11 sources loop (`Sortlens: sources loop (Phone and Server library)`) ha
 `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`
 (the old `c7828bd8` id is stale; the restore re-created the task on 2026-12-04); its contract is
 `docs/scheduled_prompts/sortlens-sources-loop.md`, and each of its ticks disables and re-enables only that id.
+
+**Scheduler restore (2026-12-04).** The cleanup removed every scheduled task, not just one. Six were
+recreated in the DeepAI Code scheduler: the builder above; the sources loop
+(`scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+every 60 seconds); and the four read-only reviewers (`Sortlens review: device readiness`, `M0 parity verifier`,
+`M8 security`, `performance and bugs`). The reviewers have no lease id in their prompts by design. The older
+`Sortlens: continue the plan daily` task has no surviving prompt contract and was not recreated.
 
 **Phase 1 — core engine and media gaps**
 1. **Video poster frames** (SL-B11 part 2) — **done 2026-11-22**, see the twenty-first entry.
