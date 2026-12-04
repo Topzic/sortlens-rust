@@ -79,11 +79,18 @@ pub fn export(engine: &mut Engine, folder: &Path) -> Result<BackupReport, String
     Ok(BackupReport { path, files })
 }
 
-/// The newest backup the folder holds, if any.
-#[must_use]
-pub fn latest(folder: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(folder).ok()?;
-    entries
+/// The newest backup the folder holds that verifies, or why the newest one does not.
+///
+/// A restore reads this rather than the newest name on disk: an archive that fails the catalog
+/// format's own CRC32 check is not a backup, and an older archive that verifies is worth more than
+/// a newer one that cannot be read. A folder whose newest archive is damaged and whose older ones
+/// are not restores the older one; a folder whose every archive is damaged names the newest damage
+/// instead of unpacking a byte. A folder that is absent or holds no archive is `Ok(None)`.
+pub fn latest(folder: &Path) -> Result<Option<PathBuf>, String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Ok(None);
+    };
+    let mut candidates: Vec<std::fs::DirEntry> = entries
         .filter_map(Result::ok)
         .filter(|entry| {
             entry
@@ -92,16 +99,35 @@ pub fn latest(folder: &Path) -> Option<PathBuf> {
                 .is_some_and(|name| name.ends_with(FILE_NAME) && !name.ends_with(".tmp"))
         })
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .max_by(|a, b| {
-            // The modification time orders them; ties fall back to the whole name, so the
-            // later `-1-` file of one second still beats the bare one.
-            let key = |entry: &std::fs::DirEntry| {
-                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-                (modified, entry.file_name())
-            };
-            key(a).cmp(&key(b))
-        })
-        .map(|entry| entry.path())
+        .collect();
+    // Newest first, by the same key a restore has always used: the modification time, ties falling
+    // back to the whole name so the later `-1-` file of one second still beats the bare one.
+    candidates.sort_by(|a, b| {
+        let key = |entry: &std::fs::DirEntry| {
+            let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+            (modified, entry.file_name())
+        };
+        key(b).cmp(&key(a))
+    });
+    let mut damaged = None;
+    for entry in candidates {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(bytes) = std::fs::read(&path) else {
+            damaged.get_or_insert_with(|| format!("{name}: the backup could not be read"));
+            continue;
+        };
+        match sortlens_catalog::backup::read(&bytes) {
+            Ok(_) => return Ok(Some(path)),
+            Err(error) => {
+                damaged.get_or_insert_with(|| format!("{name}: {error}"));
+            }
+        }
+    }
+    match damaged {
+        Some(message) => Err(message),
+        None => Ok(None),
+    }
 }
 
 /// Unpack one backup into a new folder beside it.
@@ -181,7 +207,72 @@ mod tests {
         assert_ne!(first.path, second.path, "a second backup never replaces the first");
         assert_eq!(std::fs::read(&first.path).expect("first still reads"), first_bytes);
         assert!(first.files >= 1 && second.files >= 1);
-        assert_eq!(latest(&documents), Some(second.path));
+        assert_eq!(latest(&documents).expect("read"), Some(second.path));
+    }
+
+    /// Rewrite one archive's first carried file so its CRC32 no longer matches, as a truncated
+    /// copy or a hand-edited file would.
+    fn damage(path: &Path) {
+        let bytes = std::fs::read(path).expect("an archive to damage");
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).expect("the archive is json");
+        let text = value["files"][0]["text"].as_str().expect("one carried file").to_string();
+        value["files"][0]["text"] = serde_json::Value::String(format!("{text} "));
+        std::fs::write(path, serde_json::to_vec_pretty(&value).expect("encode")).expect("write");
+    }
+
+    #[test]
+    fn a_damaged_newest_backup_does_not_hide_the_older_verified_one() {
+        let fixture = Fixture::new("phone-latest-verified");
+        fixture.jpeg("photos/trip.jpg", [20, 90, 150], 48, 48);
+        let documents = fixture.root().join("Documents");
+        let mut engine = Engine::open(fixture.root().join("library")).expect("library opens");
+        scan(&mut engine, &fixture.root().join("photos"));
+        let first = export(&mut engine, &documents).expect("first backup");
+        let second = export(&mut engine, &documents).expect("second backup");
+        assert_ne!(first.path, second.path, "two backups");
+        damage(&second.path);
+
+        // The newest archive cannot be read, so the restore takes the older one that verifies
+        // rather than refusing a person the backup the folder still holds.
+        let source = latest(&documents).expect("the folder is read").expect("a backup to restore");
+        assert_eq!(source, first.path, "the newest archive that verifies, not the newest on disk");
+        let restored = restore(&source, &documents).expect("the verified backup restores");
+        let opened = Engine::open(&restored.directory).expect("the restored library opens");
+        assert_eq!(opened.count(&Filter::default()), 1, "the older backup's library came back");
+        assert!(second.path.exists(), "a damaged archive is left where the person put it");
+    }
+
+    #[test]
+    fn a_folder_whose_only_backup_is_damaged_names_it_and_unpacks_nothing() {
+        let fixture = Fixture::new("phone-damaged-only");
+        fixture.jpeg("photos/trip.jpg", [20, 90, 150], 48, 48);
+        let documents = fixture.root().join("Documents");
+        let mut engine = Engine::open(fixture.root().join("library")).expect("library opens");
+        scan(&mut engine, &fixture.root().join("photos"));
+        let only = export(&mut engine, &documents).expect("backup");
+        damage(&only.path);
+
+        let error = latest(&documents).expect_err("no backup verifies");
+        assert!(
+            error.to_string().contains("checksum") || error.to_string().contains("Sortlens backup"),
+            "the sentence names why: {error}"
+        );
+        let restored: Vec<String> = std::fs::read_dir(&documents)
+            .expect("the folder lists")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("Restored "))
+            .collect();
+        assert!(restored.is_empty(), "nothing was unpacked: {restored:?}");
+    }
+
+    #[test]
+    fn a_folder_with_no_backup_at_all_is_not_an_error() {
+        let fixture = Fixture::new("phone-no-backup");
+        let documents = fixture.root().join("Documents");
+        assert_eq!(latest(&documents).expect("an absent folder is quiet"), None);
+        std::fs::create_dir_all(&documents).expect("the folder exists");
+        assert_eq!(latest(&documents).expect("an empty folder is quiet"), None);
     }
 
     #[test]
@@ -196,7 +287,7 @@ mod tests {
         export(&mut engine, &documents).expect("backup");
 
         engine.rate(&[id], 1).expect("change after the backup");
-        let source = latest(&documents).expect("a backup to restore");
+        let source = latest(&documents).expect("read").expect("a backup to restore");
         let restored = restore(&source, &documents).expect("restore");
 
         assert!(restored.directory.starts_with(&documents));

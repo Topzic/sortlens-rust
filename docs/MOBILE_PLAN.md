@@ -3577,7 +3577,50 @@ this doc and `docs/ROADMAP.md`.
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's Library names the folders on a volume that is gone).** The finding is read
+**Latest (2026-12-04, the phone's restore takes the newest backup that verifies).** The finding is read from
+`apps/sortlens-mobile/src/backup.rs`, not inferred: `latest` listed the phone's folder and answered the newest
+`…-sortlens-library.backup` by modification time (ties falling back to the whole name) without reading it, and the
+host handed that path straight to `Engine::import_backup`. The archive's CRC32 exists for exactly this folder — the
+one the Files app writes into on iOS — so a truncated or hand-edited copy was chosen, `import_backup` refused it
+after reading, and a person whose phone held an older archive that still verified was answered nothing at all; the
+page's own sentence promised "The newest backup is restored into a new folder beside it". `latest` now returns
+`Result<Option<PathBuf>, String>`: it orders the folder's archives newest first on the same (modified, name) key,
+reads each through `sortlens_catalog::backup::read` — the format's schema and every file's CRC32, checked before
+anything is unpacked — and answers the newest one that verifies. An archive that fails is skipped and left where
+the person put it, so a damaged newest file no longer hides an older good one; a folder whose every archive is
+damaged answers the newest failure as a sentence naming the file instead of `None`, whose old reading was "no
+backup"; an absent or empty folder is still `Ok(None)`. The host's `restore_library`
+(`apps/sortlens-mobile/src/lib.rs`) matches the three answers: the verified source restores into a fresh
+`Restored <stamp>` folder as before, no archive keeps the existing "No backup file is in the phone's backup
+folder." sentence, and a damaged one is its own sentence rather than a second silent empty folder. The Backup
+page's note (`crates/ui/src/shell.rs`) now says "The newest backup that verifies is restored into a new folder
+beside it; the open library is not touched.", and that row changed in all six catalogues. Red first, and really
+against the old answer: with the newest-on-disk body in place the new tests failed with
+`left: "…/Documents/1796349664-1-sortlens-library.backup", right:
+"…/Documents/1796349664-sortlens-library.backup"` (`a_damaged_newest_backup_does_not_hide_the_older_verified_one`
+was handed the damaged newest archive) and with `no backup verifies: Some("…/Documents/1796349664-sortlens-library
+.backup")` (`a_folder_whose_only_backup_is_damaged_names_it_and_unpacks_nothing` was handed a file it must name,
+not restore); both pass now, and the folder with no archive stays quiet. Tests: those two plus
+`a_folder_with_no_backup_at_all_is_not_an_error`, with the existing
+`a_backup_is_a_new_file_each_time_in_the_phones_folder` and
+`a_restore_unpacks_beside_the_library_and_leaves_the_open_catalog_alone` re-pointed at the new answer. Known
+deviations and limits: a restore still unpacks beside the archive and the phone still cannot open the restored
+library from inside the app — the page names the folder and the person has no picker — so the restore path's last
+step (opening the restored folder as the phone's library, without writing the open catalog) is the next slice;
+the host's refusal sentence is the format's own words rather than a catalogue row, the same as the engine errors
+the Settings page already paints; and the Files/Documents round trip on a real iPhone remains the on-device
+acceptance's, not this host test's. Gates this tick: all 403 `sortlens-ui` unit tests, all 117
+`sortlens-mobile` unit tests, `cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`,
+`cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot`.
+Not run: `cargo xtask deny` (this Mac's advisory cache recreates AppleDouble `._RUSTSEC-…` files and cargo deny
+fails to parse the database) and an on-device pass (both physical iPhones report `unavailable`). Files:
+`apps/sortlens-mobile/src/backup.rs`, `apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`, the six
+`crates/ui/src/i18n/*.tsv` catalogues, this doc, `docs/ROADMAP.md` and `CHECKPOINT.md`. Next: the phone-side
+restore path's last step — opening the folder a verified restore just unpacked as the phone's library, without
+writing the open catalog and keeping the previous one as its own rollback folder — or M10's on-device acceptance
+when a phone is available.
+
+**Previous (2026-12-03, the phone's Library names the folders on a volume that is gone).** The finding is read
 from the handoff, not inferred: `ios-app/app/(tabs)/index.tsx` wraps the Library tab's `ZoomBar` in a
 `styles.zoomWrap` view (418) and paints, above it and inside that wrap, the handoff's offline-folder banner
 only while `offlineFolderCount > 0` (419): a `styles.offlineBanner` row — 12/10 padding, an 8-point gap, a

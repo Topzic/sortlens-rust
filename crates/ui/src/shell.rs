@@ -19391,7 +19391,7 @@ fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
         }
         ui.label(
             RichText::new(tl!(
-                "The newest backup is restored into a new folder beside it; the open library is not touched."
+                "The newest backup that verifies is restored into a new folder beside it; the open library is not touched."
             ))
             .size(10.5)
             .color(t.text_faint),

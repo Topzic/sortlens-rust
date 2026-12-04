@@ -1,5 +1,49 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-fourteenth) — the phone's restore takes the newest backup that verifies
+
+- **Why.** The phone's `backup::latest` (`apps/sortlens-mobile/src/backup.rs`) listed the folder and answered the
+newest `…-sortlens-library.backup` by modification time — ties falling back to the whole name — without reading
+it, and the host handed that path to `Engine::import_backup`. The archive's CRC32 exists for exactly this folder,
+the one the Files app writes into on iOS, so a truncated or hand-edited copy was chosen and refused only after the
+read; a person whose phone held an older archive that still verified was answered nothing at all, though the page
+promised "The newest backup is restored into a new folder beside it". The plan's tail named this the next step:
+the phone-side restore path for a verified library backup.
+- **What shipped.** `latest` now returns `Result<Option<PathBuf>, String>`. It orders the folder's archives
+newest first on the same `(modified, name)` key, reads each through `sortlens_catalog::backup::read` — the format's
+schema and every file's CRC32, checked before anything is unpacked — and answers the newest one that verifies; an
+archive that fails is skipped and left where the person put it, so a damaged newest file no longer hides an older
+good one. A folder whose every archive is damaged answers the newest failure as a sentence naming the file rather
+than `None` (whose old reading was "no backup"), and an absent or empty folder is still `Ok(None)`. The host's
+`restore_library` (`apps/sortlens-mobile/src/lib.rs`) matches the three answers: the verified source restores into a
+fresh `Restored <stamp>` folder, no archive keeps the existing "No backup file is in the phone's backup folder."
+sentence, and a damaged one is its own sentence. The Backup page's note (`crates/ui/src/shell.rs`) says "The
+newest backup that verifies is restored into a new folder beside it; the open library is not touched.", and that
+row changed in all six catalogues.
+- **Fail-then-pass.** Red first against the real old answer: with the newest-on-disk body in place,
+`a_damaged_newest_backup_does_not_hide_the_older_verified_one` was handed the damaged newest archive
+(`left: "…/Documents/1796349664-1-sortlens-library.backup"`, the older verified one) and
+`a_folder_whose_only_backup_is_damaged_names_it_and_unpacks_nothing` was handed a file it must name, not restore
+(`no backup verifies: Some("…/Documents/1796349664-sortlens-library.backup")`); both pass now, and
+`a_folder_with_no_backup_at_all_is_not_an_error` pins the quiet absent and empty folders. The existing
+`a_backup_is_a_new_file_each_time_in_the_phones_folder` and
+`a_restore_unpacks_beside_the_library_and_leaves_the_open_catalog_alone` re-pointed at the new answer and stay
+green.
+- **Gates.** `cargo test -p sortlens-ui --lib` (403), `cargo test -p sortlens-mobile --lib` (117),
+`cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the
+full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot` (exit 0). Not run: `cargo xtask deny` (the
+known AppleDouble advisory-cache parse failure on this machine), `cargo xtask screenshots` (the known font-gap
+baseline; this slice paints no new scene) and the on-device pass (both physical iPhones report `unavailable`).
+- **Known deviations.** A restore still unpacks beside the archive and the phone still cannot open the restored
+library from inside the app: the page names the folder the person has no picker for. The host's refusal sentence
+is the catalog format's own words rather than a catalogue row, the same as the engine errors the Settings page
+already paints.
+- **Files.** `apps/sortlens-mobile/src/backup.rs`, `apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`,
+the six `crates/ui/src/i18n/*.tsv` catalogues, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+- **Next.** The phone-side restore path's last step: opening the folder a verified restore just unpacked as the
+phone's library, without writing the open catalog and keeping the previous one as its own rollback folder — or
+M10's independently observed on-device acceptance when a phone is available.
+
 ## 2026-12-03 (two-hundred-and-thirteenth) — the phone's Albums page heads the handoff's `People & Places` section
 
 - **Why.** The handoff's `ios-app/app/(tabs)/albums.tsx` (543–557) puts a `People & Places` heading between

@@ -735,9 +735,18 @@ impl App {
     /// Unpack the newest backup into a folder of its own; the open library is not written.
     fn restore_library(&mut self) {
         let folder = backup::folder(&self.data_dir);
-        let Some(source) = backup::latest(&folder) else {
-            self.ui.notice(i18n::tr("No backup file is in the phone's backup folder."));
-            return;
+        // The folder's newest archive is read and checked before anything is offered: a damaged
+        // file is a sentence, and an older backup that verifies is still a backup.
+        let source = match backup::latest(&folder) {
+            Ok(Some(source)) => source,
+            Ok(None) => {
+                self.ui.notice(i18n::tr("No backup file is in the phone's backup folder."));
+                return;
+            }
+            Err(error) => {
+                self.ui.notice(error);
+                return;
+            }
         };
         match backup::restore(&source, &folder) {
             Ok(report) => {

@@ -2249,6 +2249,27 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**The phone's restore takes the newest backup that verifies (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
+`latest` ordered the phone's folder by modification time and handed the newest name to `Engine::import_backup`
+without reading it, so a truncated or hand-edited copy — the archive CRC32's whole purpose — was chosen and refused
+after the read, and an older archive that still verified went unreachable. `latest` now returns
+`Result<Option<PathBuf>, String>`, orders the folder's archives newest first on the same (modified, name) key,
+reads each through `sortlens_catalog::backup::read` (schema and every file's CRC32) before anything is unpacked,
+answers the newest archive that verifies, skips a damaged one and leaves it where the person put it, and answers
+the newest damage as a sentence naming the file when every archive is damaged; an absent or empty folder is still
+`Ok(None)`. The host's `restore_library` (`apps/sortlens-mobile/src/lib.rs`) matches the three answers, and the
+Backup page's note became "The newest backup that verifies is restored into a new folder beside it; the open
+library is not touched." in `crates/ui/src/shell.rs` and all six catalogues. Red first:
+`a_damaged_newest_backup_does_not_hide_the_older_verified_one` and
+`a_folder_whose_only_backup_is_damaged_names_it_and_unpacks_nothing` failed against the newest-on-disk answer
+(handed the damaged newest path, and `no backup verifies: Some(…)` for the only-archive folder) and pass now.
+Gates: `cargo test -p sortlens-ui --lib` (403), `cargo test -p sortlens-mobile --lib` (117), `cargo clippy -p
+sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask
+ci`, `cargo xtask docs` and `cargo xtask snapshot`. Not run: `cargo xtask deny` (the known AppleDouble
+advisory-cache parse failure on this machine), `cargo xtask screenshots` (the known font-gap baseline; this slice
+paints no new scene) and the on-device pass (both physical iPhones report `unavailable`). Next: opening the folder
+a verified restore just unpacked as the phone's library, without writing the open catalog and keeping the previous
+one as its own rollback folder.
 **The phone's Library names the folders on a volume that is gone (2026-12-03):** the handoff wraps the Library
 tab's `ZoomBar` in `styles.zoomWrap` (`(tabs)/index.tsx:418`) and paints above it, only while
 `offlineFolderCount > 0` (419), an `18`-point `cloud-offline-outline` beside `{n} folder(s) offline — some

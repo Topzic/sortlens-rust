@@ -930,7 +930,7 @@
 	Restored {files} file(s) into {folder}	已將 {files} 個檔案還原到 {folder}
 	No backup file is in the phone's backup folder.	備份資料夾中沒有備份檔案。
 	The backup is written to the phone's own backup folder.	備份會寫入手機自己的備份資料夾。
-	The newest backup is restored into a new folder beside it; the open library is not touched.	最新的備份會還原到旁邊的新資料夾；目前開啟的圖庫不受影響。
+	The newest backup that verifies is restored into a new folder beside it; the open library is not touched.	最新的備份通過檢查後，會還原到旁邊的新資料夾；目前開啟的圖庫不受影響。
 	Serving the library — the pairing code is in Settings → Sync & devices	正在提供圖庫 — 配對碼位於設定 → 同步與裝置
 	The server is stopped; the library's write lock is free again	伺服器已停止；圖庫的寫入鎖定已再次釋放
 	The device's token is removed; it cannot call this library any more	已移除裝置權杖；該裝置無法再呼叫此圖庫
