@@ -20478,9 +20478,22 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     // The model downloader (SL-F02) and the update check (SL-I10) are the same on both screens.
     // Serving the library (SL-J01/J09) is the desktop's half of the phone link; the phone's half is
     // to pair and send, and its host does not serve, so each width gets only its own section.
-    ai_models_section(ui, t, engine, actions);
+    //
+    // Each paints in a scope of its own, under an id fixed to the section rather than to its place
+    // in the tree. The body is one long `Ui`, and egui numbers a widget after the widgets painted
+    // before it: the model rows arrive from a worker, and `Check now` appears the moment consent
+    // flips, so a row landing renumbers every control below it and egui drops a press whose release
+    // comes after the landing — the switch that was pressed no longer exists under that id.
+    // `push_id` would seed the scope from the parent's widget count too, so `scope_id` fixes it.
+    ui.scope_builder(
+        egui::UiBuilder::new().scope_id(egui::Id::unique("sortlens.settings_ai_models")),
+        |ui| ai_models_section(ui, t, engine, actions),
+    );
     ui.separator();
-    updates_section(ui, t, engine, actions);
+    ui.scope_builder(
+        egui::UiBuilder::new().scope_id(egui::Id::unique("sortlens.settings_updates")),
+        |ui| updates_section(ui, t, engine, actions),
+    );
     if state.narrow {
         ui.separator();
         send_section(ui, state, t, actions);
@@ -35896,6 +35909,75 @@ mod tests {
             !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
                 if text.galley.text() == "Check now")),
             "the button is gone with the consent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The settings body is one long `Ui`, so a control's identity comes from how many widgets were
+    /// painted before it. The AI section's model rows arrive from a worker, and the host may learn
+    /// the phone's appearance at any moment: when a row lands between the press and the release, the
+    /// switch below it is renumbered and egui drops the release — the click does nothing. A switch
+    /// must keep its identity while the body around it grows, or a person's click is silently lost
+    /// whenever a row's answer happens to land under their finger.
+    #[test]
+    fn a_settings_switch_keeps_its_identity_when_a_row_lands_above_it() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-switch-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine_cell = std::cell::RefCell::new(Engine::open(&dir).expect("open"));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let frame = |state: &mut UiState, mut input: egui::RawInput| {
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1600.0)));
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_dialog(ui, state, &tokens, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let click = |at: egui::Pos2, pressed: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1600.0))),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+
+        // Let the worker's rows land and the dialog settle, then aim where the last frame painted.
+        let mut at = None;
+        for _ in 0..8 {
+            let output = frame(&mut state, egui::RawInput::default());
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text().starts_with("Check for updates")
+                {
+                    at = Some(text.galley.rect.translate(text.pos.to_vec2()).center());
+                }
+            }
+        }
+        let at = at.expect("the consent switch was painted");
+
+        // Press the switch, then let a row the host sends land above it while the button is down.
+        frame(&mut state, click(at, true));
+        state.system_appearance = true;
+        frame(&mut state, click(at, false));
+        assert!(
+            engine_cell.borrow().update_consent(),
+            "the release reached the switch it was pressed on"
+        );
+        assert!(
+            actions_cell.borrow().iter().any(|action| action == &Action::SetUpdateConsent(true)),
+            "and asked the host to persist it"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

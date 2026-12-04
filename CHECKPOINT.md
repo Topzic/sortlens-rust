@@ -1,5 +1,35 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-nineteenth) — a settings switch keeps its id while a worker's row lands above it
+
+- **Slice.** Main's CI, not an SL-J11 phase: run `47406102416` at `97d3e6c` failed `ci (windows-latest)`
+  on `the_updates_settings_section_gates_the_check_behind_consent`, and the loop's STEP 1 says a red main
+  is the slice. This Mac passed the same test, so the work was to find what Windows has that the Mac does
+  not, rather than to loosen the click.
+- **Cause.** egui numbers a widget's id after the widgets painted before it in the same `Ui`. The settings
+  body is one `Ui`, and `ai_models_section`'s model rows arrive from a worker after the dialog first
+  paints, so their landing renumbers every control below them — the Updates switch among them. A press lands
+  with one id and the release checks another; `interaction::interact` clears `potential_click_id` and the
+  click is dropped. On the slower Windows runner the worker's answer can land between the two frames; on
+  this Mac it lands before the switch's first paint, which is why only Windows failed.
+- **Fix.** `settings_body` paints the AI and Updates sections inside `UiBuilder::scope_id(...)` scopes keyed
+  to `egui::Id::unique("sortlens.settings_ai_models")` / `"sortlens.settings_updates"`, so their controls'
+  identities no longer depend on what is painted above them. `push_id` was not enough — its scope id is
+  seeded from the parent's widget count — which the new test caught before the explicit id went in.
+- **Fail-then-pass.** `a_settings_switch_keeps_its_identity_when_a_row_lands_above_it` presses the Updates
+  switch, adds the phone-appearance row above it while the button is down (the same renumbering the worker's
+  rows cause, on a schedule the test can control), releases, and asserts the switch flipped. It failed with
+  the fix absent (the release was dropped and the switch stayed off) and passes with it.
+- **Gates.** `cargo test -p sortlens-ui --lib` (405), `cargo clippy -p sortlens-ui --all-targets -- -D
+  warnings`, `cargo fmt --check -p sortlens-ui`, the full `cargo xtask ci` (exit 0), `cargo xtask
+  snapshot` (every golden unchanged) and `cargo xtask mobile ios` (the iOS target checks). Not run: the
+  Android half of `cargo xtask mobile` (this machine has no NDK — `aarch64-linux-android-clang` is absent,
+  so the runner checks that target), `cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap
+  baseline; no paint changed) and the on-device pass.
+- **Files.** `crates/ui/src/shell.rs`, `docs/MOBILE_PLAN.md`, `CHECKPOINT.md`.
+- **Next.** Unchanged: SL-J11 phase 2's host `SourceManager` (open the active source's catalog at launch and
+  swap engines without writing the other), then phase 3's onboarding question and switcher. The
+  `deployment.rs:138` discovery-port flake from the previous run was not reproduced and is left alone.
 ## 2026-12-04 (two-hundred-and-eighteenth) — the phone's settings learn which library it reads
 
 - **Why.** SL-J11 runs the phone's whole shell on either this phone's library or the paired desktop's,

@@ -3745,6 +3745,40 @@ the rest of phase 2 — a host `SourceManager` that opens the active
 source's catalog at launch and swaps engines without writing the other (the `backup::reopen`
 pattern) — then phase 3's onboarding question and switcher.
 
+**Progress (2026-12-04, main's red CI: a settings switch keeps its identity while a row lands above it).**
+No SL-J11 phase advanced this tick: CI on `main` was red at `97d3e6c` (run 47406102416, `ci
+(windows-latest)`), and this loop's rule is that fixing it is the slice. The failing test is
+`the_updates_settings_section_gates_the_check_behind_consent`, which clicks the consent switch
+through the real widget: it passes on this Mac and failed there with "the click reached the
+engine". The cause is identity, not coordinates. The settings body is one long `Ui`, and egui
+numbers a widget's id after the widgets painted before it; the AI section's model rows arrive from
+a worker, so their landing renumbers every control below them. A press before that landing and a
+release after it name two different ids, and `interaction::interact` drops the click because the
+switch that was pressed no longer exists under that id. On the Windows runner the worker's answer
+can land inside the click's press/release gap; on this Mac it lands before the switch is first
+painted, which is why the test never failed here. `settings_body` now paints the AI and update
+sections in scopes whose ids are fixed to the sections (`UiBuilder::scope_id` with
+`egui::Id::unique("sortlens.settings_ai_models")` and `"sortlens.settings_updates"`), not to their
+place in the tree; `push_id` would still seed the scope from the parent's widget count and keep
+the bug. A control below a row that arrives late — the AI rows, `Check now`, the phone-appearance
+row — now keeps its identity, so a click that straddles the landing is kept. Files:
+`crates/ui/src/shell.rs` and this section; `docs/ROADMAP.md` needed no change, its SL-J11.2 row
+already reads part-landed. Fail-then-pass: `a_settings_switch_keeps_its_identity_when_a_row_lands_above_it`
+was red on the same click — with the row added while the button was down the release was dropped
+and the switch stayed off ("the release reached the switch it was pressed on") — and is green now.
+Gates: `cargo test -p sortlens-ui --lib` (405 passed), `cargo clippy -p sortlens-ui --all-targets
+-- -D warnings`, `cargo fmt --check -p sortlens-ui`, the full `cargo xtask ci` (exit 0),
+`cargo xtask snapshot` (every golden unchanged) and `cargo xtask mobile ios` (the iOS target
+checks). Not run: the Android half of `cargo xtask mobile` — this machine has no NDK
+(`aarch64-linux-android-clang` is absent), so CI's runner is the Android check — and
+`cargo xtask screenshots` (the known `CRAFT_FONTS_DIR` font-gap baseline; no paint changed). Not
+touched: `an_announcing_start_is_heard_with_its_name_and_served_port`
+(`apps/sortlens-server/tests/deployment.rs:138`) failed in the run before this one because the
+discovery UDP port was in use; it is a different flake, and it did not reproduce here. Next:
+unchanged — the rest of phase 2, a host `SourceManager` that opens the active source's catalog at
+launch and swaps engines without writing the other, then phase 3's onboarding question and
+switcher.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
