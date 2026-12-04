@@ -58,7 +58,8 @@ So the recreation is a **behavioural** port, not a code port:
 ## 3. Non-goals (v1)
 
 - RAW *development* (tone curves, masks, healing, export rendering) — that is LightCraft.
-- Cloud sync, accounts, telemetry, subscriptions.
+- Third-party cloud sync, accounts, telemetry and subscriptions. The optional server is the owner's
+  own computer, paired over pinned TLS on their network, not a hosted service (D8, SL-J11).
 - Any web or browser application, hosted or served, and any wasm build. Sortlens ships as native apps
   only: desktop, CLI, and the phone app (`apps/sortlens-mobile`). Agents must not build one.
 - Windows/macOS code-signing infrastructure beyond a documented, scripted release.
@@ -77,7 +78,7 @@ So the recreation is a **behavioural** port, not a code port:
 | D5 | XMP sidecars on by default for rating/label/tags | Interop is the reason people trust the tool |
 | D6 | AI is optional, `tract`-based, model store with sha256 | Pure Rust, offline, auditable |
 | D7 | Map is offline by default; tiles opt-in, OpenFreeMap online styles separately opt-in | The product promise is "nothing leaves your machine"; the online map is a map-only, consent-gated exception drawn in-process by MapLibre |
-| D8 | Phones run a native Rust app (`sortlens-mobile`) over the same engine and UI; the optional local server is how a phone and a desktop share a library | No handwritten JS or Swift/Kotlin UI; one UI to maintain. Reverses the earlier wasm-client decision (2026-11-24) |
+| D8 | Phones run a native Rust app (`sortlens-mobile`) over the same engine and UI; the optional local server is how a phone and a desktop share a library | No handwritten JS or Swift/Kotlin UI; one UI to maintain. Reverses the earlier wasm-client decision (2026-11-24). Extended 2026-12-04 by SL-J11: the phone's source is an explicit choice — `Phone`, `Server` or `Both` — one active at a time, and "the server" is the owner's own computer, never a hosted service (see `docs/MOBILE_PLAN.md`, "Library sources (SL-J11)") |
 | D9 | Product name **Sortlens**; crates `sortlens-*`; id `app.sortlens.desktop` | The owner's existing brand; ArtCraft-style internals |
 | D10 | Licence MIT OR Apache-2.0 (pending owner confirmation) | Matches the suite and every dependency |
 

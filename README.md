@@ -12,8 +12,9 @@
 
 Sortlens is a local-first photo culling and library tool for photographers who come back from a
 shoot with thousands of frames. Rate, flag, tag, group and cull at speed; every decision is
-staged, reversible and written where other tools can read it. No account, no cloud, no
-telemetry, no subscription.
+staged, reversible and written where other tools can read it. No account, no third-party
+cloud, no telemetry, no subscription — and, optionally, your own computer as the library's server
+(SL-J11, below).
 
 This repository is the **Rust recreation** of Sortlens (v0.11.0), built as a sibling of the
 ArtCraft Craft Apps: native on macOS, Windows and Linux, in the same visual and interaction
@@ -32,13 +33,19 @@ scripts and AI agents.
 > diagnostics bundle that redacts your paths, and an MCP server — all driven by one command registry
 > that the window, the CLI and an agent share.
 >
-> One buildable row stays open in `docs/ROADMAP.md`: **SL-J10**, the phone app's remaining half. The
-> interface language closed on 2026-11-26, with a whole-source audit that fails on any hand-spelled
-> paint, notice or dialog literal. **SL-J10** is the phone app's remaining half: the crate, the phone layout, pairing and a signed APK are in; a run on a device,
-> the iOS Photos library, an `.ipa`, a Play bundle and a persistent release key are not. The
-> "Deliberately absent from M10" table holds only work that needs something outside the repository (an
-> Apple signing identity, installer toolchains, a screen-reader session, a chosen palette with a
-> redistribution licence, the owner's 1.0 tag). The backlog holds what is buildable but outside that
+> Two buildable rows stay open in `docs/ROADMAP.md`: **SL-J10**, the phone app's remaining half, and
+> **SL-J11**, the phone's library source. The interface language closed on 2026-11-26, with a
+> whole-source audit that fails on any hand-spelled paint, notice or dialog literal. **SL-J10** is the
+> phone app's remaining half: the crate, the phone layout, pairing and a signed APK are in; a run on a
+> device, the iOS Photos library, an `.ipa`, a Play bundle and a persistent release key are not.
+> **SL-J11** makes the source a choice rather than a fact: the phone's whole shell runs on either its
+> own library or the owner's computer, picked in onboarding and switchable in Settings, with `Both`
+> meaning both configured and one active at a time. Its phases, the design record and what is honestly
+> still missing are in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section; the computer it
+> reads is the same paired, pinned-TLS one, never a hosted service. The "Deliberately absent from M10"
+> table holds only work that needs something outside the repository (an Apple signing identity,
+> installer toolchains, a screen-reader session, a chosen palette with a redistribution licence, the
+> owner's 1.0 tag). The backlog holds what is buildable but outside that
 > plan, and `docs/PERF.md` lists the budgets this machine cannot measure. Every bottom-bar destination
 > opens today.
 

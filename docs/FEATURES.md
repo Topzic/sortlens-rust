@@ -365,7 +365,11 @@ whose approval flow, undo record and audit entry do not already exist.
 ## J. Profiles and remote access
 
 Sortlens' phone story is: a Mac hosts the library, the iPhone connects over Tailscale, lists
-folders/collections, creates albums, uploads photos, and can keep or remove the local copy.
+folders/collections, creates albums, uploads photos, and can keep or remove the local copy. Since
+2026-12-04 the story also has a source choice (SL-J11): either the phone's own library or that Mac's
+can be the library the *whole* shell reads, chosen in onboarding and switchable later, with `Both`
+meaning both configured and one active at a time — never a silently merged timeline, and never a
+hosted service.
 
 | ID | Feature | Evidence | Behaviour | Rust approach | Pri | Phase |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -379,6 +383,7 @@ folders/collections, creates albums, uploads photos, and can keep or remove the 
 | SL-J08 | Remote rescan | [I] | Host rescans on demand | `library.rescan` on the shipped allow-list under `annotate` (Phase 4 item 3, 2026-11-24) | P2 | M9 |
 | SL-J09 | No cloud, VPN-friendly | [D] | Works over an existing VPN | Loopback default, `--bind lan` explicit and pinned-TLS by default, allow-list over the registry — shipped 2026-11-24 (Phase 4 item 3); the LAN default moved to TLS on 2026-12-01 | P2 | M9 |
 | SL-J10 | Phone app | [I] | Install Sortlens on a phone or tablet | `apps/sortlens-mobile`: the same engine and shell as the desktop, native on Android and iOS (see SL-J02) | P2 | M9 |
+| SL-J11 | Library source choice | [D] | The shell runs on the phone's library or the owner's computer, chosen in onboarding and switchable in Settings; `Both` is both configured, one active at a time | Planned, not shipped: the audit and the design decision (a mirror catalog in its own data dir, reusing `Engine`; writes through the allow-list and `pending.rs`) are `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section, and the phases are `docs/ROADMAP.md`'s SL-J11.x rows | P2 | M9 |
 
 Note: Sortlens integrates a specific VPN product. We implement "reachable over the network
 the user already has" (LAN, or any VPN/overlay they run) and never bundle or configure a

@@ -166,6 +166,32 @@ Sidecars are on by default (`Settings > Library > Write sidecars`).
 - It does not phone home. Update checks are opt-in and are the only network request in a default
   install.
 
+## Remote library sources (SL-J11; planned)
+
+Normative contracts for the phone shell reading the owner's computer as its library. They are
+**planned by SL-J11's phases 4–6** and nothing here is claimed to work until those phases land; the
+plan and its evidence live in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
+
+- **One active source, never a merged identity.** `Phone`, `Server` or `Both` is a stored choice;
+  `Both` keeps both configured and switches which one is read. Photographs from two libraries are
+  never interleaved into one timeline without a source badge and content-hash identity, and a
+  server's rows are never treated as local files.
+- **Remote cull is staged only.** Staging a reject writes nothing on the server. Apply sends the
+  staged decisions through the allow-list's cull scope; deleting originals on the server needs its
+  own scope, an in-app confirmation naming the count and the destination, an audit entry and an undo
+  receipt. "Remove from the phone after upload" keeps SL-J05's per-file re-check, so a file whose
+  identity moved is refused rather than removed.
+- **Conflicts are refused, not overwritten.** A write applies optimistically against the revision it
+  read and reconciles on `StaleRevision`: the stale write is held and re-read, and nothing is
+  silently retargeted at a photograph whose server revision has moved.
+- **Uploads dedupe on content identity.** A resumable upload is verified by size and SHA-256 before
+  it is published; an item the server already holds is linked rather than copied, and the keep-or-remove
+  decision rides on the item, so an interrupted transfer that resumes still lands with the right
+  answer.
+- **Offline reads are labeled as such.** Without a verified connection the shell reads the last
+  mirror and says how old it is; queued writes wait in `pending.rs`. No screen claims the computer is
+  reachable, and no plaintext fallback is offered off loopback.
+
 ## Memories
 
 "On this day" and its siblings are **derived**, never stored: the same library and the same day

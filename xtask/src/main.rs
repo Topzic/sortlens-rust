@@ -924,6 +924,33 @@ fn docs() -> Result<(), String> {
         problems.push(format!("docs/PLAN.md §12 never says {range}"));
     }
 
+    // SL-J11 lets the phone's whole shell run on the phone's own library or on the owner's computer.
+    // That changes promises that live in these documents, so each one names the plan item that
+    // governs the change: a later edit that deletes the cross-reference is the sweep coming undone.
+    // README.md is also checked for the sentence the change retires, because the product's first
+    // paragraph is where it was made.
+    for path in [
+        "README.md",
+        "docs/PLAN.md",
+        "docs/ARCHITECTURE.md",
+        "docs/UX.md",
+        "docs/FEATURES.md",
+        "docs/BEHAVIOUR.md",
+        "docs/RELEASE.md",
+        "docs/USER_TESTING.md",
+        "docs/scheduled_prompts/sortlens-continue-loop.md",
+    ] {
+        let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+        if !text.contains("SL-J11") {
+            problems.push(format!(
+                "{path} does not name SL-J11, the plan item that changes the phone's library source"
+            ));
+        }
+    }
+    if readme.contains("No account, no cloud") {
+        problems.push("README.md still says \"No account, no cloud\", which SL-J11's optional own computer makes untrue".to_string());
+    }
+
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
         let path = entry.map_err(|error| format!("crates: {error}"))?.path();

@@ -1043,6 +1043,17 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   bottom bar's tray keeps every control on screen (docs/UX.md §2). Not yet done: trimming the embedded font
   set for a phone binary, and the iOS Photos library (until then iOS reads the Files-visible Documents
   folder).
+- **Library sources (SL-J11, planned): the phone's shell runs on one active source.** `Phone`,
+  `Server` or `Both` in `apps/sortlens-mobile/src/prefs.rs`, chosen in onboarding and switchable in
+  Settings; `Both` keeps both configured with one active at a time and their caches apart, so no
+  identity is ever silently merged. The Server source is a **mirror catalog** in its own data dir,
+  filled from `library.snapshot` over the same paired, pinned-TLS link and opened with the same
+  `Engine`, so the grid, filters, search, keywords, collections, cull and viewer never learn which
+  library they read; writes leave through the allow-list's annotate and cull scopes and `pending.rs`,
+  reconciled on `StaleRevision`. The host swaps engines the way `backup::reopen` swaps a restored
+  library — open and verify before adopting — and the mirror is never scanned, watched or treated as a
+  root. The audit, the rejected UI data-provider alternative and the phase queue are
+  `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
 - `Catalog::open_memory`, `Engine::open_memory` and `library.snapshot` (shipped 2026-11-24): a catalog
   opened from snapshot JSON alone — no directory, log or lock — with the same undo, redo and
   stale-revision rules as the disk catalog. The device protocol lives in `sortlens_remote::client`: pairing,
@@ -1088,7 +1099,9 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
 - Proven by the two-process loopback harness in `apps/sortlens-server/tests/loopback.rs`: a real server
   process against a real scanned library, pairing through `/pair`, reads and writes through `/api`, an
   upload that dies mid-transfer and resumes, and a token that survives a server restart.
-- No cloud service, no account server, no telemetry. If a user wants to reach their desktop
+- No third-party cloud service, no account server, no telemetry. The optional server is the owner's
+  own computer, and SL-J11 is the plan that makes it selectable as the phone's library source. If a
+  user wants to reach their desktop
   from outside, they use whatever VPN/overlay they already run; we document the requirement
   and never configure a third-party product.
 

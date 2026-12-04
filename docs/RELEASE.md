@@ -88,6 +88,14 @@ phases"), and the list shrinks as those rows are ticked.
  and no device verification yet — `cargo xtask mobile`
   checks both targets on CI's runners, and running them on hardware waits for a machine with the NDK,
   Xcode and the iOS Photos framework. See §10 of `docs/ARCHITECTURE.md`.
+- **The phone's library source is still the phone's own.** SL-J11 (newly planned here, 2026-12-04)
+  makes the same shell run on either this phone's library or the owner's computer, chosen in
+  onboarding and switchable in Settings, with `Both` meaning both configured and one active at a
+  time. Today the phone reads only its own catalog and the paired desktop is one screen beside it;
+  the whole-shell mirror, the source chip and the remote write path are SL-J11's phases 2–6, not
+  shipped. Phase queue: `docs/ROADMAP.md`'s SL-J11.x rows; design record and limits:
+  `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section. Nothing here weakens the transport
+  rules above: the Server source is the same paired, pinned-TLS, scoped-token link.
 - **No localisation.** The interface is English (Phase 4); the font stack and the keymap already handle the
   symbols the interface draws. Shortcuts *are* rebindable now: Settings → Shortcuts opens the `craft-keymap`
   editor (rebinding, conflict detection, named sets, craft-keymap JSON import and export), and the help and

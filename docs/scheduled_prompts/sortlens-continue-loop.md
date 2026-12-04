@@ -18,6 +18,17 @@ task is recreated with a new lease id, update the "Lease note" at the bottom of
 - **Workspace:** `/Volumes/Expansion/Development/sortlens-rust` (the project root).
 - **Authoritative doc on each tick:** `docs/MOBILE_PLAN.md`.
 
+## Boundary with SL-J11
+
+SL-J11 — the phone's library source: `Phone`, `Server` or `Both`, chosen in onboarding and switchable
+later — is **not** this loop's queue. It has its own contract,
+[`sortlens-sources-loop.md`](sortlens-sources-loop.md), and its own lease; that loop owns the
+`SL-J11.x` rows of `docs/ROADMAP.md` and the "Library sources (SL-J11)" section of
+`docs/MOBILE_PLAN.md`. This loop keeps working SL-J10 and the milestones below. A slice that would
+rewrite the phone's source choice, its mirror catalog or its whole-shell remote read path belongs to
+the other loop; if a tick here needs one of those first, record the dependency and take a
+non-overlapping slice rather than both loops editing the same files.
+
 ## What changed in this revision
 
 The earlier revision landed the commit-and-push rules in this file, but the

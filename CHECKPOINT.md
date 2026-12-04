@@ -1,5 +1,49 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-seventeenth) — the documents say the phone's library is a choice
+
+- **Why.** SL-J11 makes the phone's whole shell run on either the phone's own library or the owner's computer,
+chosen in onboarding and switchable later. Nine documents still stated the opposite as fact: README's "No
+account, no cloud", `docs/PLAN.md`'s "Cloud sync" non-goal, MOBILE_PLAN's decision 2 ("specify whether the
+library is combined after the handoff audit") and its evidence line "the phone does not yet expose a
+remote-server library browser", `docs/ARCHITECTURE.md` §10's "No cloud service", `docs/UX.md`'s silence on
+the source surfaces, `docs/FEATURES.md`'s missing row, `docs/BEHAVIOUR.md`'s missing remote-source
+contracts, and the SL-J10 loop contract, which could pick the same slice because nothing told it not to.
+- **What shipped.** Each of those documents carries a dated 2026-12-04 note in place: README says "no
+third-party cloud" and names the owner's own computer, and its status paragraph now counts SL-J11 as the
+second open buildable row; `docs/PLAN.md` separates third-party cloud from the owner's paired computer in
+its non-goal and extends D8 to the three modes; MOBILE_PLAN amends decision 2, the evidence bullet, the
+security paragraph and the M3/M8/M9 notes; `docs/ARCHITECTURE.md` §10 gains the planned mirror-catalog
+bullet; `docs/UX.md` names the planned onboarding question, Settings → Library source, the header chip with
+its offline state and the upload screen's additions; `docs/FEATURES.md` gains the SL-J11 row;
+`docs/BEHAVIOUR.md` gains a normative remote-source section (staged remote cull only, `StaleRevision`
+conflicts refused rather than overwritten, content-identity upload dedupe, labeled offline reads);
+`docs/RELEASE.md` names the source choice as missing; `docs/USER_TESTING.md` gains UT-J11; and the SL-J10
+contract gains a "Boundary with SL-J11" section that hands this loop's queue to the sources loop.
+`docs/CLI.md` needed no note because the server gains no verb in this feature. The gate grew the check that
+keeps the sweep from being quietly reverted: `cargo xtask docs` now fails when one of those nine documents
+stops naming SL-J11, and when README returns to "No account, no cloud". `docs/ROADMAP.md`'s SL-J11.1 is
+ticked with this evidence and MOBILE_PLAN's SL-J11 section carries the phase-1 progress note.
+- **Fail-then-pass.** With the check added to `xtask/src/main.rs` and the documents untouched, `cargo xtask
+docs` answered `xtask: docs: 10 problem(s)` — "does not name SL-J11, the plan item that changes the phone's
+library source" for README.md, `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/UX.md`, `docs/FEATURES.md`,
+`docs/BEHAVIOUR.md`, `docs/RELEASE.md`, `docs/USER_TESTING.md` and `docs/scheduled_prompts/sortlens-continue-loop.md`,
+plus "README.md still says \"No account, no cloud\", which SL-J11's optional own computer makes untrue". With
+the notes in place the gate answers `xtask docs: ok`.
+- **Gates.** `cargo xtask docs` (red first as above, then ok), `cargo fmt --all -- --check`,
+`cargo clippy -p xtask --all-targets -- -D warnings`, the full `cargo xtask ci` (exit 0: fmt, clippy,
+workspace tests, layers, roots, assets, fonts, version, attribution, a11y, docs, templates and workflows) and
+`cargo xtask snapshot` (every published output unchanged; no scene or catalogue row changed). Not run:
+`cargo xtask screenshots` (no paint changed; the known `CRAFT_FONTS_DIR` font-gap baseline) and
+`cargo xtask mobile` (no phone-facing crate changed).
+- **Next.** Phase 2: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
+`apps/sortlens-mobile/src/prefs.rs`, the migration that reads an old token as `Both` and never resets a
+pairing, per-source data dirs, and a host `SourceManager` that swaps engines without writing the other.
+- **Files.** `xtask/src/main.rs`, `README.md`, `docs/PLAN.md`, `docs/MOBILE_PLAN.md`,
+`docs/ARCHITECTURE.md`, `docs/UX.md`, `docs/FEATURES.md`, `docs/BEHAVIOUR.md`, `docs/RELEASE.md`,
+`docs/USER_TESTING.md`, `docs/scheduled_prompts/sortlens-continue-loop.md`, `docs/ROADMAP.md` and
+`CHECKPOINT.md`.
+
 ## 2026-12-04 (two-hundred-and-sixteenth) — the phone's Backup page reopens the rollback folder as the library
 
 - **Why.** `adopt` in `apps/sortlens-mobile/src/backup.rs` recorded the folder a verified restore replaced, and

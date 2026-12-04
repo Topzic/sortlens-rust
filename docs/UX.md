@@ -97,6 +97,18 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   server's start, live code and device rows — is not painted on a phone, whose host cannot serve, and this
   section is not painted on the desktop.
 
+**Planned 2026-12-04 (SL-J11): the source surfaces.** Three control points join this width, and none
+of them is painted until its phase lands. First run asks **Where are your photos?** with **This
+phone**, **My computer** and **Both**, and **Set up later** falling back to This phone. Settings →
+**Library source** carries the same three, the paired computer's name and connection state, and
+Forget. The canvas header carries a one-line source chip naming the active library and whether the
+computer is reachable, holding the switch between two configured sources; offline it says the
+computer is away and how old the last sync is rather than painting an empty grid, and it never
+implies a connection nobody verified. The upload screen keeps this section's keep-or-remove switch
+and adds per-item progress, a Wi-Fi-only choice and an **On server** badge on photographs the
+computer holds. Every string is a catalogue row in all six catalogues, each control is one
+accessibility element inside the safe area, and the desktop layout does not change.
+
 What the phone still lacks is named in the roadmap's 3b row: a device build and the iOS Photos library. The
 font set a phone build embeds is already trimmed to the shipped languages' scripts (`CRAFT_FONTS_SCRIPTS`,
 applied by `cargo xtask mobile`).
