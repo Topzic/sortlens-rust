@@ -1506,8 +1506,9 @@ mod tests {
     /// and publish jobs are still found, and the slices are the same text as the LF file.
     #[test]
     fn the_release_workflow_reads_with_windows_line_endings() {
-        let shipped = include_str!("../../.github/workflows/release.yml");
-        let (lf_job, lf_attach) = release_workflow_jobs(shipped);
+        // A Windows checkout may already hold CRLF, so settle on LF before building the CRLF copy.
+        let shipped = include_str!("../../.github/workflows/release.yml").replace("\r\n", "\n");
+        let (lf_job, lf_attach) = release_workflow_jobs(&shipped);
         let windows = shipped.replace('\n', "\r\n");
         let (windows_job, windows_attach) = release_workflow_jobs(&windows);
         assert_eq!(windows_job, lf_job, "the iOS job is the same job with CRLF");
