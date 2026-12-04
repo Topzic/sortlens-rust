@@ -377,12 +377,14 @@ folders/collections, creates albums, uploads photos, and can keep or remove the 
 | SL-J06 | Remote album/collection create | [D] v0.11 | Create real folders and collections remotely | The `collection.*` commands are on the shipped allow-list under `annotate` (Phase 4 item 3, 2026-11-24); folder-on-disk creation is the album folder uploads land in | P2 | M9 |
 | SL-J07 | Connection test | [D] v0.10 | In setup and settings | `GET /health` (no token) plus the auth probes shipped 2026-11-24 (Phase 4 item 3); the phone's Send section runs it as Test connection (2026-11-24) — the typed address and port alone, on its own thread, before any code is spent, saying which address answered or why none did | P2 | M9 |
 | SL-J08 | Remote rescan | [I] | Host rescans on demand | `library.rescan` on the shipped allow-list under `annotate` (Phase 4 item 3, 2026-11-24) | P2 | M9 |
-| SL-J09 | No cloud, VPN-friendly | [D] | Works over an existing VPN | Loopback default, `--bind lan` explicit and pinned-TLS by default, allow-list over the registry — shipped 2026-11-24 (Phase 4 item 3); the LAN default moved to TLS on 2026-12-01 | P2 | M9 |
+| SL-J09 | No third-party cloud, VPN-friendly | [D] | Works over an existing VPN | Loopback default, `--bind lan` explicit and pinned-TLS by default, allow-list over the registry — shipped 2026-11-24 (Phase 4 item 3); the LAN default moved to TLS on 2026-12-01. 2026-12-04: SL-J11 (in progress) makes the phone's whole shell able to read the owner's own computer as its library, which is not a cloud service — see `docs/MOBILE_PLAN.md`'s "Library sources" section | P2 | M9 |
 | SL-J10 | Phone app | [I] | Install Sortlens on a phone or tablet | `apps/sortlens-mobile`: the same engine and shell as the desktop, native on Android and iOS (see SL-J02) | P2 | M9 |
 
 Note: Sortlens integrates a specific VPN product. We implement "reachable over the network
 the user already has" (LAN, or any VPN/overlay they run) and never bundle or configure a
-third-party service.
+third-party service. (2026-12-04: "no cloud" in this section means no third-party cloud. The
+owner's own computer as the phone's library is SL-J11, tracked in `docs/ROADMAP.md` as 3c and
+in progress; it is not a feature row of its own here.)
 
 ---
 

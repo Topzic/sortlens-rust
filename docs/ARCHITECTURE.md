@@ -1088,9 +1088,11 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
 - Proven by the two-process loopback harness in `apps/sortlens-server/tests/loopback.rs`: a real server
   process against a real scanned library, pairing through `/pair`, reads and writes through `/api`, an
   upload that dies mid-transfer and resumes, and a token that survives a server restart.
-- No cloud service, no account server, no telemetry. If a user wants to reach their desktop
-  from outside, they use whatever VPN/overlay they already run; we document the requirement
-  and never configure a third-party product.
+- No third-party cloud service, no account server, no telemetry. A user's own computer can be the
+  library's server (SL-J11, in progress): the phone pairs with it over pinned TLS on the LAN, or over
+  whatever VPN/overlay the owner already runs from outside; we document the requirement and never
+  configure a third-party product. (2026-12-04: the earlier "no cloud service" sentence was retired
+  by SL-J11's first phase, which reconciles the documents with the locked D8 decision.)
 
 ## 11. Errors, logging, diagnostics
 

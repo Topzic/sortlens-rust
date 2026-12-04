@@ -56,6 +56,10 @@ phases"), and the list shrinks as those rows are ticked.
   `Not recorded` for a library written before sources were kept, which is deliberately not guessed at. The
   source is printed on the keyword chip, rides in the same undo step as the word, and is a filter in the window
   and in the CLI (`list --source ai`).
+- **The phone does not yet run its whole shell on the computer's library.** SL-J11 (roadmap 3c, in
+  progress since 2026-12-04) adds the onboarding source choice, the mirror sync, the write path and the
+  deduped upload; until its gates land the phone's remote surface is the paged viewer beside a shell
+  that reads the phone's own library, and no release note may claim more than that.
 - **Export is Original, JPEG and PNG.** TIFF and WebP export are not planned.
 - **The map is schematic until you supply tiles.** Places ships the public-domain Natural Earth 1:110m land
   polygons and coastline, so there is geography with no setup, and it opens fitted to your photographs. A single

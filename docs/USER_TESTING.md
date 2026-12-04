@@ -154,6 +154,7 @@ These are exercised in a window sized under 600 points, on this machine. A story
 - [ ] **UT-J03 Sync on the desktop.** As a photographer I can start the server from Sync & devices and read the address and the code. Pass: stop clears the live code, and the section is not shown in the phone-width window. Note:
 - [ ] **UT-J04 Send.** As a photographer on a phone-width window I can see the unpaired send form: address, port, test connection, and the code field. Pass: an unreachable address says why, and the desktop window does not show this section. Note:
 - [ ] **UT-J10 Device.** A run on a handset, the iOS Photos library, an `.ipa`, and a Play bundle. Blocked until a machine has the Android NDK and Xcode, and until the owner adds an Apple identity. Note:
+- [ ] **UT-J11 Library source.** As a photographer I can choose This phone, My computer or Both at first run, change it later in Settings → Library source, and see which library the shell is reading. Pass: the grid, Search, Albums, collections, keywords, cull and the viewer all answer from the chosen source; the source chip names the active one and its connection state; with the computer asleep the shell reads its last mirror and says `last synced`, never claiming the computer is connected; `Both` keeps exactly one active and never merges counts. Note: blocked: SL-J11 is in progress (roadmap 3c) and none of these controls is painted yet; do not run this story against the current build.
 
 ## Interface stories
 

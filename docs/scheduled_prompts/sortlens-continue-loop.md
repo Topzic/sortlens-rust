@@ -164,3 +164,12 @@ interruption; do not erase prior work.
 - `docs/AUTONOMOUS_AGENT.md` — the GitHub intake playbook (a different loop,
    `Sortlens: GitHub intake`); the two loops share the repo but must not share
    a lease.
+- [`docs/scheduled_prompts/sortlens-sources-loop.md`](sortlens-sources-loop.md) — the
+   **sources loop** (`Sortlens: sources loop (Phone and Server library)`, SL-J11). It runs every
+   minute, edits the same tree and keeps `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)"
+   section and the `SL-J11.x` rows as its queue. (2026-12-04, SL-J11 phase 1.) Three consequences
+   for this loop: a file that loop has uncommitted is not yours to rewrite; SL-J11's phases 2–5
+   change `apps/sortlens-mobile/src/prefs.rs`, the host's engine swap and the phone's write path,
+   so read that section before taking a slice that touches them; and the phone's "no remote
+   library" language in `docs/MOBILE_PLAN.md`'s M8 note is superseded — the sources loop records
+   what the phone can read today.

@@ -4015,11 +4015,13 @@ the on-device Files/Documents round trip remains open.
   cheap identity dedupe can use. The decision is a mirror catalog in its own data dir (writes through
   the allow-list and `pending.rs`), not a UI data-provider trait, because `Engine` already owns every
   read and write the shell makes. Contract: `docs/scheduled_prompts/sortlens-sources-loop.md`.
-  - [ ] SL-J11.1 Docs-first reconciliation: README (no third-party cloud; optionally your own computer),
+  - [x] SL-J11.1 Docs-first reconciliation: README (no third-party cloud; optionally your own computer),
     `docs/PLAN.md` non-goals and locked decisions, `docs/MOBILE_PLAN.md` decision 2, the security
     constraint and the M3/M8/M9 notes that deny a remote library browser, `docs/ARCHITECTURE.md` §10,
     `docs/UX.md`, `docs/FEATURES.md`, `docs/BEHAVIOUR.md`, `docs/RELEASE.md`, `docs/USER_TESTING.md` and
-    the SL-J10 loop contract, each with a dated note. Gate: `cargo xtask docs`.
+    the SL-J10 loop contract, each with a dated note. Gate: `cargo xtask docs`. **Landed 2026-12-04:**
+    every document above amended, `docs/BEHAVIOUR.md` gained the normative "A library on a computer"
+    section, and `cargo xtask docs` now fails on the two retired "no cloud" sentences.
   - [ ] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
     `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both` and never resets a
     pairing, per-source data dirs and a host `SourceManager` that swaps engines without writing the other.

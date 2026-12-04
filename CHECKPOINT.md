@@ -1,5 +1,53 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-seventeenth) — SL-J11 phase 1: the documents say what the sources work changes, and no more
+
+- **Why.** SL-J11 lets the phone's whole shell run on either its own library or the owner's computer,
+  but every document that describes the product still promised the opposite: `README.md` opened with
+  "No account, no cloud", `docs/ARCHITECTURE.md` §10 said "No cloud service, no account server", and
+  `docs/MOBILE_PLAN.md`'s M8 gate still said "Do not treat the existing upload-only phone UI as remote
+  browsing" a day after that viewer shipped. The contract's phase 1 is the reconciliation, and the
+  schedule's rule is docs-first: prose that contradicts a locked decision is a defect, not a later tidy.
+- **What shipped.** Eleven documents and one gate. `README.md` says "no third-party cloud" and names the
+  owner's own computer in the status paragraph, marked in progress; `docs/PLAN.md`'s non-goal is
+  third-party cloud sync (a LAN or VPN route to your own computer is not a cloud service) and D8's row
+  records the extension from one screen to the whole shell; `docs/ARCHITECTURE.md` §10 retires its
+  sentence for the third-party form and names pinned TLS on the LAN; `docs/MOBILE_PLAN.md`'s decision 2
+  records the settled `LibrarySource { Phone, Server, Both }` shape, the security constraint says this
+  work does not widen it, and both the M8 "upload-only" sentence and the plan's own "does not yet
+  expose a remote-server library browser" line are marked superseded by the 2026-12-02
+  remote viewer; `docs/UX.md` names the planned onboarding question, source chip, offline state and
+  upload dedupe as **not painted yet**; `docs/FEATURES.md` reads "no third-party cloud" in SL-J09 and
+  says SL-J11 is not a row of that inventory; `docs/BEHAVIOUR.md` gains the normative "A library on a
+  computer" section — one active library and no merged identity, the mirror is a cache with a
+  provenance and is never a root to scan, a remote delete is staged only and needs the delete scope
+  with a confirmation, an audit entry and an undo receipt, writes reconcile by revision and a
+  `StaleRevision` is never retried blindly, an upload dedupes on `Photo.key` before it sends, and
+  offline is a state the shell labels `last synced` rather than an error; `docs/RELEASE.md` says the
+  phone does not yet run its whole shell on the computer's library; `docs/USER_TESTING.md` carries
+  `UT-J11` blocked on controls that are not painted; and the SL-J10 loop contract cross-references this
+  loop, names the files phases 2–5 collide on and records that its "no remote library" language is
+  superseded. `docs/CLI.md` needed nothing: the server gains no verb in this work. The gate itself grew
+  a guard — `cargo xtask docs` fails on either retired sentence, with whitespace collapsed first because
+  both were wrapped across lines — which is phase 9's stale-phrase search started early.
+- **Fail-then-pass.** Red first, against the real previous documents: with the new guard in
+  `xtask/src/main.rs` and no document amended, `cargo xtask docs` printed `README.md still makes the
+  retired claim `No account, no cloud, no telemetry` (SL-J11 phase 1)` and `docs/ARCHITECTURE.md still
+  makes the retired claim `No cloud service, no account server` (SL-J11 phase 1)` as two problems;
+  after the amendments the same command prints `xtask docs: ok`. The guard checks only those two
+  sentences in those two documents, so "no third-party cloud" and the sources section's own wording
+  stay allowed.
+- **Gates.** `cargo xtask docs` (red then green), `cargo clippy -p xtask --all-targets -- -D warnings`,
+  the full `cargo xtask ci` and `cargo xtask snapshot` (exit 0). Nothing in `crates/ui` or
+  `apps/sortlens-mobile` changed, so no catalogue row, screenshot or mobile target was touched.
+- **Next.** Phase 2, the source model and settings: `LibrarySource { Phone, Server, Both }` and
+  `ActiveSource` in `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both`
+  and no token as `Phone` without resetting a pairing, per-source data directories, and a host
+  `SourceManager` that swaps engines without writing the other (the `backup::reopen` pattern).
+- **Files.** `README.md`, `docs/PLAN.md`, `docs/ARCHITECTURE.md`, `docs/MOBILE_PLAN.md`, `docs/UX.md`,
+  `docs/FEATURES.md`, `docs/BEHAVIOUR.md`, `docs/RELEASE.md`, `docs/USER_TESTING.md`,
+  `docs/scheduled_prompts/sortlens-continue-loop.md`, `docs/ROADMAP.md`, `xtask/src/main.rs` and
+  `CHECKPOINT.md`.
 ## 2026-12-04 (two-hundred-and-sixteenth) — the phone's Backup page reopens the rollback folder as the library
 
 - **Why.** `adopt` in `apps/sortlens-mobile/src/backup.rs` recorded the folder a verified restore replaced, and

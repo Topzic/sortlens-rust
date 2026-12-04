@@ -97,9 +97,23 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   server's start, live code and device rows — is not painted on a phone, whose host cannot serve, and this
   section is not painted on the desktop.
 
+- **The library source is chosen in onboarding and named in the bar (SL-J11 phase 3, planned — none of
+  this is painted yet).** First run asks **"Where are your photos?"** with **This phone**, **My computer**
+  and **Both**; **Set up later** falls back to the phone's own library rather than to a dead shell. Choosing
+  a computer runs the pairing the Send section already has — discover it, show and confirm its fingerprint,
+  enter the six-digit code, test, done — and Settings → **Library source** changes the choice later without
+  re-pairing. The bar then carries one **source chip** naming the active library and its state; **Both**
+  means both are configured and exactly one is active, switched by that chip, never merged. A server that
+  is asleep or off the network paints an **offline** chip and reads the last mirror with a `last synced …`
+  label instead of an empty grid; nothing ever claims a computer is connected when it is not. The upload
+  screen asks the computer which of the selected photographs it already holds before sending, so a second
+  run offers to skip rather than duplicate. On the desktop none of this appears: a desktop window has its
+  own library and no source chip.
+
 What the phone still lacks is named in the roadmap's 3b row: a device build and the iOS Photos library. The
 font set a phone build embeds is already trimmed to the shipped languages' scripts (`CRAFT_FONTS_SCRIPTS`,
-applied by `cargo xtask mobile`).
+applied by `cargo xtask mobile`). (2026-12-04: SL-J11, in progress, adds the library-source question
+above; the 3b row is unchanged by it.)
 
 ---
 

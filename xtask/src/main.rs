@@ -924,6 +924,21 @@ fn docs() -> Result<(), String> {
         problems.push(format!("docs/PLAN.md §12 never says {range}"));
     }
 
+    // SL-J11 lets the phone's whole shell run on the owner's own computer, so the claim that
+    // Sortlens has nothing to do with a server was retired in phase 1 of that work (2026-12-04):
+    // the README and `docs/ARCHITECTURE.md` §10 now say *no third-party cloud*. Only the
+    // unqualified sentences are checked, and only in the two documents that made them, so
+    // "no third-party cloud" and "your own computer may host the library" stay allowed.
+    const RETIRED_CLAIMS: [&str; 2] = ["No account, no cloud, no telemetry", "No cloud service, no account server"];
+    for (name, text) in [("README.md", &readme), ("docs/ARCHITECTURE.md", &architecture)] {
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for claim in RETIRED_CLAIMS {
+            if collapsed.contains(claim) {
+                problems.push(format!("{name} still makes the retired claim `{claim}` (SL-J11 phase 1)"));
+            }
+        }
+    }
+
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
         let path = entry.map_err(|error| format!("crates: {error}"))?.path();

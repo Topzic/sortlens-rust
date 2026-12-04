@@ -12,8 +12,9 @@
 
 Sortlens is a local-first photo culling and library tool for photographers who come back from a
 shoot with thousands of frames. Rate, flag, tag, group and cull at speed; every decision is
-staged, reversible and written where other tools can read it. No account, no cloud, no
-telemetry, no subscription.
+staged, reversible and written where other tools can read it. No account, no third-party
+cloud, no telemetry, no subscription. Your own computer can hold the library the phone works
+from instead of a service (SL-J11, in progress).
 
 This repository is the **Rust recreation** of Sortlens (v0.11.0), built as a sibling of the
 ArtCraft Craft Apps: native on macOS, Windows and Linux, in the same visual and interaction
@@ -33,7 +34,11 @@ scripts and AI agents.
 > that the window, the CLI and an agent share.
 >
 > One buildable row stays open in `docs/ROADMAP.md`: **SL-J10**, the phone app's remaining half. The
-> interface language closed on 2026-11-26, with a whole-source audit that fails on any hand-spelled
+> phone's source model (**SL-J11**, in progress since 2026-12-04) lets that app run its whole shell on
+> either its own library or the owner's computer. Its audit, its design decision and the documents'
+> reconciliation are recorded in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section, and no part
+> of it is claimed here until its gates land. The interface language closed on 2026-11-26, with a
+> whole-source audit that fails on any hand-spelled
 > paint, notice or dialog literal. **SL-J10** is the phone app's remaining half: the crate, the phone layout, pairing and a signed APK are in; a run on a device,
 > the iOS Photos library, an `.ipa`, a Play bundle and a persistent release key are not. The
 > "Deliberately absent from M10" table holds only work that needs something outside the repository (an

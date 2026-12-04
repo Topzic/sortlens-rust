@@ -166,6 +166,32 @@ Sidecars are on by default (`Settings > Library > Write sidecars`).
 - It does not phone home. Update checks are opt-in and are the only network request in a default
   install.
 
+## A library on a computer (SL-J11 — normative; written 2026-12-04, phases 4–6 in progress)
+
+The phone may run its whole shell on the owner's computer instead of on its own library. These are
+the rules that work must keep; they are stated before the code that enforces them, and a slice that
+breaks one is a defect rather than a design choice.
+
+- **One active library, and no merged identity.** `Both` means both are configured and exactly one is
+  active; switching is explicit and the inactive library's cache is kept, not rebuilt from the active
+  one. Two libraries are never added together into one count, one grid or one identity.
+- **The mirror is a cache with a provenance, not a second truth.** The phone's copy of the computer's
+  catalog keeps the server's `root`/`rel` for the facts it shows and never treats them as local
+  files: the mirror is not a root and is never scanned, watched or imported from.
+- **A remote delete is staged, and only staged.** A cull decision travels as a staged edit. Deleting
+  an original on the computer needs the server's own delete scope, an in-app confirmation naming the
+  count and the destination, an audit entry and an undo receipt; until then nothing on the computer's
+  disk moves.
+- **Writes reconcile by revision.** A library edit is sent with the revision it was made against and a
+  `StaleRevision` answer is never retried blindly: the shell rereads, says what changed, and offers
+  the edit again.
+- **An upload dedupes before it sends.** A photograph the computer already holds — the same
+  scan-time `Photo.key` — is named as already there and is not sent twice; a resumable transfer that
+  loses the computer resumes from the computer's own received count.
+- **Offline is a state, not an error.** With the computer asleep or off the network the shell reads the
+  last mirror, labels it `last synced …`, and keeps local decisions queued; it never presents a
+  mirror as live.
+
 ## Memories
 
 "On this day" and its siblings are **derived**, never stored: the same library and the same day
