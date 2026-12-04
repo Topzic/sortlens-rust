@@ -34,6 +34,7 @@ const CATALOG: &[(&str, &[u8])] = &[
     ("chevron-right", include_bytes!("../../../assets/icons/chevron-right.svg")),
     ("clock", include_bytes!("../../../assets/icons/clock.svg")),
     ("close", include_bytes!("../../../assets/icons/close.svg")),
+    ("cloud-off", include_bytes!("../../../assets/icons/cloud-off.svg")),
     ("compare", include_bytes!("../../../assets/icons/compare.svg")),
     ("contrast", include_bytes!("../../../assets/icons/contrast.svg")),
     ("density", include_bytes!("../../../assets/icons/density.svg")),
@@ -169,11 +170,13 @@ pub enum Icon {
     Warning,
     /// Clear this filter.
     Close,
+    /// A folder's volume the platform says is gone.
+    CloudOff,
 }
 
 impl Icon {
     /// Every icon, in catalog order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Activity,
         Self::Bell,
         Self::Chart,
@@ -182,6 +185,7 @@ impl Icon {
         Self::ChevronRight,
         Self::Clock,
         Self::Close,
+        Self::CloudOff,
         Self::Compare,
         Self::Contrast,
         Self::Density,
@@ -233,6 +237,7 @@ impl Icon {
             Self::ChevronRight => "chevron-right",
             Self::Clock => "clock",
             Self::Close => "close",
+            Self::CloudOff => "cloud-off",
             Self::Compare => "compare",
             Self::Contrast => "contrast",
             Self::Density => "density",

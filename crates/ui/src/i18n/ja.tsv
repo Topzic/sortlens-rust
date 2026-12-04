@@ -1297,3 +1297,6 @@
 	The photos stay on disk; this only clears their reject flag.	写真はディスクに残り、却下の印だけが消えます。
 	Delete all rejects?	却下した写真をすべて削除しますか？
 	Cover of {title}	{title} の表紙
+	{n} folder offline — some photos may not load	{n}件のフォルダがオフラインです — 一部の写真が読み込めない可能性があります
+	{n} folders offline — some photos may not load	{n}件のフォルダがオフラインです — 一部の写真が読み込めない可能性があります
+	Offline folders	オフラインのフォルダ

@@ -1296,3 +1296,6 @@
 	The photos stay on disk; this only clears their reject flag.	Ảnh vẫn nằm trên đĩa; chỉ dấu loại bị xóa.
 	Delete all rejects?	Xóa tất cả ảnh loại?
 	Cover of {title}	Ảnh bìa của {title}
+	{n} folder offline — some photos may not load	{n} thư mục ngoại tuyến — một số ảnh có thể không tải được
+	{n} folders offline — some photos may not load	{n} thư mục ngoại tuyến — một số ảnh có thể không tải được
+	Offline folders	Thư mục ngoại tuyến

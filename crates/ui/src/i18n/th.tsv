@@ -1298,3 +1298,6 @@
 	The photos stay on disk; this only clears their reject flag.	รูปภาพยังอยู่บนดิสก์ และจะล้างเฉพาะเครื่องหมายที่ตัดออก
 	Delete all rejects?	ลบรูปที่ตัดออกทั้งหมดหรือไม่
 	Cover of {title}	ปกของ {title}
+	{n} folder offline — some photos may not load	{n} โฟลเดอร์ออฟไลน์ — รูปบางรูปอาจไม่แสดง
+	{n} folders offline — some photos may not load	{n} โฟลเดอร์ออฟไลน์ — รูปบางรูปอาจไม่แสดง
+	Offline folders	โฟลเดอร์ออฟไลน์

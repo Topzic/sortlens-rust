@@ -8005,6 +8005,12 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             // The phone's date browser leaves the flat lattice alone until it is asked for: `All`
             // is the level the app has always opened on, and the handoff's own default.
             let library_is_empty = engine.stats().total == 0;
+            // The handoff's offline-folder banner sits in the Library tab between the header and
+            // the zoom bar (`ios-app/app/(tabs)/index.tsx:419-426`): the folders on a volume the
+            // platform says is gone, named once above the grid that badges their missing cells.
+            if phone_library_is_whole(state) {
+                phone_offline_banner(ui, t, phone_offline_folders(&engine.root_volumes()));
+            }
             if on_phone(state) && state.view == View::Library && !library_is_empty {
                 phone_zoom_bar(ui, t, state);
                 ui.add_space(8.0);
@@ -9665,6 +9671,74 @@ fn phone_scrub_ends(engine: &Engine, filter: &Filter, sort: Sort, total: usize) 
         engine.page(filter, sort, 0, 1).photos.first().and_then(date),
         engine.page(filter, sort, total - 1, 1).photos.first().and_then(date),
     )
+}
+
+/// How many of the library's roots sit on a volume the platform says is gone.
+///
+/// Only `Some(false)` is evidence, the same rule [`folder_row_count`] keeps for the sidebar's
+/// rows: a platform that cannot answer is not a missing drive, and counting it would tell a
+/// person their library went away when the app merely did not look.
+fn phone_offline_folders(volumes: &[sortlens_engine::RootVolume]) -> usize {
+    volumes.iter().filter(|volume| volume.mounted == Some(false)).count()
+}
+
+/// The banner's sentence, one folder and several worded as two rows like every other count in the
+/// shell, with the reader's own digits in the number.
+fn phone_offline_sentence(folders: usize) -> String {
+    let n = format_count(folders as u64);
+    if folders == 1 {
+        crate::i18n::fmt("{n} folder offline — some photos may not load", &[("n", &n)])
+    } else {
+        crate::i18n::fmt("{n} folders offline — some photos may not load", &[("n", &n)])
+    }
+}
+
+/// Whether the Library screen on the phone is the whole library.
+///
+/// The handoff paints its offline banner in the Library tab only: a scope, a memory, a collection
+/// or the viewer is a pushed route of its own (`grid.tsx`), and a narrow desktop window keeps its
+/// bars, so a banner above any of those would name folders the screen is not showing.
+fn phone_library_is_whole(state: &UiState) -> bool {
+    on_phone(state)
+        && state.view == View::Library
+        && state.root.is_none()
+        && state.collection_filter.is_none()
+        && state.phone_memory.is_none()
+        && !state.phone_search
+}
+
+/// The handoff's offline-folder banner: `(tabs)/index.tsx`'s `cloud-offline-outline` line.
+///
+/// The reference (419-426) paints it between the Library tab's header and its `ZoomBar` when
+/// `offlineFolderCount > 0`: an 18-point glyph, `{n} folder(s) offline — some photos may not
+/// load` at 13 points, a 12/10 padding, a hairline border and a 10-point radius on the surface
+/// fill. The phone used to say it only in the sidebar's `· away` and on each badge, so a person
+/// reading the grid had to count the missing cells to learn why. A library with nothing away
+/// paints nothing at all.
+fn phone_offline_banner(ui: &mut Ui, t: &Tokens, folders: usize) {
+    if folders == 0 {
+        return;
+    }
+    let sentence = phone_offline_sentence(folders);
+    Frame::NONE
+        .fill(t.card)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            // The reference's row spans the screen rather than hugging the sentence: a banner that
+            // looked like a button would read as one.
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                // The reference's row is a glyph, an 8-point gap, then the sentence.
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let glyph = ui.add(crate::icons::image(crate::icons::Icon::CloudOff, 18.0).tint(t.text_muted));
+                crate::a11y::label_widget(ui, &glyph, egui::Role::Image, tl!("Offline folders"), false);
+                let line = ui.add(egui::Label::new(RichText::new(&sentence).size(13.0).color(t.text_muted)).wrap());
+                crate::a11y::label_widget(ui, &line, egui::Role::Label, &sentence, false);
+            });
+        });
+    ui.add_space(8.0);
 }
 
 /// The phone grid's right-edge position scrubber, the handoff's `TimelineScrubber`.
@@ -44075,6 +44149,123 @@ mod tests {
         );
         assert_eq!(phone_rows(&state), vec![3], "all three cells in one row again");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The handoff's offline-folder banner: `(tabs)/index.tsx` (419-426) puts one line above the
+    /// `ZoomBar` when a root's volume is not there — a `cloud-offline-outline` glyph beside
+    /// `{n} folder(s) offline — some photos may not load` — and the phone painted only the
+    /// sidebar's `· away` count and each missing cell. This is the decision, both counts' sentence,
+    /// the 18-point glyph beside it, and the silence over a library whose volumes are all here.
+    #[test]
+    fn the_phones_library_banner_names_the_folders_whose_volumes_went_away() {
+        use sortlens_engine::RootVolume;
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        let mounted_volume = |mounted: Option<bool>| RootVolume {
+            root: "/Volumes/Shoots".to_owned(),
+            photos: 12,
+            mount: Some("/Volumes/Shoots".to_owned()),
+            removable: true,
+            mounted,
+        };
+        // The decision: only `Some(false)` is evidence, the same rule the sidebar's rows keep.
+        assert_eq!(phone_offline_folders(&[]), 0, "no roots, no banner");
+        assert_eq!(
+            phone_offline_folders(&[mounted_volume(Some(true)), mounted_volume(None)]),
+            0,
+            "an unknown volume is not an absent one"
+        );
+        assert_eq!(
+            phone_offline_folders(&[mounted_volume(Some(true)), mounted_volume(Some(false)), mounted_volume(Some(false))]),
+            2
+        );
+        assert_eq!(phone_offline_sentence(1), "1 folder offline — some photos may not load");
+        assert_eq!(phone_offline_sentence(2), "2 folders offline — some photos may not load");
+
+        // The painted row: the sentence, and the handoff's 18-point glyph beside it.
+        let ctx = egui::Context::default();
+        let t = Tokens::CHARCOAL;
+        // `show` installs the glyph loader, and a section painted on its own installs it too: the
+        // bytes loader is keyed by URI, and without it the first frame of the cloud-off glyph is
+        // an error placeholder with no texture to find.
+        crate::icons::install(&ctx);
+        let mut banner = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| phone_offline_banner(ui, &t, 2));
+        });
+        banner.textures_delta.clear();
+        assert_painted(&painted_texts(&banner), &["2 folders offline — some photos may not load"]);
+        let glyphs = painted_pictures(&banner);
+        let glyph = glyphs
+            .iter()
+            .find(|glyph| (glyph.width() - 18.0).abs() < 0.5 && (glyph.height() - 18.0).abs() < 0.5)
+            .copied()
+            .unwrap_or_else(|| panic!("the cloud-off glyph is eighteen points: {glyphs:?}"));
+        assert!(
+            glyphs.iter().all(|glyph| (glyph.width() - 18.0).abs() < 0.5),
+            "and it is the banner's only picture: {glyphs:?}"
+        );
+        let sentence = label_at(&banner, "2 folders offline — some photos may not load")
+            .unwrap_or_else(|| panic!("the sentence has bounds: {:?}", painted_texts(&banner)));
+        assert!(
+            (sentence.left() - glyph.right() - 8.0).abs() < 0.5,
+            "the handoff's 8-point gap stands between the glyph and its words: {glyph:?} then {sentence:?}"
+        );
+
+        // A library whose volumes are all here paints nothing: the line must not lie.
+        let mut quiet = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| phone_offline_banner(ui, &t, 0));
+        });
+        quiet.textures_delta.clear();
+        assert!(painted_texts(&quiet).is_empty(), "{:?}", painted_texts(&quiet));
+        assert!(painted_pictures(&quiet).is_empty(), "{:?}", painted_pictures(&quiet));
+
+        // The guards: the banner belongs to the whole library on the phone, so a pushed route — a
+        // scope, a memory, a collection, a photograph — and a desktop window paint none of it.
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.narrow = true;
+        state.safe_bottom = 34.0;
+        state.view = View::Library;
+        assert!(phone_library_is_whole(&state), "a phone's own library is the whole library");
+        state.root = Some("/photos".to_owned());
+        assert!(!phone_library_is_whole(&state), "a scope is not the whole library");
+        state.root = None;
+        state.collection_filter = Some(sortlens_core::CollectionId(7));
+        assert!(!phone_library_is_whole(&state), "a collection is a pushed route");
+        state.collection_filter = None;
+        state.phone_memory = Some(PhoneMemory {
+            title: "On This Day".to_owned(),
+            ids: Vec::new(),
+        });
+        assert!(!phone_library_is_whole(&state), "a memory is a pushed route");
+        state.phone_memory = None;
+        state.phone_search = true;
+        assert!(!phone_library_is_whole(&state), "a search is a screen of its own");
+        state.phone_search = false;
+        state.safe_bottom = 0.0;
+        assert!(!phone_library_is_whole(&state), "a narrow desktop window keeps its bars");
+        state.safe_bottom = 34.0;
+        state.view = View::Detail;
+        assert!(!phone_library_is_whole(&state), "the viewer owns the screen");
+
+        // And the phone's own library, with every root where it says it is, paints no line at all.
+        let (dir, mut engine, mut thumbs, mut state, grid_ctx) = phone_grid("phone-offline-banner");
+        let (frame, _) = phone_frame(&grid_ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let texts = painted_texts(&frame);
+        assert!(
+            !texts.iter().any(|text| text.contains("offline —")),
+            "a mounted library has no banner: {texts:?}"
+        );
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) => shape.brush.as_ref().map(|_| shape.rect),
+                    _ => None,
+                })
+                .all(|rect| (rect.width() - 18.0).abs() > 0.5),
+            "and no eighteen-point glyph stands in for one"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

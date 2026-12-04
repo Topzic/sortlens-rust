@@ -139,8 +139,11 @@ Each unchecked item is a real deliverable. Ship small vertical slices in depende
     pull-to-refresh → a Library grid pulled straight down from its top asks the host to re-read the
     library, with `Pull to reload`/`Release to reload` as a spoken capsule (landed 2026-12-02, the newest
     M10 progress below); load-more → the phone's `More` has `Load more photos` (partial);
-    an offline-folder banner → the phone badges each missing cell and paints no
-    banner (partial); the four zoom levels → the phone offers all four, the dated ones sectioned
+    an offline-folder banner → the phone's Library paints the handoff's line above the zoom bar — an
+    18-point `cloud-off` glyph beside `{n} folder(s) offline — some photos may not load`, 12/10 padding,
+    an 8-point gap and a hairline border on the surface — and counts only the roots whose volume answered
+    `Some(false)`; each missing cell still badges (landed 2026-12-03, the M4 progress below);
+    the four zoom levels → the phone offers all four, the dated ones sectioned
     (landed 2026-11-30, the M4 progress below). Because this screen's
     source is its server, its audit says nothing about how the local library pages; that is the phone's own
     `photos_page` cursor, recorded under M3 above.
@@ -2131,6 +2134,44 @@ and the per-card thumbnail search. The page's evolution is under M5
   2026-11-30** (the progress below): the Stats page counts review progress from the catalog's own
   rating/flag/label state, with the skipped share left out because skipping writes nothing. Next: the
   on-device M4/M6 pass, then M7's map; the server client and its login/People screens follow M8.
+- **Progress (2026-12-03, M4's offline-folder banner stands above the phone's zoom bar): the phone names
+  the folders on a volume that is gone instead of leaving a person to count the missing cells.** The finding
+  is read from the handoff, not inferred: `ios-app/app/(tabs)/index.tsx` paints, inside the Library tab's own
+  zoom wrap and above its `ZoomBar` (418-432), a `styles.offlineBanner` row only while
+  `offlineFolderCount > 0` (419): an `Ionicons` `cloud-offline-outline` at 18 points in `textSecondary`
+  (421), then `{n} folder{s} offline — some photos may not load` at 13 points (422-424), with the row's
+  12/10 padding, an 8-point gap, a 10-point radius, a hairline border and the surface fill (563-574). The
+  pushed `/grid` route paints no banner — only the tab does. The phone had the sidebar's `· away` count and
+  each missing cell's badge but no line over the grid. `crates/ui/src/shell.rs` now has
+  `phone_offline_folders` (counts `mounted == Some(false)` and never `None`, the same evidence rule
+  `folder_row_count` keeps), `phone_offline_sentence` (one and several through two catalogue rows and
+  `format_count`, so an Arabic line carries Arabic-Indic digits), `phone_library_is_whole` (the phone's
+  `View::Library` with no root, collection, memory, search or viewer), and `phone_offline_banner` (the
+  18-point glyph named `Offline folders` for AccessKit and the sentence a `Label` of its own words).
+  `canvas` paints it after the header and before `phone_zoom_bar`, and paints nothing at a count of zero.
+  `assets/icons/cloud-off.svg` joins the stroke set as `Icon::CloudOff` (`ALL` is 47), and the three rows —
+  `{n} folder offline — some photos may not load`, its plural, and `Offline folders` — joined all six
+  catalogues. Red first: the new test failed to compile on the absent helpers; once they existed its glyph
+  assertion failed with `the cloud-off glyph is eighteen points: []`, because the banner painted alone had
+  no loader installed (the same first-frame trap the Welcome glyph test records), and with
+  `crate::icons::install` it reads the glyph, the sentence and their 8-point gap. Tests:
+  `the_phones_library_banner_names_the_folders_whose_volumes_went_away` pins the decision
+  (`Some(false)`, `Some(true)` and `None`), both sentences, the 18-point picture, the gap, the silent zero
+  and every guard, then paints the real phone library and requires no line; the existing
+  `the_enum_the_catalog_and_the_folder_name_the_same_icons` and `every_icon_rasterises_to_something_visible`
+  cover the new glyph. The positive engine branch stays unreachable on this machine — a fixture root is a
+  real folder on a mounted volume — so the decision and the paint are tested directly and the call site is
+  read, the same precedent as the sidebar's `· away` test. There is no Maestro flow: a simulator has no
+  volume to make absent. On iOS every root lives under `/`, which is always mounted, so the line is real on
+  Android removable storage (and any host that reports a root's mount gone) and dormant on this iOS build —
+  recorded rather than papered over. Gates this tick: all 403 `sortlens-ui` unit tests, `cargo clippy -p
+  sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`,
+  `cargo xtask snapshot`, `cargo xtask a11y`, `cargo xtask docs`, `cargo xtask mobile` for both phone
+  targets and `cargo xtask deny`, all exit 0. Not run: `cargo xtask screenshots` (the known unset
+  `CRAFT_FONTS_DIR` font-gap failure) and an on-device pass (both physical iPhones report `unavailable`).
+  Next: M10's on-device acceptance when a phone is available; until then the phone-side restore path for a
+  verified library backup.
+
 - [ ] **M6 — Swipe culling and statistics.** Implement full-screen review, current/total, reference-backed gestures/buttons, keep/reject/skip, undo, session resume and a separate confirmation for any destructive apply. Compute Stats and review progress from actual source state, not demo numbers; define cross-device conflicts and pending writes. Verify undo/restart, interrupted sessions, denied permissions and multi-device conflict using disposable media.
   - **Progress (2026-11-30, M6's review session): the batch page asks before it moves a reject to the
     Trash, and a resumed review reopens where it stopped.** Decision 3 wants a destructive operation
@@ -3536,7 +3577,51 @@ this doc and `docs/ROADMAP.md`.
 
 ## Next slice and execution rules
 
-**Latest (2026-12-03, the phone's Albums page heads the handoff's `People & Places` section with its `Places` row).** The audit is `(tabs)/albums.tsx` (543–557): a `People & Places` heading between the collections and the media types, with `People` ("Review face groups and add names", pushing `/people`) and `Places` ("Photos with GPS", pushing `/places` with no browse params). The phone's Albums page had no such section, so the whole library's map was reachable only through `More`. `AlbumChoice::Places` and the `Places` row in `albums_page_body` (`crates/ui/src/shell.rs`) now close the page and `activate_view(View::Places)` over the whole library, carrying the library's located count; `People` stays withheld until M8's face groups the way the album menu withholds `Upload`, and `People & Places` is the tick's one new catalogue row. Red first: `the_phones_albums_page_opens_the_places_it_holds` failed on the absent heading and now reads the section, the row's `Places, 3`, the map's sentences and the grid behind Escape. Gates: `cargo test -p sortlens-ui --lib` (402), clippy, fmt, `cargo xtask ci` (exit 0), snapshot, `cargo xtask mobile android`/`ios` (exit 0) and `maestro test scripts/maestro/phone-albums-places.yaml` walked the installed simulator build from `Library` → `Albums` → `People & Places` → `Places, 0` → the library's map page (its empty sentence, the six fixtures carry no GPS) → `Close` → the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: one row where the handoff has two, and the map's back closes to the grid rather than the Albums page it was pushed from. Files: `crates/ui/src/shell.rs`, the six catalogues, the Maestro flow, this doc and `docs/ROADMAP.md`. Next: the people page, which needs M8's face groups; M10's on-device acceptance waits on a phone, and the `.ipa`/AAB on the owner's Apple identity.
+**Latest (2026-12-03, the phone's Library names the folders on a volume that is gone).** The finding is read
+from the handoff, not inferred: `ios-app/app/(tabs)/index.tsx` wraps the Library tab's `ZoomBar` in a
+`styles.zoomWrap` view (418) and paints, above it and inside that wrap, the handoff's offline-folder banner
+only while `offlineFolderCount > 0` (419): a `styles.offlineBanner` row — 12/10 padding, an 8-point gap, a
+10-point radius, a hairline border and the surface fill (563–574) — holding an `Ionicons`
+`cloud-offline-outline` at 18 points in `textSecondary` (421) and `{n} folder{s} offline — some photos may
+not load` at 13 points (422–424), where `folder` pluralises on the count. The pushed `/grid` route paints
+none of it: the banner belongs to the tab, above the zoom bar, not to a scope the grid is showing. The phone
+had the sidebar's `· away` count and each missing cell's badge but no line over the grid, so a person reading
+the grid had to count the missing cells to learn why. `crates/ui/src/shell.rs` now has
+`phone_offline_folders` (counts the roots whose `RootVolume.mounted` answered `Some(false)` and never
+`None`, the same evidence rule `folder_row_count` keeps: a platform that cannot answer is not a missing
+drive), `phone_offline_sentence` (one folder and several through two singular/plural catalogue rows with
+`format_count`, so an Arabic line carries Arabic-Indic digits rather than Latin ones),
+`phone_library_is_whole` (the phone, `View::Library`, no folder scope, no collection, no memory, no search
+and no viewer) and `phone_offline_banner` (the surface row, the 18-point glyph named `Offline folders`
+through `crate::a11y::label_widget` so a reader is not handed the glyph's file stem, the sentence a
+`Label` of its own words, and nothing at all at a count of zero). `canvas` paints it after the header and
+before `phone_zoom_bar`, and only while `phone_library_is_whole` holds. `assets/icons/cloud-off.svg` joins
+the stroke set as `Icon::CloudOff` — a cloud with a slash, `currentColor`, the catalogued 2-unit stroke,
+the 24-unit square the set draws on — so `Icon::ALL` is 47 and the glyph's own test covers it; the three
+rows — `{n} folder offline — some photos may not load`, its plural and `Offline folders` — joined all six
+catalogues. Red first: the new test failed to compile on the absent helpers; once they existed the glyph
+assertion failed with `the cloud-off glyph is eighteen points: []` because the banner alone painted no
+loader (the same first-frame trap the Welcome glyph test records); with `crate::icons::install` the banner
+reads the picture, the sentence and the 8-point gap between them. Tests:
+`the_phones_library_banner_names_the_folders_whose_volumes_went_away` pins the decision
+(`Some(false)`, `Some(true)` and `None`), both sentences, the 18-point picture, the 8-point gap, the silent
+zero and every guard, then paints the real phone library and requires no line; the existing
+`the_enum_the_catalog_and_the_folder_name_the_same_icons` and `every_icon_rasterises_to_something_visible`
+cover the new glyph. Known deviations and limits: the positive engine branch cannot be produced on this
+machine, because a fixture root is a real folder on a mounted volume, so the decision and the paint are
+tested directly and the call site is read — the same precedent as the sidebar's `· away` test; on iOS every
+root lives under `/`, which is always mounted, so the line is real on Android removable storage (and any
+host that reports a root's mount gone) and dormant on this iOS build, recorded rather than papered over; and
+there is no Maestro flow because a simulator has no volume to unmount. Gates this tick: all 403
+`sortlens-ui` unit tests, `cargo clippy -p sortlens-ui --all-targets -- -D warnings`,
+`cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask a11y`,
+`cargo xtask docs`, `cargo xtask mobile` for both phone targets and `cargo xtask deny`, all exit 0. Not
+run: `cargo xtask screenshots` (the known unset `CRAFT_FONTS_DIR` font-gap failure) and an on-device pass
+(both physical iPhones report `unavailable`, so the frame is verified in the accesskit tree the iOS host
+hands the simulator, not in a device pass). Next: M10's on-device acceptance when a phone is available;
+until then the phone-side restore path for a verified library backup.
+
+**Previous (2026-12-03, the phone's Albums page heads the handoff's `People & Places` section with its `Places` row).** The audit is `(tabs)/albums.tsx` (543–557): a `People & Places` heading between the collections and the media types, with `People` ("Review face groups and add names", pushing `/people`) and `Places` ("Photos with GPS", pushing `/places` with no browse params). The phone's Albums page had no such section, so the whole library's map was reachable only through `More`. `AlbumChoice::Places` and the `Places` row in `albums_page_body` (`crates/ui/src/shell.rs`) now close the page and `activate_view(View::Places)` over the whole library, carrying the library's located count; `People` stays withheld until M8's face groups the way the album menu withholds `Upload`, and `People & Places` is the tick's one new catalogue row. Red first: `the_phones_albums_page_opens_the_places_it_holds` failed on the absent heading and now reads the section, the row's `Places, 3`, the map's sentences and the grid behind Escape. Gates: `cargo test -p sortlens-ui --lib` (402), clippy, fmt, `cargo xtask ci` (exit 0), snapshot, `cargo xtask mobile android`/`ios` (exit 0) and `maestro test scripts/maestro/phone-albums-places.yaml` walked the installed simulator build from `Library` → `Albums` → `People & Places` → `Places, 0` → the library's map page (its empty sentence, the six fixtures carry no GPS) → `Close` → the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: one row where the handoff has two, and the map's back closes to the grid rather than the Albums page it was pushed from. Files: `crates/ui/src/shell.rs`, the six catalogues, the Maestro flow, this doc and `docs/ROADMAP.md`. Next: the people page, which needs M8's face groups; M10's on-device acceptance waits on a phone, and the `.ipa`/AAB on the owner's Apple identity.
 
 **Previous (2026-12-03, M5's album menu heads its rows with the album's own cover).** The handoff's `AlbumOverflowMenu.tsx` heads its rows with the scope's 44-point cover beside the album's name and count, and the phone's menu painted only the count. `phone_album_menu_header` in `crates/ui/src/shell.rs` now paints the scope's first frame through `thumbs.sharp_or_blur` in a 44-point square (the `IMG` plate when no texture is resident) beside the count, an `Image` named `Cover of {title}`, and the count a `Label`; `phone_album_menu_page` takes `thumbs`, both the collection menu and the recycle bin's carry the cover, and no catalogue row is new. Red first: `the_phones_grid_opens_its_album_menu_and_deletes_the_collection` failed on the absent image and now reads `Cover of Trips`. Gates: `cargo test -p sortlens-ui --lib` (401), clippy, fmt, `cargo xtask ci` (exit 0), snapshot (outputs unchanged) and `cargo xtask mobile android`/`ios` (exit 0), and `maestro test scripts/maestro/phone-album-menu.yaml` walked the installed simulator build from `Library` through `Album actions` to `Cover of Library` and `6 photos`, and `Close` back to the grid (exit 0); not run: `cargo xtask deny` (the advisory cache's AppleDouble `._RUSTSEC-…` files fail to parse), screenshots (the font-gap baseline) and the on-device pass (both phones `unavailable`). Known deviations: the cover rides the body's first row beside the count rather than the shared 52-point dialog header's band with the title, and it is square where the handoff rounds it 10 points. Files: `crates/ui/src/shell.rs`, this doc and `docs/ROADMAP.md`. Next: M10's independently observed on-device acceptance when a phone is available; until then the phone-side restore path for a verified library backup.
 

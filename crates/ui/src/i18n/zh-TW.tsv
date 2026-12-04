@@ -1296,3 +1296,6 @@
 	The photos stay on disk; this only clears their reject flag.	照片仍留在磁碟上，只會清除排除標記。
 	Delete all rejects?	要刪除所有已排除的照片嗎？
 	Cover of {title}	{title} 的封面
+	{n} folder offline — some photos may not load	{n} 個資料夾離線 — 部分照片可能無法載入
+	{n} folders offline — some photos may not load	{n} 個資料夾離線 — 部分照片可能無法載入
+	Offline folders	離線資料夾

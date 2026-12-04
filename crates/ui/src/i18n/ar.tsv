@@ -1297,3 +1297,6 @@
 	The photos stay on disk; this only clears their reject flag.	تبقى الصور على القرص؛ يُلغى هنا وسم الاستبعاد فقط.
 	Delete all rejects?	هل تريد حذف كل المستبعدات؟
 	Cover of {title}	غلاف {title}
+	{n} folder offline — some photos may not load	{n} مجلد غير متصل — قد لا تُحمَّل بعض الصور
+	{n} folders offline — some photos may not load	{n} مجلدات غير متصلة — قد لا تُحمَّل بعض الصور
+	Offline folders	مجلدات غير متصلة

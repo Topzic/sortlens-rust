@@ -2249,6 +2249,37 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**The phone's Library names the folders on a volume that is gone (2026-12-03):** the handoff wraps the Library
+tab's `ZoomBar` in `styles.zoomWrap` (`(tabs)/index.tsx:418`) and paints above it, only while
+`offlineFolderCount > 0` (419), an `18`-point `cloud-offline-outline` beside `{n} folder(s) offline — some
+photos may not load` at 13 points — 12/10 padding, an 8-point gap, a 10-point radius, a hairline border and
+the surface fill (563–574) — while the pushed `/grid` route paints none. The phone carried the sidebar's
+`· away` count and each missing cell's badge, so a person reading the grid had to count the missing cells to
+learn why. `crates/ui/src/shell.rs` gains `phone_offline_folders` (only a root whose `mounted` answered
+`Some(false)` counts; `None` is not evidence, the rule `folder_row_count` keeps),
+`phone_offline_sentence` (one and several through two catalogue rows and `format_count`, so an Arabic line
+carries Arabic-Indic digits), `phone_library_is_whole` (the phone, `View::Library`, no root, collection,
+memory, search or viewer) and `phone_offline_banner` (the surface row, the 18-point glyph named
+`Offline folders` through `crate::a11y::label_widget`, the sentence a `Label` of its own words, and nothing
+at zero), and `canvas` paints it after the header and before `phone_zoom_bar` only while
+`phone_library_is_whole` holds. `assets/icons/cloud-off.svg` joins the stroke set as `Icon::CloudOff`
+(`ALL` is 47), and the three rows joined all six catalogues. Red first: the new test failed to compile on
+the absent helpers; once they existed its glyph assertion failed with `the cloud-off glyph is eighteen
+points: []` because the banner painted alone had no loader installed, the same first-frame trap the Welcome
+glyph test records. Tests: `the_phones_library_banner_names_the_folders_whose_volumes_went_away` pins the
+decision, both sentences, the 18-point picture, the 8-point gap, the silent zero and every guard, then
+paints the real phone library and requires no line. Known deviations and limits: the positive engine branch
+cannot be produced on this machine (a fixture root is a real folder on a mounted volume), so the decision
+and the paint are tested directly and the call site is read, the same precedent as the sidebar's `· away`
+test; on iOS every root lives under `/`, which is always mounted, so the line is real on Android removable
+storage (and any host that reports a root's mount gone) and dormant on this iOS build; and there is no
+Maestro flow because a simulator has no volume to unmount. Gates: all 403 `sortlens-ui` unit tests,
+`cargo clippy -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full
+`cargo xtask ci`, `cargo xtask snapshot`, `cargo xtask a11y`, `cargo xtask docs`, `cargo xtask mobile` for
+both phone targets and `cargo xtask deny`, all exit 0. Not run: `cargo xtask screenshots` (the known unset
+`CRAFT_FONTS_DIR` font-gap failure) and an on-device pass (both physical iPhones report `unavailable`).
+Next: M10's on-device acceptance when a phone is available; until then the phone-side restore path for a
+verified library backup.
 **The phone's Albums page heads the handoff's `People & Places` section with its `Places` row (2026-12-03):** `(tabs)/albums.tsx` (543–557) puts a `People & Places` heading between its collections and its media types, `People` ("Review face groups and add names", pushing `/people`) and `Places` ("Photos with GPS", pushing `/places` with no browse params), and the phone's Albums page had no such section, so the whole library's map was reachable only through `More`. `AlbumChoice::Places` and the `Places` row in `albums_page_body` (`crates/ui/src/shell.rs`) now close the page and `activate_view(View::Places)` over the whole library with the library's located count; `People` stays withheld until M8's face groups, `People & Places` is the one new catalogue row, and the red-then-green test `the_phones_albums_page_opens_the_places_it_holds` walked the absent heading to the section, the count and the map's sentences (`Map of 3 photo(s)…`, `Brighton, 2 photos`, `33.87S 151.21E, 1 photo`) and the grid behind Escape, with a Maestro flow (`scripts/maestro/phone-albums-places.yaml`) on the installed simulator. Known deviations: one row where the handoff has two, and the map's back closes to the grid rather than to the Albums page it was pushed from. Next: the people page, which needs M8's face groups.
 **The phone's For You memory opens its grid over the whole set (2026-12-03):** the handoff pushes `/grid`
 with a memory's `ids`, title and count (`(tabs)/for-you.tsx:397–413`) and takes the `idList` path with
