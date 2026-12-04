@@ -3580,8 +3580,9 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
-2026-12-04, and phase 2 has its source model and settings; the shell does not read the choice yet. The phone can
+**Status:** phases 0 (audit and design record), 1 (docs-first reconciliation) and 2 (source model, settings
+and the manager that opens the chosen catalog) landed 2026-12-04; the shell opens the active source's
+catalog at launch, and the switcher that changes it is phase 3. The phone can
 already *open* the paired desktop's library on a screen of its own, but the shell around that screen —
 the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads this phone's
 own catalog and knows nothing about a server. SL-J11 is the work that makes the whole shell run on
@@ -3661,7 +3662,7 @@ is not a root and must not be scanned, watched or imported from.
 - **2 — Source model and settings.** `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
   `prefs.rs`; migrate an old `[desktop]` token to `Both` and no token to `Phone` without ever resetting
   a pairing; per-source data dirs; a host `SourceManager` that swaps engines without writing the other
-  (the `backup::reopen` pattern).
+  (the `backup::reopen` pattern). **Done 2026-12-04.**
 - **3 — Onboarding and switcher.** First run asks where the photos are (This phone / My computer /
   Both, with `Set up later` falling back to Phone); connect flow (discover, confirm fingerprint, code,
   test, done); Settings → Library source; a source chip with connection state. Every string through
@@ -3727,8 +3728,9 @@ data now forgets the choice with the pairing it named. `places::active_library_d
 catalogs: this phone's library keeps the `Library/` folder it has always had, and the desktop's
 mirror gets `Server/Library`, neither inside the other. `prefs::migrate_sources` writes the
 inferred choice at launch, before any surface can change it, so a later switch is the person's and
-is not inferred away on the next launch. The shell still opens this phone's library: the folder the
-choice names is opened by the `SourceManager` this phase still owes and by the mirror in phase 4.
+is not inferred away on the next launch. At this point the shell still opened this phone's library: the
+folder the choice names is opened by the `SourceManager` the next slice adds, and the mirror that fills
+the desktop's folder is phase 4.
 Files: `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/places.rs`,
 `apps/sortlens-mobile/src/lib.rs`, this section and `docs/ROADMAP.md`. Fail-then-pass: the five new
 tests did not compile against the previous build (44 errors — `E0425 cannot find function
@@ -3744,6 +3746,32 @@ is set, then passes. Not run: `cargo xtask screenshots` (no paint changed) and `
 the rest of phase 2 — a host `SourceManager` that opens the active
 source's catalog at launch and swaps engines without writing the other (the `backup::reopen`
 pattern) — then phase 3's onboarding question and switcher.
+
+**Progress (2026-12-04, phase 2's host source manager).** `apps/sortlens-mobile/src/sources.rs` adds
+`SourceManager`, the one place that decides which catalog is open. It opens the folder the active source
+names: this phone's library through `backup::open_library`, so a recorded verified restore is still the
+folder an upgrade opens, or `places::active_library_dir`'s `Server/Library` mirror. `swap` opens the
+destination's `Engine` before dropping the one in hand and answers `Ok(false)` for the source already
+open; a folder that cannot be opened is an `Err` that leaves the engine and the source as they were. The
+old engine is dropped rather than closed because every commit has already flushed its records to the log,
+so the folder being left is not written by the swap — the `backup::reopen` rule applied to the source
+choice. `App::new` now migrates the choice before anything is opened, asks `active_source`, opens that
+catalog and holds the manager; every shell read and write goes through `engine()`/`engine_mut()`, and the
+Backup page's restore and rollback — pages that belong to this phone's library — adopt their engine with
+`replace_engine`. No switcher yet: phase 3 changes the source, and the desktop's mirror is empty until
+phase 4. Files: `apps/sortlens-mobile/src/sources.rs`, `apps/sortlens-mobile/src/lib.rs`, this section and
+`docs/ROADMAP.md`. Fail-then-pass: `cargo test -p sortlens-mobile --lib sources::` did not compile against
+the previous build (`error[E0432]: unresolved import super::SourceManager`, one error; exit 101) and its
+two tests pass now: `the_manager_opens_the_catalog_the_active_source_names` and
+`swapping_sources_opens_the_other_catalog_and_leaves_the_folder_it_left_alone` (the phone's rated photo
+comes back after a round trip, and each folder's complete file bytes are compared before and after).
+Gates: `cargo test -p sortlens-mobile --lib` (130 passed), `cargo clippy -p sortlens-mobile --all-targets
+-- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0), `cargo xtask snapshot`
+(`every_published_output_is_unchanged`; no scene, string or catalogue touched) and `cargo xtask mobile`
+(exit 0 for both phone targets, with `ANDROID_NDK_HOME` set — an empty shell still needs it). Not run:
+`cargo xtask screenshots` (no paint changed) and `cargo xtask deny` (the known AppleDouble advisory-cache
+parse failure these entries record). Next: phase 3, the onboarding `where are your photos` question,
+Settings → Library source and the source chip.
 
 ## Next slice and execution rules
 

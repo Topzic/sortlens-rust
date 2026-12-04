@@ -4023,16 +4023,18 @@ the on-device Files/Documents round trip remains open.
     every named document carries its dated note, `docs/CLI.md` needed none because the server gains no
     verb, and the gate itself now fails when one of those documents stops naming SL-J11 or README returns
     to "No account, no cloud"; the notes are in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
-  - [ ] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
+  - [x] SL-J11.2 Source model and settings: `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
     `apps/sortlens-mobile/src/prefs.rs`, a migration that reads an old token as `Both` and never resets a
     pairing, per-source data dirs and a host `SourceManager` that swaps engines without writing the other.
-    **Part landed 2026-12-04:** the two types and their ids, the once-only migration that reads the pairing
-    the file records (a paired phone becomes `Both` on `Phone`, an unpaired one `Phone`; the pairing is
-    never rewritten), the rule that a stored server choice is answered `Phone` while no pairing is
+    **Landed 2026-12-04, in two slices:** the two types and their ids, the once-only migration that reads the
+    pairing the file records (a paired phone becomes `Both` on `Phone`, an unpaired one `Phone`; the pairing
+    is never rewritten), the rule that a stored server choice is answered `Phone` while no pairing is
     recorded, Clear local data forgetting the choice with the pairing, and `places::active_library_dir`
-    (`Library/` for this phone, `Server/Library` for the mirror); five tests, red then green. Still open
-    for this row: the host `SourceManager` that opens the active source at launch and swaps engines
-    without writing the other.
+    (`Library/` for this phone, `Server/Library` for the mirror). Then `apps/sortlens-mobile/src/sources.rs`'s
+    `SourceManager` opens the catalog the active source names at launch (the phone's recorded restore folder
+    or the mirror), swaps to the other by opening the destination before dropping the engine in hand, and
+    leaves the folder it left byte-identical; two tests, red then green. The switcher that changes the
+    source is SL-J11.3, and the mirror the server source reads is SL-J11.4.
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per

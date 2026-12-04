@@ -1,5 +1,42 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-nineteenth) — the phone opens the library its settings name
+
+- **Why.** SL-J11's phase 2 had the source model and settings, but nothing read them: `App::new` still
+opened `backup::open_library(&data_dir)` while `prefs::active_source` could name the desktop, so the
+`Server/Library` folder the previous slice named was never opened. The row's remaining work was a host
+manager that opens the active source at launch and can swap engines without writing the other.
+- **What shipped.** `apps/sortlens-mobile/src/sources.rs` adds `SourceManager`, which owns the one open
+`Engine` and the `ActiveSource` it was opened from. `open` reads the folder that source names — this
+phone's recorded restore folder through `backup::open_library`, or the desktop's mirror through
+`places::active_library_dir`; `swap` opens the destination before replacing the engine, answers `false`
+for the source already open, and answers an error that leaves the current engine and source untouched;
+`replace_engine` lets the Backup page's verified restore and its rollback adopt the engine they opened
+for this phone's library; `empty` is the launch fallback when a catalog cannot be opened. `App` now holds
+`sources: SourceManager` and every shell read and write goes through `engine()`/`engine_mut()`; `App::new`
+migrates the source choice before opening anything and asks `active_source`, so an upgrade opens the
+catalog its settings name. Dropping the old engine writes nothing — every commit has already appended to
+the log — so the folder a swap leaves is byte-identical. No switcher and no mirror driver yet: phase 3
+changes the source and phase 4 fills the mirror.
+- **Fail-then-pass.** The tests were written first and did not compile against the previous build:
+`cargo test -p sortlens-mobile --lib sources::` answered `error[E0432]: unresolved import
+\`super::SourceManager\`` (exit 101). They pass now:
+`sources::tests::the_manager_opens_the_catalog_the_active_source_names` and
+`sources::tests::swapping_sources_opens_the_other_catalog_and_leaves_the_folder_it_left_alone` (the
+phone's rated photo comes back after a round trip, and each folder's complete file bytes are compared
+before and after every open and swap).
+- **Gates.** `cargo test -p sortlens-mobile --lib` (130 passed), `cargo clippy -p sortlens-mobile
+--all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci` (exit 0), `cargo
+xtask snapshot` (`every_published_output_is_unchanged`; no scene, string or catalogue touched) and `cargo
+xtask mobile` (exit 0 for both phone targets, with `ANDROID_NDK_HOME` set — a fresh shell needs it). Not
+run: `cargo xtask screenshots` (no paint changed) and `cargo xtask deny` (the known AppleDouble
+advisory-cache parse failure these entries record).
+- **Next.** SL-J11 phase 3: the onboarding `where are your photos` question with `Set up later` falling
+back to Phone, the connect flow, Settings → Library source and the source chip — all six catalogues,
+safe areas, one accessible element per control and screenshots. The mirror the Server source reads is
+phase 4.
+- **Files.** `apps/sortlens-mobile/src/sources.rs`, `apps/sortlens-mobile/src/lib.rs`,
+`docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and `CHECKPOINT.md`.
 ## 2026-12-04 (two-hundred-and-eighteenth) — the phone's settings learn which library it reads
 
 - **Why.** SL-J11 runs the phone's whole shell on either this phone's library or the paired desktop's,
