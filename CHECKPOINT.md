@@ -1,6 +1,6 @@
 # Checkpoint
 
-## 2026-12-05 (two-hundred-and-fifteenth) — the phone opens the folder a verified restore unpacks
+## 2026-12-04 (two-hundred-and-fifteenth) — the phone opens the folder a verified restore unpacks
 
 - **Why.** `restore` (`apps/sortlens-mobile/src/backup.rs`) unpacked the verified archive into a fresh
 `Restored <stamp>` folder beside it and handed the path back only for the notice ("Restored … — open that

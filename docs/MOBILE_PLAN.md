@@ -3577,7 +3577,7 @@ this doc and `docs/ROADMAP.md`.
 
 ## Next slice and execution rules
 
-**Latest (2026-12-05, the phone opens the folder a verified restore unpacks).** The gap was read from
+**Latest (2026-12-04, the phone opens the folder a verified restore unpacks).** The gap was read from
 `apps/sortlens-mobile/src/backup.rs` and `apps/sortlens-mobile/src/lib.rs`, not inferred: `restore` unpacked
 the archive into a fresh `Restored <stamp>` folder beside it and handed the path back only for the notice
 ("Restored … — open that folder to use it"), while `App::new` opened `places::library_dir`

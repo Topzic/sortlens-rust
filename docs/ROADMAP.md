@@ -2249,7 +2249,7 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
-**The phone opens the folder a verified restore unpacks (2026-12-05):** `apps/sortlens-mobile/src/backup.rs`'s
+**The phone opens the folder a verified restore unpacks (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
 `restore` unpacked a backup into a fresh `Restored <stamp>` folder beside the archive and handed the path back
 only for the notice ("Restored … — open that folder to use it"), while `App::new` opened
 `places::library_dir` at every launch, so the phone named a folder the person has no picker for and kept losing
