@@ -37,8 +37,9 @@ pushed-route pill; the memory grid's `‹ For You` is the precedent for one). Th
 handoff's descriptive subtitle, as the Media Types rows' does.
 - **Files.** `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues,
 `scripts/maestro/phone-albums-places.yaml`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and `CHECKPOINT.md`.
-- **Next.** The handoff's `People` row and its people page wait on M8's face groups; the phone-side restore path
-for a verified library backup waits on the owner's phone, as does M10's on-device acceptance.
+- **Next.** The handoff's `People` row and its people page wait on M8's face groups; M10's independently
+observed on-device acceptance waits on a phone (both phones `unavailable`), and the `.ipa`/AAB on the
+owner's Apple identity.
 
 ## 2026-12-03 (two-hundred-and-twelfth) — the phone's album menu heads its rows with the album's cover
 
