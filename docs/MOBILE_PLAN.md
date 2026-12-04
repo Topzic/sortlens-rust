@@ -3613,7 +3613,9 @@ acceptance's, not this host test's. Gates this tick: all 403 `sortlens-ui` unit 
 `sortlens-mobile` unit tests, `cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`,
 `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot`.
 Not run: `cargo xtask deny` (this Mac's advisory cache recreates AppleDouble `._RUSTSEC-…` files and cargo deny
-fails to parse the database) and an on-device pass (both physical iPhones report `unavailable`). Files:
+fails to parse the database) and an on-device pass (probed this tick, not inherited: Xcode 27.2 is installed, an
+iPhone 17 simulator is booted, the only `iphoneos` entry in `xcrun xcdevice list` reports `available: false`, and
+one Apple Development identity exists — its name and numbers stay out of the repo). Files:
 `apps/sortlens-mobile/src/backup.rs`, `apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`, the six
 `crates/ui/src/i18n/*.tsv` catalogues, this doc, `docs/ROADMAP.md` and `CHECKPOINT.md`. Next: the phone-side
 restore path's last step — opening the folder a verified restore just unpacked as the phone's library, without

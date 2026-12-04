@@ -2267,7 +2267,9 @@ Gates: `cargo test -p sortlens-ui --lib` (403), `cargo test -p sortlens-mobile -
 sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask
 ci`, `cargo xtask docs` and `cargo xtask snapshot`. Not run: `cargo xtask deny` (the known AppleDouble
 advisory-cache parse failure on this machine), `cargo xtask screenshots` (the known font-gap baseline; this slice
-paints no new scene) and the on-device pass (both physical iPhones report `unavailable`). Next: opening the folder
+paints no new scene) and the on-device pass (probed this tick, not inherited: Xcode 27.2 is installed, an iPhone 17
+simulator is booted, the only `iphoneos` entry in `xcrun xcdevice list` reports `available: false`, and one Apple
+Development identity exists — its name and numbers stay out of the repo). Next: opening the folder
 a verified restore just unpacked as the phone's library, without writing the open catalog and keeping the previous
 one as its own rollback folder.
 **The phone's Library names the folders on a volume that is gone (2026-12-03):** the handoff wraps the Library

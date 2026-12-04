@@ -33,7 +33,9 @@ green.
 `cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the
 full `cargo xtask ci`, `cargo xtask docs` and `cargo xtask snapshot` (exit 0). Not run: `cargo xtask deny` (the
 known AppleDouble advisory-cache parse failure on this machine), `cargo xtask screenshots` (the known font-gap
-baseline; this slice paints no new scene) and the on-device pass (both physical iPhones report `unavailable`).
+baseline; this slice paints no new scene) and the on-device pass (probed this tick, not inherited: Xcode 27.2 is
+installed, an iPhone 17 simulator is booted, the only `iphoneos` entry in `xcrun xcdevice list` reports
+`available: false`, and one Apple Development identity exists — its name and numbers stay out of the repo).
 - **Known deviations.** A restore still unpacks beside the archive and the phone still cannot open the restored
 library from inside the app: the page names the folder the person has no picker for. The host's refusal sentence
 is the catalog format's own words rather than a catalogue row, the same as the engine errors the Settings page
