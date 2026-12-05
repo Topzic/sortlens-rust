@@ -1,5 +1,39 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-second) — the phone's first run asks where the photos are
+
+- **Slice.** SL-J11 phase 3's onboarding question: a phone with no settings document asks where its
+  photos are before the shell opens a library it chose — `This phone`, `My computer`, `Both`, and
+  `Set up later` falling back to Phone — with the unpaired computer rows disabled behind the pairing
+  note. The Settings row landed in the two-hundred-and-second entry; the connect flow and source chip
+  remain.
+- **What shipped.** `UiState.library_asked` (true in `UiState::new`, so the desktop and every later
+  phone launch are untouched) gates `source_question_page`, which `dialogs` paints and
+  `phone_page_open` stands the shell down for. The page uses the same `LibraryChoice::ALL` radios,
+  words and pairing rule as `library_source_section`; `Set up later` and the page's close both ask
+  for `SetLibrarySource { Phone, Phone }`. The host reads `prefs::first_run(&data_dir)` — the absence
+  of `config.toml`, before anything opens or flushes it — and sets the flag; its `SetLibrarySource`
+  arm marks the question answered only after `choose_source` opened the target, so a refused folder
+  leaves the page up beside its notice. The fallback is the same Phone the migration records on the
+  next launch; the question is asked once per document.
+- **Fail-then-pass.** `the_first_run_asks_where_the_photos_are_before_the_shell_reads_a_library` did
+  not compile against the previous tree (E0609: no `library_asked` field) and now paints the title,
+  proves the Welcome card is not behind it, taps `Set up later` for `{ Phone, Phone }`, proves an
+  unpaired `My computer` emits nothing while the note is up, and, paired, taps it for
+  `{ Server, Server }`; `a_first_run_is_the_launch_before_the_settings_document_exists` pins the
+  absence-to-existence test. Three new strings in all six catalogues.
+- **Gates.** `cargo fmt --all -- --check` (exit 0), clippy on `sortlens-ui` and `sortlens-mobile`
+  with `--all-targets -- -D warnings` (exit 0), `cargo test -p sortlens-ui --lib` (407),
+  `cargo test -p sortlens-mobile --lib` (138), `cargo xtask layers` (ok), the full `cargo xtask ci`
+  (exit 0), `cargo xtask snapshot` (exit 0, five goldens) and `cargo xtask mobile ios` (exit 0). Not
+  passed here: `cargo xtask screenshots` — 24 of 30 scenes fail on this Mac, whose renderer is not
+  CI's lavapipe; no baseline was written. Not run: Android's half of `mobile` (no NDK).
+- **Files.** `crates/ui/src/shell.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`,
+  `apps/sortlens-mobile/src/{lib,prefs}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11 phase 3's connect flow (`discover`, fingerprint, code, test, done) and the source
+  chip with connection state, then phase 4's mirror driver. The lease is released this tick.
+
 ## 2026-12-04 (two-hundred-and-twenty-first) — a live lock is not a write, and a stale golden is repainted
 
 - **Slice.** Fixing `main`'s red CI, which this loop takes as the tick's slice when it is red: run

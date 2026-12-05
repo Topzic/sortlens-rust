@@ -195,6 +195,10 @@ impl App {
     /// title inset is zero: a phone has no traffic lights to clear.
     #[must_use]
     pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf) -> Self {
+        // Whether this is the first launch, read before the settings are opened: the first frame of
+        // a phone asks where its photos are (SL-J11.3), and the document that records an answer is
+        // written by this same launch. The absence is the one fact that says nobody has answered.
+        let first_run = prefs::first_run(&data_dir);
         // The settings first, so the very first frame is already the theme the person chose and the
         // grid opens in the order they left it. A file that could not be read in full is reported
         // before anything else, because its defaults are what is on screen.
@@ -210,6 +214,9 @@ impl App {
         // Android build leaves the row out rather than promising a setting it cannot read.
         ui.system_appearance = appearance::available();
         store.get().apply(&mut ui);
+        // A launch with no settings document has not answered the source question yet; every other
+        // launch, and every host except the phone, opens with the question already answered.
+        ui.library_asked = !first_run;
         // The library-source choice (SL-J11) is written down once, from the pairing the file
         // records, before the catalog the settings name is opened and before any surface can
         // change it: a file from before the choice existed has an answer by the first frame.
@@ -895,6 +902,7 @@ impl App {
                 };
                 match sources::choose_source(&mut self.sources, &mut self.store, stored, open) {
                     Ok(report) => {
+                        self.ui.library_asked = true;
                         self.ui.library_source = mode;
                         self.ui.library_active = match report.to {
                             ActiveSource::Phone => LibraryChoice::Phone,

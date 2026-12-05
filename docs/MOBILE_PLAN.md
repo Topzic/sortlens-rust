@@ -3923,6 +3923,36 @@ unchanged — the evidence that the desktop layout did not move. Not run: the An
 mobile` (no NDK on this machine). Next: SL-J11 phase 3's onboarding question (where are your photos, with `Set up later` falling back to
 `Phone`), the connect flow's surfaces and the source chip with connection state; the Settings row is this tick's.
 
+**Progress (2026-12-04, phase 3's first-run question).** A phone whose settings document does not exist yet now asks where
+its photos are before the shell opens a library it chose. `UiState` gains `library_asked` — true in `UiState::new` and in
+every host but the phone, so no desktop layout and no later phone launch moves — and the phone host sets it from
+`prefs::first_run(&data_dir)`, the absence of `config.toml` read before anything opens or flushes it. The shell
+(`crates/ui/src/shell.rs`) gains `source_question_page`, painted by `dialogs` and added to `phone_page_open` so the
+grid stands down behind it: `Where are your photos?`, one sentence naming this phone's library, the computer's or both,
+the same three `LibraryChoice` radios Settings uses (`This phone`, `My computer`, `Both`), the unpaired-computer rows
+disabled behind the existing `Pair your computer from Send to desktop first.` note, and `Set up later`. The last row and
+the page's close both ask for `SetLibrarySource { Phone, Phone }` — the library every build before the choice opened on —
+so the question is never a dead end. The host's `SetLibrarySource` arm marks the question answered only after
+`choose_source` opened the target: a refused folder leaves the question up beside its `The library could not be
+opened: {error}` notice rather than dismissing it. An unanswered first launch falls back to the same `Phone` the migration
+records once the document exists; the question is asked once per document, and `Set up later` is that fallback by name.
+Red first: `the_first_run_asks_where_the_photos_are_before_the_shell_reads_a_library` (the previous tree had no
+`library_asked` field) paints the title over a shell that has stood down, proves the Welcome card is not painted behind
+it, taps `Set up later` for `{ Phone, Phone }`, proves an unpaired `My computer` emits nothing while the pairing note is
+up, and, with a pairing, taps it for `{ Server, Server }`; `a_first_run_is_the_launch_before_the_settings_document_exists`
+pins the host's one-bit test — absent before the file, false after a flush. Three new strings, in all six catalogues:
+`Where are your photos?`, the sentence about the two libraries, and `Set up later`. Files: `crates/ui/src/shell.rs`,
+`crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `apps/sortlens-mobile/src/{lib,prefs}.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: the full `cargo xtask ci` (exit 0), clippy on `sortlens-ui` and
+`sortlens-mobile` with `--all-targets -- -D warnings`, `cargo fmt --all -- --check`, `cargo test -p sortlens-ui --lib`
+(407), `cargo test -p sortlens-mobile --lib` (138), `cargo xtask layers` (ok), `cargo xtask snapshot` (exit 0, five
+goldens, so the desktop's published output did not move) and `cargo xtask mobile ios` (exit 0). Not passed here:
+`cargo xtask screenshots` — 24 of 30 scenes fail on this Mac, whose renderer is not CI's lavapipe and is further from
+the committed frames than the harness's zero-failed-pixel tolerance; no baseline was written (`git status` shows no
+PNG), and the next CI run is that gate's proof. Not run: the Android half of `cargo xtask mobile` (no NDK on this
+machine). Next: SL-J11 phase 3's connect flow (`discover`, fingerprint, code, test, done) and the source chip with
+connection state, then phase 4's mirror driver.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

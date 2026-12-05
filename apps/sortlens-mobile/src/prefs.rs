@@ -251,6 +251,17 @@ pub fn open(data_dir: &Path) -> (SettingsStore<PhonePrefs>, LoadReport) {
     SettingsStore::<PhonePrefs>::open_at(data_dir)
 }
 
+/// Whether this launch is the app's first (SL-J11.3): the settings document does not exist yet.
+///
+/// The first frame of a phone has to ask where its photos are before it has a source it chose, and
+/// the document that records an answer is written by that same launch — so the file's absence, read
+/// before anything opens or flushes it, is the one fact that says nobody has answered yet. Every
+/// later launch, and every launch beside a restored document, finds one and is not asked again.
+#[must_use]
+pub fn first_run(data_dir: &Path) -> bool {
+    !path(data_dir).exists()
+}
+
 /// What to tell the person when the file could not be read in full.
 #[must_use]
 pub fn notice(report: &LoadReport) -> Option<&'static str> {
@@ -497,6 +508,21 @@ pub(crate) fn record(store: &mut SettingsStore<PhonePrefs>, action: &Action) -> 
 mod tests {
     use super::*;
     use sortlens_testkit::Fixture;
+
+    /// A first run is the launch before the settings document exists; the launch that writes one is
+    /// not asked where the photos are again (SL-J11.3).
+    #[test]
+    fn a_first_run_is_the_launch_before_the_settings_document_exists() {
+        let fixture = Fixture::new("phone-source-first-run");
+        assert!(first_run(fixture.root()), "a directory with no document is a first run");
+        let (mut store, _) = open(fixture.root());
+        store.update(|prefs| prefs.install = "installation".into());
+        store.flush().expect("the settings file is writable");
+        assert!(
+            !first_run(fixture.root()),
+            "the document exists, so the question is not asked again"
+        );
+    }
 
     /// Write the whole document through the real file and read it back, the way a restart does.
     fn round_trip(fixture: &Fixture, prefs: &PhonePrefs) -> SettingsStore<PhonePrefs> {

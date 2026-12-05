@@ -4043,8 +4043,10 @@ the on-device Files/Documents round trip remains open.
     with the three-way source choice and, for `Both`, which of its two libraries is open; a row naming the
     computer is offered only once a computer is paired; opening the chosen catalog comes first and the
     choice is written only after it opened, so a refused folder changes neither the file nor the engine in
-    hand; a verified restore or rollback and Clear local data keep the recorded choice in step. The
-    onboarding question, the connect flow and the source chip remain.
+    hand; a verified restore or rollback and Clear local data keep the recorded choice in step. The first
+    run now asks where the photos are, before the shell opens a chosen library, with the same three modes
+    and `Set up later` (and the close) falling back to Phone; the question is asked once per settings
+    document. The connect flow and the source chip remain.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,

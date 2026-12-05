@@ -1352,6 +1352,13 @@ pub struct UiState {
     pub library_source: LibraryChoice,
     /// Which of the configured libraries the shell is reading; `Phone` or `Server`, never `Both`.
     pub library_active: LibraryChoice,
+    /// Whether the first-run source question has been answered (SL-J11.3).
+    ///
+    /// A phone host whose settings document does not exist yet opens on `false` and asks where the
+    /// photos are before the shell has a library of the person's choosing. Every other host — the
+    /// desktop, and a phone launch after that first answer — opens on `true`, so nothing is asked
+    /// again and no existing layout moves.
+    pub library_asked: bool,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1923,6 +1930,7 @@ impl UiState {
             system_appearance: false,
             library_source: LibraryChoice::Phone,
             library_active: LibraryChoice::Phone,
+            library_asked: true,
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -2819,6 +2827,13 @@ fn bell_popover(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
 /// Every dialog, in the order they stack. Extracted so `show` stays a sequence of surfaces rather than a
 /// list of every window the app can open.
 fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    // The first-run source question (SL-J11.3) is the screen before the shell has a library it
+    // chose to read. It is painted first and over everything: on the one frame it is up, there is
+    // no other surface the person could have opened yet, and the cover keeps a tap on a margin
+    // from reaching the grid behind it.
+    if !state.library_asked {
+        source_question_page(ui, state, t, actions);
+    }
     // The viewer's Info sheet is the one page that belongs to the photograph rather than the
     // library, so it is painted before the rest and only while a phone is looking at a photo.
     if state.photo_info_open && photo_mode(state) {
@@ -2944,11 +2959,15 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         return false;
     }
     let summary = state.summary_open && engine.cull().is_some();
+    // The first-run source question stands the shell down too: it is asked before any library the
+    // person chose is open, so the grid behind it would be the empty default, not their answer.
+    let question = !state.library_asked;
     let receipt = state.receipt_open && engine.receipt().is_some();
     let moved = state
         .move_receipt
         .is_some_and(|id| engine.move_receipts().iter().any(|receipt| receipt.id == id));
-    summary
+    question
+        || summary
         || receipt
         || moved
         || (state.photo_info_open && photo_mode(state))
@@ -20482,6 +20501,59 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
     }
 }
 
+/// The first-run question (SL-J11.3): which library the whole shell should read.
+///
+/// It is a page rather than a Settings row because the shell has not opened a library the person
+/// chose yet; the three answers are Settings' three modes, so the words and the rule about an
+/// unpaired computer are the same ones. `Set up later` — and the page's close — give the fallback
+/// every build before the choice gave: this phone's own library. A row that names the computer
+/// waits for a pairing, exactly as Settings' section does, because an unpaired phone has no second
+/// catalog to open.
+fn source_question_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = true;
+    dialog_page(ui, t, tl!("Where are your photos?"), "phone_source_question", &mut open, |ui| {
+        ui.label(
+            RichText::new(tl!(
+                "Sortlens can read this phone’s library, your computer’s, or both. You can change this later in Settings."
+            ))
+            .size(11.0)
+            .color(t.text_faint),
+        );
+        ui.add_space(12.0);
+        for choice in LibraryChoice::ALL {
+            let selected = state.library_source == choice;
+            let enabled = !choice.reads_server() || state.send.paired;
+            if ui.add_enabled(enabled, egui::RadioButton::new(selected, choice.word())).clicked() && !selected {
+                actions.push(Action::SetLibrarySource {
+                    mode: choice,
+                    active: choice.opened(state.library_active),
+                });
+            }
+        }
+        if !state.send.paired {
+            info_note(ui, t, tl!("Pair your computer from Send to desktop first."));
+        }
+        ui.add_space(16.0);
+        if ui.button(RichText::new(tl!("Set up later")).size(13.0)).clicked() {
+            actions.push(Action::SetLibrarySource {
+                mode: LibraryChoice::Phone,
+                active: LibraryChoice::Phone,
+            });
+        }
+    });
+    // The close is the same answer as the last row: the question must never be a dead end, and the
+    // fallback is the library every build before the choice opened on.
+    if !open {
+        actions.push(Action::SetLibrarySource {
+            mode: LibraryChoice::Phone,
+            active: LibraryChoice::Phone,
+        });
+    }
+}
+
 /// The phone's Settings, as a page of its own instead of a floating desktop window.
 ///
 /// The body is the same [`settings_body`] the window hosts — no section is a phone-only copy that
@@ -37498,6 +37570,96 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::SetLibrarySource { .. })),
             "an unpaired phone reads only its own library, so the row asks for nothing"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first run asks where the photos are (SL-J11.3): the shell has not opened a library of the
+    /// person's choosing yet, so the question is the screen rather than a row inside Settings. It
+    /// names the three setups the whole shell can read, offers the fallback every build before the
+    /// choice gave — this phone's own library — and leaves the computer's rows for a pairing that
+    /// exists.
+    #[test]
+    fn the_first_run_asks_where_the_photos_are_before_the_shell_reads_a_library() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-question-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.library_asked = false;
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            label_at(&painted, "Where are your photos?").is_some(),
+            "the first run asks before it opens anything"
+        );
+        assert!(
+            label_at(&painted, "Welcome to Sortlens").is_none(),
+            "the question is the screen, not a banner over the grid"
+        );
+
+        // Set up later is the answer every build before the choice gave: this phone's own library.
+        let later = word_rects(&painted, "Set up later");
+        assert_eq!(later.len(), 1, "one fallback row: {later:?}");
+        click_shell(&ctx, phone, later[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Phone,
+                active: LibraryChoice::Phone,
+            }),
+            "Set up later opens this phone's library: {actions:?}"
+        );
+
+        // An unpaired phone has no computer library to open: its row is disabled and the note names
+        // the step that comes first, exactly as Settings' section does.
+        actions.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            label_at(&painted, "Pair your computer from Send to desktop first.").is_some(),
+            "the question says how to get a computer library"
+        );
+        let computer = word_rects(&painted, "My computer");
+        assert_eq!(computer.len(), 1, "one row names the computer: {computer:?}");
+        click_shell(
+            &ctx,
+            phone,
+            computer[0].center(),
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            &mut actions,
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::SetLibrarySource { .. })),
+            "an unpaired phone cannot read a computer's library: {actions:?}"
+        );
+
+        // With a pairing the same row asks for the computer's library, the answer the shell records.
+        state.send.paired = true;
+        actions.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let computer = word_rects(&painted, "My computer");
+        assert_eq!(computer.len(), 1, "one row names the computer: {computer:?}");
+        click_shell(
+            &ctx,
+            phone,
+            computer[0].center(),
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            &mut actions,
+        );
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Server,
+                active: LibraryChoice::Server,
+            }),
+            "a paired computer is a library the question can open: {actions:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
