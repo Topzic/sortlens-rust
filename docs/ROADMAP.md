@@ -2249,6 +2249,30 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**A launch the gate reports is a process still running (2026-12-04):** `xtask/src/ios.rs`'s `install_and_launch`
+read the app's `launch-report.log`, let a newer failure win, and printed "launched" — but a trap after the first
+line writes no failure, so the command that exists to tell a launch from a black screen could still call a dead
+app launched. It now keeps the pid `simctl launch` answers (`parse_launch_pid`), asks `simctl spawn booted
+launchctl list` for that pid's `UIKitApplication:app.sortlens.mobile[…]` job after the 1.2 s settle
+(`app_is_running`), and fails with the app's newest line and pid when the job is gone; a `launchctl` read that
+fails is a failure, not health. The success line also names the booted device and runtime from `simctl list
+devices booted` (`booted_simulator`), so the OS a run used is observed each time. Red first: with the helpers
+absent, `cargo test -p xtask --bin xtask a_stopped_app_is_not_a_launch` failed to compile with ten `E0425`
+errors (`cannot find function app_is_running`/`parse_launch_pid`/`booted_simulator`), and the two tests pass
+now; the liveness branch was proved end to end by terminating the newly launched app 0.3 s after launch, which
+made the command exit 1 with `the app wrote foreground at … (pid …) and then stopped; it is not running`, while
+the same command alone exits 0 with `launched app.sortlens.mobile on iPhone 17 (iOS 27.0) (pid …); … the process
+is still running`. Gates: `cargo test -p xtask` (86 bin tests and the vendored-winit test), `cargo clippy -p
+xtask --all-targets -- -D warnings`, `cargo fmt --all -- --check`, the full `cargo xtask ci`, `cargo xtask docs`
+and `cargo xtask snapshot` all exit 0. Not run: `cargo xtask deny` (the AppleDouble advisory-cache parse
+failure), `cargo xtask screenshots` (the font-gap baseline; no scene changed), `cargo xtask mobile`/`cargo xtask
+ios device` (no app, host-bridge or device-linking change) and the on-device pass (both physical phones
+`unavailable`). Known deviations: the check trusts `launchctl`'s text shape (pinned by a test), and a failed
+`launchctl` read stops the command rather than reporting an unverified launch; the runtime is metadata, so a
+`simctl` that stops naming the booted device still reports the live launch without the OS. Files:
+`xtask/src/ios.rs`, this doc and `docs/MOBILE_PLAN.md`. Next: M10's independently observed on-device acceptance
+when a phone is available, then the remaining M10 rungs; the M0 matrix's unaudited screens wait on the owner
+restoring the handoff folder (it now answers ENOENT), not on inference.
 **The phone's Backup page reopens the rollback folder as the library (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
 `adopt` recorded the folder a verified restore replaced and `rollback` answered it, but nothing read that record
 back, so a restore that opened the wrong backup left the person in a folder they did not choose with no door to the

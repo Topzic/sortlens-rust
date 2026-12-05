@@ -589,12 +589,28 @@ pub fn package(platform: Platform) -> Result<(PathBuf, PathBuf), String> {
 /// launch. The app now writes [`LAUNCH_REPORT`] as it starts and if `run` fails, and this reads the
 /// newest entry back. No report, or a failure as the newest entry, fails the command with the app's
 /// own words instead of leaving a black screen.
+///
+/// A trap after that line writes nothing, so the pid `simctl` answered is looked up in the simulator's
+/// own process list after the settle: a command that says "launched" has seen a running app, not just
+/// its first line. The line also names the booted device and runtime `simctl` reports now, so a run's
+/// OS is read rather than remembered.
 pub fn install_and_launch(app: &Path) -> Result<(), String> {
     let app = app.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", app.display()))?;
     let _ = Command::new("xcrun").args(["simctl", "terminate", "booted", BUNDLE_ID]).status();
     crate::run("xcrun", &["simctl", "install", "booted", app])?;
     let started = unix_now();
-    crate::run("xcrun", &["simctl", "launch", "booted", BUNDLE_ID])?;
+    let launched = Command::new("xcrun")
+        .args(["simctl", "launch", "booted", BUNDLE_ID])
+        .output()
+        .map_err(|error| format!("could not run xcrun: {error}"))?;
+    if !launched.status.success() {
+        return Err(format!(
+            "simctl could not launch {BUNDLE_ID}: {}",
+            String::from_utf8_lossy(&launched.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&launched.stdout);
+    let pid = parse_launch_pid(&stdout).ok_or_else(|| format!("simctl launched {BUNDLE_ID} but named no process: {stdout:?}"))?;
     let report = data_container()?.join(LAUNCH_REPORT);
     let first = wait_for_report(&report, started)?;
     // A crash just after the first line would otherwise look healthy: let the app settle, then
@@ -609,13 +625,74 @@ pub fn install_and_launch(app: &Path) -> Result<(), String> {
         ));
     }
     let entry = newest_report(&text).filter(|entry| entry.at >= started).unwrap_or(first);
+    // The app can trap after its first line without writing one: only the simulator's process list
+    // can say the launch it reported is still a running app.
+    let processes = Command::new("xcrun")
+        .args(["simctl", "spawn", "booted", "launchctl", "list"])
+        .output()
+        .map_err(|error| format!("could not run xcrun: {error}"))?;
+    if !processes.status.success() {
+        return Err(format!(
+            "the app wrote {} at {} but simctl could not list the booted simulator's processes",
+            entry.event.name(),
+            entry.at
+        ));
+    }
+    if !app_is_running(&String::from_utf8_lossy(&processes.stdout), pid) {
+        return Err(format!(
+            "the app wrote {} at {} (pid {pid}) and then stopped; it is not running",
+            entry.event.name(),
+            entry.at
+        ));
+    }
+    let runtime = booted_runtime().map(|runtime| format!(" on {runtime}")).unwrap_or_default();
     println!(
-        "launched {}; the newest report line is {} at {}",
-        BUNDLE_ID,
+        "launched {BUNDLE_ID}{runtime} (pid {pid}); the newest report line is {} at {}; the process is still running",
         entry.event.name(),
         entry.at
     );
     Ok(())
+}
+
+/// The pid `simctl launch` answered for the app, e.g. `app.sortlens.mobile: 74452`.
+fn parse_launch_pid(output: &str) -> Option<u32> {
+    output.trim().strip_prefix(BUNDLE_ID)?.strip_prefix(": ")?.parse().ok()
+}
+
+/// Whether the simulator's process list still holds `pid` as this app's job. The job's label is
+/// `UIKitApplication:<bundle id>[<number>]`; a bundle id that merely starts with ours is another app.
+fn app_is_running(listing: &str, pid: u32) -> bool {
+    let pid = pid.to_string();
+    let job = format!("UIKitApplication:{BUNDLE_ID}[");
+    listing.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some(pid.as_str()) && line.contains(&job)
+    })
+}
+
+/// The booted simulator as the machine reports it now, e.g. `iPhone 17 (iOS 27.0)`.
+fn booted_runtime() -> Option<String> {
+    let output = Command::new("xcrun").args(["simctl", "list", "devices", "booted"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    booted_simulator(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Read the device and runtime out of `simctl list devices booted`: the `-- iOS 27.0 --` header
+/// names the runtime, and the line ending `(Booted)` names the device.
+fn booted_simulator(listing: &str) -> Option<String> {
+    let mut runtime = None;
+    for line in listing.lines() {
+        let line = line.trim();
+        if let Some(version) = line.strip_prefix("-- ").and_then(|rest| rest.strip_suffix(" --")) {
+            runtime = Some(version);
+        } else if let Some(rest) = line.strip_suffix("(Booted)") {
+            let name = rest.split(" (").next()?.trim();
+            return Some(format!("{name} ({})", runtime?));
+        }
+    }
+    None
 }
 
 /// What a launch report line says happened.
@@ -1722,6 +1799,33 @@ mod tests {
         let departure = newest_report(resumed).expect("the departure parses");
         assert_eq!(departure.event, LaunchEvent::Background);
         assert_eq!(departure.message, "left the front at activation 1");
+    }
+
+    /// `simctl launch` answers a pid, and a launch is only reported while that pid is still the
+    /// app's job. A build that traps after its first report line writes no failure of its own, so
+    /// the report alone cannot tell a launch from a process that quit.
+    #[test]
+    fn a_stopped_app_is_not_a_launch() {
+        let listing = "70122\t0\tUIKitApplication:app.sortlens.mobile[9741][rb-legacy]\n";
+        assert!(app_is_running(listing, 70122), "the job simctl started is the app to trust");
+        assert!(!app_is_running(listing, 70123), "another process is not this launch");
+        assert!(!app_is_running("", 70122), "no job is a process that stopped");
+        let debug = "70122\t0\tUIKitApplication:app.sortlens.mobile.debug[1][rb-legacy]\n";
+        assert!(!app_is_running(debug, 70122), "a bundle id merely starting with ours is not ours");
+        assert_eq!(parse_launch_pid("app.sortlens.mobile: 74452\n"), Some(74452));
+        assert_eq!(parse_launch_pid("app.sortlens.mobile: not a pid\n"), None);
+        assert_eq!(parse_launch_pid(""), None);
+    }
+
+    /// The command's success line names the runtime it actually launched on, read from the booted
+    /// simulator each time rather than from a note written on an earlier day.
+    #[test]
+    fn the_launch_names_the_runtime_it_ran_on() {
+        let listing = "== Devices ==\n-- iOS 27.0 --\n    iPhone 17 (0A7A6B1A-0335-42B2-92E8-33F39DBC8283) (Booted) \n";
+        assert_eq!(booted_simulator(listing).as_deref(), Some("iPhone 17 (iOS 27.0)"));
+        let shutdown = "== Devices ==\n-- iOS 27.0 --\n    iPhone 17 (0A7A6B1A-0335-42B2-92E8-33F39DBC8283) (Shutdown)\n";
+        assert_eq!(booted_simulator(shutdown), None);
+        assert_eq!(booted_simulator(""), None);
     }
 
     #[test]
