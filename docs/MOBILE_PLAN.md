@@ -4437,9 +4437,59 @@ this machine). Next: the dedupe itself — compare the keys a send is about to u
 computer holds (the mirror's snapshot is the offline answer; a fresh read or a “which keys do you have?”
 route is the honest live one), say the count before the send, then the `On server` badge.
 
+**Progress (2026-12-04, Android's back key leaves the phone's page and viewer).** The phone's back was
+read only as the iOS edge gesture's `UiState::system_back` or as Escape. Android's back is neither: winit
+maps `AKEYCODE_BACK` to `Key::BrowserBack` and egui-winit passes that key through, and the shell had no
+match for it, so pressing back on an Android phone did nothing at all. The handoff's app leans on the
+platform's navigation stack; this app draws its own screens, so the key has to reach the same request the
+gesture does. `crates/ui/src/shell.rs`'s `show` now folds a pressed `Key::BrowserBack` into `system_back`
+before any screen reads the frame and consumes the press, leaving every desktop Escape path untouched (no
+desktop carries that key). `apps/sortlens-mobile/src/back.rs`'s comment now records that Android's half is
+this fold rather than a second bridge.
+
+The same pass found the page half of the existing promise broken for the gesture too: the frame cleared
+`system_back` whenever no photograph or desktop shelf was up, and it did so before `phone_page_open` could
+answer it, so the iOS edge gesture closed the viewer and the shelf but not the Albums, Places, Settings or
+other pages. The clear now leaves the request alone while a page is the screen, so one back closes the top
+page and the shell behind it is painted for the next frame.
+
+Fail-then-pass: `the_android_back_key_leaves_the_phone_page_and_the_viewer` was written first and failed
+with `Android's back puts the Albums page away` at the absent fold; after the fold alone it failed at the
+same assertion because the page reset still ate the request; with both changes it passes. It sends the exact
+`egui::Event::Key { key: Key::BrowserBack, .. }` press and release pair winit's Android backend produces,
+requires `Collections` on the Albums page before the press and `!state.phone_albums` after it, then taps
+a cell, requires the viewer and requires back to land on the grid. The existing `system_back` tests (the
+desktop shelf, the remote photograph, the album page) stay green.
+
+Gates: `cargo test -p sortlens-ui --lib` (406), `cargo test -p sortlens-mobile --lib` (135),
+`cargo clippy -p sortlens-ui -p sortlens-mobile --all-targets -- -D warnings`, `cargo fmt --all --
+--check`, the full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (five goldens, unchanged) and
+`cargo xtask mobile ios` (exit 0). Not run: `cargo xtask mobile android` (this Mac has no NDK),
+the iOS device pass (both iPhones report `unavailable`) and `cargo xtask screenshots` (no paint
+changed). A simulator flow was attempted but did not pass: `maestro test` ran against the freshly built and
+installed simulator app
+twice — a 1%-to-90% swipe over 1200 ms on the Albums page and the same swipe on the viewer — and the
+host's `UIScreenEdgePanGestureRecognizer` answered neither (both runs left the screen in place), so the
+synthetic pan is not evidence the recognizer fired and no flow is committed; this probe does not separate a
+synthetic-touch limitation from a host defect, and a real finger remains the test. The key itself is
+exercised at the egui event boundary the host feeds, and the shared `system_back` path it enters is the one
+the existing tests walk. The Android runner has not yet pressed the key for real; it is the first place that
+can happen. Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/back.rs`, this section
+and `docs/ROADMAP.md`. Next: an Android device/emulator pass when an NDK is installed; SL-J11 phase 3
+(the onboarding question and the source switcher) remains the active sources loop's slice, not this one's.
+
 ## Next slice and execution rules
 
-**Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
+**Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's
+`AKEYCODE_BACK` to egui as `Key::BrowserBack`; the shell had no match for it, so back did nothing.
+`show` now folds that key into `system_back` and consumes it, and the frame keeps `system_back` alive
+while a page is open, which also repairs the iOS edge gesture on every page (it had closed the viewer and
+the shelf but not Albums, Places, Settings and the rest). The key is tested at the exact `egui` event
+boundary in `the_android_back_key_leaves_the_phone_page_and_the_viewer`, which closes the Albums page and
+then the viewer. Next: press it on an Android device when an NDK/emulator exists; the existing page and
+viewer gestures stay covered by their tests, and SL-J11 phase 3 still belongs to the sources loop.
+
+**Previous (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
 from this doc's own tail and from `apps/sortlens-mobile/src/backup.rs`, not inferred: `adopt` recorded the
 folder a verified restore replaced and `rollback` answered it, but nothing ever read that record back — the phone
 opened the restored folder for good, so a restore that opened the wrong backup left the person in a folder they did

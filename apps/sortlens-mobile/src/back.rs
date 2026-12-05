@@ -3,8 +3,9 @@
 //! iOS's left-edge pan is the platform's back gesture, but this app draws an egui surface instead of
 //! a `UINavigationController`, so UIKit has no stack to pop. The recognizer in `ios/main.m` records
 //! the request here and wakes a frame; the app reads it once per pass and hands the shell a flag,
-//! which closes the viewer's top layer first and then the viewer itself. Android's back key already
-//! reaches the shell as Escape, so this bridge is only the iOS half of the same promise.
+//! which closes the viewer's top layer first and then the viewer itself. Android's back key needs no
+//! bridge of its own: winit delivers it as `Key::BrowserBack`, which the shell folds into the same
+//! `system_back` request, so this module is only the iOS half of that promise.
 //!
 //! A request is counted rather than latched so two backs between frames stay two requests: the shell
 //! answers the first and the second is still there for the next pass. The reader is a no-op on a host

@@ -2558,6 +2558,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.right_open = false;
     }
     state.narrow = narrow;
+    // Android's back key arrives as `Key::BrowserBack` (winit's mapping of `AKEYCODE_BACK`), where
+    // the iOS edge gesture and the host's own request arrive as `system_back`. Fold the key into
+    // that one request before any screen reads it, and consume the press so no desktop shortcut
+    // answers the same gesture twice; the desktop has no such key, so its Escape paths are untouched.
+    if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::BrowserBack)) {
+        state.system_back = true;
+    }
     // A window that narrows while the map is up becomes the phone's Places page rather than the
     // desktop map squeezed into a column: the page is what a phone has of that destination, and it
     // is the map's own place grouping, not a second feature. Set before the shell is stood down, so
@@ -2672,7 +2679,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // A back belongs to the desktop's library while it is the screen, so the viewer's own reset
     // must not eat the request before that screen sees it.
     let shelf_screen = state.narrow && (state.phone_shelf || state.phone_remote_photo.is_some()) && state.send.paired;
-    if !photo && !shelf_screen {
+    // A page is the screen as well, and a back belongs to it: the request must survive this reset
+    // to reach the page handler below, which closes the top page before the shell behind it.
+    let page = phone_page_open(state, engine);
+    if !photo && !shelf_screen && !page {
         state.photo_info_open = false;
         state.photo_zoom = 1.0;
         state.photo_pan = Vec2::ZERO;
@@ -2689,7 +2699,6 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // Maestro can still tap, which is how the bar and the grid answered through `dialog_page`'s
     // opaque cover. `dialogs` paints the page itself over the same rectangle, so the glass is
     // unchanged; closing the page puts the shell back.
-    let page = phone_page_open(state, engine);
     // A desktop's library is a screen the phone visits, so it keeps its own back rather than
     // borrowing the pages' `Close`: a leading control names the library the phone was in.
     let mut shelf = phone_shelf_open(state);
@@ -24787,6 +24796,42 @@ mod tests {
         assert!(state.phone_new_collection.is_none());
         phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![escape(true), escape(false)]);
         assert!(!state.phone_albums, "a second Escape leaves the page");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Android's back key reaches the shell as `Key::BrowserBack` (winit's mapping of
+    /// `AKEYCODE_BACK`), not as Escape. The shell read only Escape and the host's `system_back`,
+    /// so a back press on Android did nothing. The key is folded into that same request, so the
+    /// phone's pages and its viewer leave the way the iOS edge gesture leaves them.
+    #[test]
+    fn the_android_back_key_leaves_the_phone_page_and_the_viewer() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-android-back");
+        let back = |pressed| egui::Event::Key {
+            key: Key::BrowserBack,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // The Albums page is a screen of its own; the key is its way out.
+        state.phone_albums = true;
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&page, "Collections"), "the page is up: {:?}", spoken_labels(&page));
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![back(true), back(false)]);
+        assert!(!state.phone_albums, "Android's back puts the Albums page away");
+
+        // The viewer answers the same key: back is the grid, not the app closing.
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let cell = spoken_node(&grid, "IMG_0001.jpg")
+            .and_then(egui::accesskit::Node::bounds)
+            .unwrap_or_else(|| panic!("the grid names its photographs: {:?}", spoken_labels(&grid)));
+        let at = pos2(((cell.x0 + cell.x1) / 2.0) as f32, ((cell.y0 + cell.y1) / 2.0) as f32);
+        let (_, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(state.view, View::Detail, "the tap opens the viewer");
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![back(true), back(false)]);
+        assert_eq!(state.view, View::Library, "Android's back leaves the viewer");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

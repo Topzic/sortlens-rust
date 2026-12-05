@@ -2249,6 +2249,20 @@ textured rectangles in the top bar, bottom bar and sidebar. All 18 baselines reg
   - **Phones get a native app, not a web page.** The vendor's own product ships iOS and Android apps, so the
     phone client is `apps/sortlens-mobile` (3b below). No web or browser application is built, and none is planned.
 - [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native Android and iOS app over the desktop's engine and shell.
+**Android's back key leaves the phone's page and viewer (2026-12-04):** winit maps `AKEYCODE_BACK` to
+`Key::BrowserBack` and egui-winit passes it through, but the shell read only Escape and the host's
+`system_back`, so a back press on Android did nothing. `crates/ui/src/shell.rs` now folds that key into
+`system_back` before any screen reads the frame and consumes it, leaving desktop Escape paths alone, and the
+frame no longer clears `system_back` while `phone_page_open` is true — the iOS edge gesture had the same gap
+on every phone page (Albums, Places, Settings, and the rest). `apps/sortlens-mobile/src/back.rs`'s comment now
+records Android's half as this fold. Proved by `the_android_back_key_leaves_the_phone_page_and_the_viewer`,
+which injects the exact `Key::BrowserBack` press/release pair winit produces, closes the Albums page and then
+the viewer, and failed before both changes. Gates: 406 `sortlens-ui` lib tests, 135 `sortlens-mobile` lib
+tests, clippy `-D warnings`, fmt, the full `cargo xtask ci`, `cargo xtask snapshot` and
+`cargo xtask mobile ios`. Not run: Android build (no NDK on this Mac),
+iOS device pass (both phones unavailable), screenshots (no paint); a Maestro left-edge swipe on the
+Albums page and the viewer did not fire the host recognizer, so it is not committed as a flow. Next: an Android device/emulator press of
+the key; SL-J11 phase 3 remains the sources loop's.
 **The phone's Backup page reopens the rollback folder as the library (2026-12-04):** `apps/sortlens-mobile/src/backup.rs`'s
 `adopt` recorded the folder a verified restore replaced and `rollback` answered it, but nothing read that record
 back, so a restore that opened the wrong backup left the person in a folder they did not choose with no door to the
