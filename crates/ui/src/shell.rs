@@ -1379,6 +1379,9 @@ pub struct UiState {
     /// desktop, and a phone launch after that first answer — opens on `true`, so nothing is asked
     /// again and no existing layout moves.
     pub library_asked: bool,
+    /// Whether the first-run connect page is up (SL-J11.3): the pairing form the source question
+    /// leads to. Shell-only, and only a phone opens it.
+    pub connect_open: bool,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1951,6 +1954,7 @@ impl UiState {
             library_source: LibraryChoice::Phone,
             library_active: LibraryChoice::Phone,
             library_asked: true,
+            connect_open: false,
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -2851,8 +2855,13 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // chose to read. It is painted first and over everything: on the one frame it is up, there is
     // no other surface the person could have opened yet, and the cover keeps a tap on a margin
     // from reaching the grid behind it.
-    if !state.library_asked {
+    if !state.library_asked && !state.connect_open {
         source_question_page(ui, state, t, actions);
+    }
+    // The first-run connect flow stands the question down while it is up: the page before the
+    // library is one screen, and painting both would put the question's radios in the same tree.
+    if state.connect_open {
+        connect_page(ui, state, t, actions);
     }
     // The viewer's Info sheet is the one page that belongs to the photograph rather than the
     // library, so it is painted before the rest and only while a phone is looking at a photo.
@@ -2987,6 +2996,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         .move_receipt
         .is_some_and(|id| engine.move_receipts().iter().any(|receipt| receipt.id == id));
     question
+        || state.connect_open
         || summary
         || receipt
         || moved
@@ -3143,6 +3153,10 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.settings_open {
         state.settings_open = false;
+        return true;
+    }
+    if state.connect_open {
+        state.connect_open = false;
         return true;
     }
     if state.receipt_open {
@@ -20584,7 +20598,8 @@ fn library_source_chip(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &m
 /// unpaired computer are the same ones. `Set up later` — and the page's close — give the fallback
 /// every build before the choice gave: this phone's own library. A row that names the computer
 /// waits for a pairing, exactly as Settings' section does, because an unpaired phone has no second
-/// catalog to open.
+/// catalog to open — and while it waits, `Connect your computer` is the door to the pairing form,
+/// so the question cannot dead-end on a note about Settings.
 fn source_question_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
     if !state.narrow {
         return;
@@ -20610,7 +20625,11 @@ fn source_question_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &
             }
         }
         if !state.send.paired {
-            info_note(ui, t, tl!("Pair your computer from Send to desktop first."));
+            // The rows above are disabled because there is no second catalog yet; this is the door to
+            // making one, so choosing "My computer" does not dead-end on a note about Settings.
+            if ui.button(RichText::new(tl!("Connect your computer")).size(12.0)).clicked() {
+                state.connect_open = true;
+            }
         }
         ui.add_space(16.0);
         if ui.button(RichText::new(tl!("Set up later")).size(13.0)).clicked() {
@@ -20628,6 +20647,54 @@ fn source_question_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &
             active: LibraryChoice::Phone,
         });
     }
+}
+
+/// The first-run connect flow (SL-J11.3): the pairing form the source question leads to.
+///
+/// It is the same form Settings' Send to desktop section paints — discovery, the address, the
+/// fingerprint to confirm, the test and the code — brought up before the shell has a library, so
+/// choosing "My computer" does not send the person hunting for Settings. Pairing itself is the
+/// host's (`SendPair`); this page only paints what the wire answered. Once paired, `Done` returns
+/// to the question with the computer rows open; closing it earlier changes nothing.
+fn connect_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.connect_open;
+    // The body cannot touch `open` while the page holds it; its own Done/Not now are a request
+    // applied after the page has painted, the same way the question's rows are.
+    let mut close = false;
+    dialog_page(ui, t, tl!("Connect your computer"), "phone_connect", &mut open, |ui| {
+        if state.send.paired {
+            ui.label(
+                RichText::new(crate::i18n::fmt(
+                    "Paired with {host}:{port}",
+                    &[("host", &state.send.host), ("port", &state.send.port.to_string())],
+                ))
+                .size(13.0)
+                .strong(),
+            );
+            info_note(
+                ui,
+                t,
+                tl!("The computer’s library is a copy on this phone; it is empty until it has been synced."),
+            );
+            ui.add_space(16.0);
+            if ui.button(RichText::new(tl!("Done")).size(13.0)).clicked() {
+                close = true;
+            }
+        } else {
+            pairing_form(ui, state, t, actions);
+            ui.add_space(12.0);
+            if ui.button(RichText::new(tl!("Not now")).size(13.0)).clicked() {
+                close = true;
+            }
+        }
+    });
+    if close {
+        open = false;
+    }
+    state.connect_open = open;
 }
 
 /// The phone's Settings, as a page of its own instead of a floating desktop window.
@@ -21099,6 +21166,138 @@ fn fingerprint_ready(text: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The pairing form shared by Settings’ Send to desktop section and the first-run connect page.
+///
+/// One form, two hosts: the address, fingerprint, test and code cannot drift apart.
+fn pairing_form(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let send = state.send.clone();
+    ui.label(
+        RichText::new(tl!(
+            "Type the address the desktop's Sync & devices screen shows, and the code it prints."
+        ))
+        .size(10.5)
+        .color(t.text_faint),
+    );
+    // Discovery comes before the address fields because it is what fills them: a desktop
+    // started with `--announce` is one tap away, and a person who knows the address never
+    // needs the button. Nothing is sent by listening.
+    ui.horizontal(|ui| {
+        let find = ui
+            .add_enabled(
+                !send.discovering,
+                Button::new(RichText::new(tl!("Find nearby desktops")).size(12.0)),
+            )
+            .on_hover_text(tl!("Listens on this network for a desktop started with `--announce`"));
+        if find.clicked() {
+            actions.push(Action::SendDiscover);
+        }
+        if send.discovering {
+            ui.label(
+                RichText::new(tl!("Looking for a desktop on this network…"))
+                    .size(11.0)
+                    .color(t.text_muted),
+            );
+        }
+    });
+    for candidate in &send.discovered {
+        ui.horizontal(|ui| {
+            let use_it = ui.add(Button::new(
+                RichText::new(crate::i18n::fmt("Use {name}", &[("name", &candidate.name)])).size(12.0),
+            ));
+            ui.label(
+                RichText::new(format!("{}:{}", candidate.host, candidate.port))
+                    .size(11.0)
+                    .color(t.text_muted),
+            );
+            if use_it.clicked() {
+                state.send_host.clone_from(&candidate.host);
+                state.send_port = candidate.port.to_string();
+                state.send_fingerprint.clone_from(&candidate.fingerprint);
+            }
+        });
+    }
+    if send.discovery_ran && !send.discovering && send.discovered.is_empty() {
+        ui.label(
+            RichText::new(tl!("No desktop answered. Type its address, or start it with `--announce`."))
+                .size(10.5)
+                .color(t.text_faint),
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Desktop address")).size(11.0));
+        ui.add(TextEdit::singleline(&mut state.send_host).desired_width(140.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Port")).size(11.0));
+        ui.add(TextEdit::singleline(&mut state.send_port).desired_width(70.0));
+    });
+    // The connection test comes before the code field, because it is what the code is for:
+    // a person who cannot reach the desktop should learn it here, with nothing spent.
+    let port = state.send_port.trim().parse::<u16>().ok();
+    let address_ready = !state.send_host.trim().is_empty() && port.is_some_and(|p| p > 0);
+    // The fingerprint sits before the test because it is the test's wire: a `--tls` desktop
+    // answers only when the digest is typed, so a form that hid it would call a reachable
+    // server unreachable.
+    ui.label(RichText::new(tl!("Fingerprint")).size(11.0));
+    ui.add(TextEdit::singleline(&mut state.send_fingerprint).desired_width(f32::INFINITY));
+    let fingerprint_ok = fingerprint_ready(&state.send_fingerprint);
+    let fingerprint_sentence = if fingerprint_ok {
+        RichText::new(tl!(
+            "Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused"
+        ))
+        .size(10.5)
+        .color(t.text_faint)
+    } else {
+        RichText::new(tl!("A fingerprint is 64 hexadecimal digits, after an optional `sha256:`"))
+            .size(10.5)
+            .color(t.reject)
+    };
+    ui.label(fingerprint_sentence);
+    let test = ui
+        .add_enabled(
+            address_ready && fingerprint_ok && !send.checking,
+            Button::new(RichText::new(tl!("Test connection")).size(12.0)),
+        )
+        .on_hover_text(tl!(
+            "Asks the desktop at that address whether it is there, before a code is spent on it"
+        ));
+    if address_ready && fingerprint_ok && !send.checking && test.clicked() {
+        actions.push(Action::SendTest {
+            host: state.send_host.trim().to_owned(),
+            port: port.unwrap_or(0),
+            fingerprint: state.send_fingerprint.trim().to_owned(),
+        });
+    }
+    if send.checking {
+        ui.label(
+            RichText::new(crate::i18n::fmt(
+                "Testing {host}:{port}…",
+                &[("host", state.send_host.trim()), ("port", state.send_port.trim())],
+            ))
+            .size(11.0)
+            .color(t.text_muted),
+        );
+    } else if let Some(sentence) = &send.check {
+        ui.label(RichText::new(sentence.clone()).size(11.0).color(t.text_muted));
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Pairing code")).size(11.0));
+        ui.add(TextEdit::singleline(&mut state.send_code).desired_width(70.0));
+    });
+    let ready = address_ready && fingerprint_ok && !state.send_code.trim().is_empty();
+    let pair = ui
+        .add_enabled(ready, Button::new(RichText::new(tl!("Pair")).size(12.0)))
+        .on_hover_text(tl!("Trades the code for a scoped token; the code itself is never stored"));
+    if ready && pair.clicked() {
+        actions.push(Action::SendPair {
+            host: state.send_host.trim().to_owned(),
+            port: port.unwrap_or(0),
+            code: state.send_code.trim().to_owned(),
+            fingerprint: state.send_fingerprint.trim().to_owned(),
+        });
+    }
+}
+
 /// Settings → Send to desktop: the phone's half of the same protocol (SL-J04/J05 from the app).
 ///
 /// The desktop's Sync & devices section serves; this is the phone's counterpart, and the two never
@@ -21128,131 +21327,7 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
             actions.push(Action::SendForget);
         }
     } else {
-        ui.label(
-            RichText::new(tl!(
-                "Type the address the desktop's Sync & devices screen shows, and the code it prints."
-            ))
-            .size(10.5)
-            .color(t.text_faint),
-        );
-        // Discovery comes before the address fields because it is what fills them: a desktop
-        // started with `--announce` is one tap away, and a person who knows the address never
-        // needs the button. Nothing is sent by listening.
-        ui.horizontal(|ui| {
-            let find = ui
-                .add_enabled(
-                    !send.discovering,
-                    Button::new(RichText::new(tl!("Find nearby desktops")).size(12.0)),
-                )
-                .on_hover_text(tl!("Listens on this network for a desktop started with `--announce`"));
-            if find.clicked() {
-                actions.push(Action::SendDiscover);
-            }
-            if send.discovering {
-                ui.label(
-                    RichText::new(tl!("Looking for a desktop on this network…"))
-                        .size(11.0)
-                        .color(t.text_muted),
-                );
-            }
-        });
-        for candidate in &send.discovered {
-            ui.horizontal(|ui| {
-                let use_it = ui.add(Button::new(
-                    RichText::new(crate::i18n::fmt("Use {name}", &[("name", &candidate.name)])).size(12.0),
-                ));
-                ui.label(
-                    RichText::new(format!("{}:{}", candidate.host, candidate.port))
-                        .size(11.0)
-                        .color(t.text_muted),
-                );
-                if use_it.clicked() {
-                    state.send_host.clone_from(&candidate.host);
-                    state.send_port = candidate.port.to_string();
-                    state.send_fingerprint.clone_from(&candidate.fingerprint);
-                }
-            });
-        }
-        if send.discovery_ran && !send.discovering && send.discovered.is_empty() {
-            ui.label(
-                RichText::new(tl!("No desktop answered. Type its address, or start it with `--announce`."))
-                    .size(10.5)
-                    .color(t.text_faint),
-            );
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tl!("Desktop address")).size(11.0));
-            ui.add(TextEdit::singleline(&mut state.send_host).desired_width(140.0));
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tl!("Port")).size(11.0));
-            ui.add(TextEdit::singleline(&mut state.send_port).desired_width(70.0));
-        });
-        // The connection test comes before the code field, because it is what the code is for:
-        // a person who cannot reach the desktop should learn it here, with nothing spent.
-        let port = state.send_port.trim().parse::<u16>().ok();
-        let address_ready = !state.send_host.trim().is_empty() && port.is_some_and(|p| p > 0);
-        // The fingerprint sits before the test because it is the test's wire: a `--tls` desktop
-        // answers only when the digest is typed, so a form that hid it would call a reachable
-        // server unreachable.
-        ui.label(RichText::new(tl!("Fingerprint")).size(11.0));
-        ui.add(TextEdit::singleline(&mut state.send_fingerprint).desired_width(f32::INFINITY));
-        let fingerprint_ok = fingerprint_ready(&state.send_fingerprint);
-        let fingerprint_sentence = if fingerprint_ok {
-            RichText::new(tl!(
-                "Optional: paste the `sha256:…` line the desktop prints; with it the link is encrypted and another certificate is refused"
-            ))
-            .size(10.5)
-            .color(t.text_faint)
-        } else {
-            RichText::new(tl!("A fingerprint is 64 hexadecimal digits, after an optional `sha256:`"))
-                .size(10.5)
-                .color(t.reject)
-        };
-        ui.label(fingerprint_sentence);
-        let test = ui
-            .add_enabled(
-                address_ready && fingerprint_ok && !send.checking,
-                Button::new(RichText::new(tl!("Test connection")).size(12.0)),
-            )
-            .on_hover_text(tl!(
-                "Asks the desktop at that address whether it is there, before a code is spent on it"
-            ));
-        if address_ready && fingerprint_ok && !send.checking && test.clicked() {
-            actions.push(Action::SendTest {
-                host: state.send_host.trim().to_owned(),
-                port: port.unwrap_or(0),
-                fingerprint: state.send_fingerprint.trim().to_owned(),
-            });
-        }
-        if send.checking {
-            ui.label(
-                RichText::new(crate::i18n::fmt(
-                    "Testing {host}:{port}…",
-                    &[("host", state.send_host.trim()), ("port", state.send_port.trim())],
-                ))
-                .size(11.0)
-                .color(t.text_muted),
-            );
-        } else if let Some(sentence) = &send.check {
-            ui.label(RichText::new(sentence.clone()).size(11.0).color(t.text_muted));
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tl!("Pairing code")).size(11.0));
-            ui.add(TextEdit::singleline(&mut state.send_code).desired_width(70.0));
-        });
-        let ready = address_ready && fingerprint_ok && !state.send_code.trim().is_empty();
-        let pair = ui
-            .add_enabled(ready, Button::new(RichText::new(tl!("Pair")).size(12.0)))
-            .on_hover_text(tl!("Trades the code for a scoped token; the code itself is never stored"));
-        if ready && pair.clicked() {
-            actions.push(Action::SendPair {
-                host: state.send_host.trim().to_owned(),
-                port: port.unwrap_or(0),
-                code: state.send_code.trim().to_owned(),
-                fingerprint: state.send_fingerprint.trim().to_owned(),
-            });
-        }
+        pairing_form(ui, state, t, actions);
     }
     if send.sending {
         let progress = match (&send.current, send.total) {
@@ -37696,8 +37771,8 @@ mod tests {
         actions.clear();
         let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
         assert!(
-            label_at(&painted, "Pair your computer from Send to desktop first.").is_some(),
-            "the question says how to get a computer library"
+            word_rects(&painted, "Connect your computer").len() == 1,
+            "the question offers the pairing form a computer row needs"
         );
         let computer = word_rects(&painted, "My computer");
         assert_eq!(computer.len(), 1, "one row names the computer: {computer:?}");
@@ -37736,6 +37811,115 @@ mod tests {
                 active: LibraryChoice::Server,
             }),
             "a paired computer is a library the question can open: {actions:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.3's connect flow: the first-run question's unpaired computer rows lead to the pairing
+    /// form, and once the host records a pairing, `Done` returns to the question with those rows
+    /// open. The form is the one Settings paints; the test proves the door, the Pair request and the
+    /// done state reach the host.
+    #[test]
+    fn the_first_runs_computer_answer_leads_to_the_pairing_flow() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-connect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.library_asked = false;
+        state.safe_bottom = 34.0;
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let door = word_rects(&painted, "Connect your computer");
+        assert_eq!(door.len(), 1, "one door from the question: {door:?}");
+        assert!(
+            label_at(&painted, "Find nearby desktops").is_none(),
+            "the form is not up before the door is opened"
+        );
+        click_shell(&ctx, phone, door[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+
+        actions.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        for control in [
+            "Find nearby desktops",
+            "Desktop address",
+            "Fingerprint",
+            "Test connection",
+            "Pairing code",
+            "Pair",
+        ] {
+            assert_eq!(
+                word_rects(&painted, control).len(),
+                1,
+                "the connect page paints {control}: {:?}",
+                word_rects(&painted, control)
+            );
+        }
+        assert!(
+            label_at(&painted, "Where are your photos?").is_none(),
+            "the question stands down while the connect flow is up"
+        );
+
+        // Fill the form the way discovery or a typed address would, then spend nothing but a
+        // request: the page asks the host to pair, with the address and the code it read.
+        state.send_host = "127.0.0.1".to_owned();
+        state.send_port = "9".to_owned();
+        state.send_fingerprint.clear();
+        state.send_code = "123456".to_owned();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let pair = word_rects(&painted, "Pair");
+        assert_eq!(pair.len(), 1, "one Pair row: {pair:?}");
+        click_shell(&ctx, phone, pair[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SendPair {
+                host: "127.0.0.1".to_owned(),
+                port: 9,
+                code: "123456".to_owned(),
+                fingerprint: String::new(),
+            }),
+            "the form asks the host to pair: {actions:?}"
+        );
+
+        // The host's answer is a pairing and its address. The page says so; Done returns to the
+        // question, whose computer row now emits the source the person chose.
+        state.send.paired = true;
+        state.send.link = LinkState::Reachable;
+        state.send.host = "127.0.0.1".to_owned();
+        state.send.port = 9;
+        actions.clear();
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "Paired with 127.0.0.1:9").len(),
+            1,
+            "the page names the pairing the host recorded"
+        );
+        let done = word_rects(&painted, "Done");
+        assert_eq!(done.len(), 1, "one Done row: {done:?}");
+        click_shell(&ctx, phone, done[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let computer = word_rects(&painted, "My computer");
+        assert_eq!(computer.len(), 1, "the question is back with its rows: {computer:?}");
+        click_shell(
+            &ctx,
+            phone,
+            computer[0].center(),
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            &mut actions,
+        );
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Server,
+                active: LibraryChoice::Server,
+            }),
+            "the connected computer can be the library the shell reads: {actions:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

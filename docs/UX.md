@@ -97,9 +97,11 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   server's start, live code and device rows — is not painted on a phone, whose host cannot serve, and this
   section is not painted on the desktop.
 
-**Planned 2026-12-04 (SL-J11): the source surfaces.** Three control points join this width, and none
-of them is painted until its phase lands. First run asks **Where are your photos?** with **This
-phone**, **My computer** and **Both**, and **Set up later** falling back to This phone. Settings →
+**Planned and partly landed 2026-12-04 (SL-J11): the source surfaces.** Three control points join
+this width. First run asks **Where are your photos?** with **This phone**, **My computer** and
+**Both**, and **Set up later** falling back to This phone; while nothing is paired, **Connect your
+computer** opens the same find/address/fingerprint/test/code form Settings paints, and returns to
+the question with the computer rows open once the computer is paired. Settings →
 **Library source** carries the same three, the paired computer's name and connection state, and
 Forget. The canvas header carries a one-line source chip naming the active library and whether the
 computer is reachable, holding the switch between two configured sources; offline it says the

@@ -3669,6 +3669,11 @@ is not a root and must not be scanned, watched or imported from.
   test, done); Settings → Library source; a source chip with connection state. Every string through
   `tl!` with rows in all six catalogues; safe areas; one accessibility element per control; screenshots.
   The desktop layout stays unchanged.
+  **Bootstrapped 2026-12-04:** the connect flow lands the last control point: the question's
+  `Connect your computer` opens a phone page painting the extracted `pairing_form` Settings already
+  uses, and `Done` returns to the question with the computer rows open. The code half of this phase is
+  complete; the screenshot half still has no baseline from this Mac (24/30, recorded in the progress
+  note below), so the phase is not ticked.
 - **4 — Server read path.** Background mirror sync on the phone (snapshot first, a delta when the wire
   has one), lazy byte-budgeted thumbnails and previews, and offline reads from the last mirror with a
   `last synced` label.
@@ -3986,6 +3991,33 @@ is the evidence the desktop layout did not move. Failed on the machine: `cargo x
 was at 100% (122 MB free); that is the machine, not the diff, and no cache another loop uses was deleted. Next: phase
 3's connect flow — the first-run question's computer rows and Settings' source section should lead through discover,
 fingerprint, code, test, done — then phase 4's mirror driver.
+
+**Progress (2026-12-04, phase 3's connect flow opens from the first-run question).** The first run no longer
+ends on a sentence that sends a person hunting for Settings: while nothing is paired, `Connect your
+computer` stands where that note did, and it opens a phone page that paints the very form Settings' Send to
+desktop section paints. `pairing_form` is that section's extracted body — find nearby desktops, address,
+port, fingerprint (through the 64-hex check), Test connection, pairing code, Pair — so the two hosts cannot
+drift. `connect_page` adds the page's own answer: the form and `Not now` while unpaired; once the host has
+a pairing, the address and the copy note, and `Done`. Done returns to the question with the computer rows
+open; the page chooses neither Server nor Both for the person, because only they know which of the two
+libraries the first run should read. The question stands down while the page is up
+(`!state.library_asked && !state.connect_open`), so the accesskit tree carries one page, not two;
+`connect_open` joins `phone_page_open`, and Escape closes the page before the question. The page is
+phone-only (`on_phone`) and the field defaults false, so the desktop layout, the five snapshot goldens and
+the existing first-run test's shape do not move. One string (`Connect your computer`) in all six
+catalogues; `Not now` and `Done` were already rows. Red first: with the door temporarily removed, the
+new test fails at `one door from the question: []`; with it, it opens the page, fills the address and
+code, sees `SendPair`, paints `Paired with 127.0.0.1:9`, taps Done, and taps `My computer` for
+`{ Server, Server }`. The previous first-run test now asks for the door rather than the retired note.
+Files: `crates/ui/src/shell.rs`, the six catalogues, this section, `docs/ROADMAP.md`, `docs/UX.md` and
+`CHECKPOINT.md`. Gates: `cargo fmt --all -- --check`, clippy on `sortlens-ui` with
+`--all-targets -- -D warnings`, `cargo test -p sortlens-ui --lib` (409), `cargo xtask layers`, the full
+`cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five goldens, unchanged) and `cargo xtask
+mobile ios` (exit 0, now that the worktrees are gone and the disk has room). Not passed here:
+`cargo xtask screenshots` — 6 passed and 24 of 30 failed on this Mac, whose renderer is not CI's
+lavapipe; no baseline was written, no PNG is in `git status`, and the unchanged snapshot goldens are the
+evidence the desktop layout did not move. Next: SL-J11.4's server read path (the mirror driver), so a
+paired phone can fill the library the chip now opens.
 
 ## Next slice and execution rules
 

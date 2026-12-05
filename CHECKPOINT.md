@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-fourth) — the first run's computer answer opens the pairing form
+
+- **Slice.** SL-J11 phase 3's connect flow: the first-run question's disabled computer rows now lead to
+  **Connect your computer**, which paints the pairing form Settings already hosts — find, address,
+  fingerprint, test, code, Pair — and, once the host records a pairing, **Done** returns to the question
+  with the computer rows open. The page chooses neither Server nor Both for the person.
+- **Shell.** `pairing_form` is `send_section`'s unpaired body extracted, so the two hosts cannot drift;
+  `connect_page` is a phone page (`on_phone`) with the form and **Not now**, then the paired address, the
+  copy note and **Done**. `UiState.connect_open` (default false) gates the question off while the page is
+  up, joins `phone_page_open`, and Escape closes it first. One string (**Connect your computer**) in all
+  six catalogues; **Not now** and **Done** already existed. Desktop layout, five snapshot goldens and the
+  existing first-run test's shape unchanged.
+- **Fail-then-pass.** With the door temporarily removed,
+  `the_first_runs_computer_answer_leads_to_the_pairing_flow` fails at `one door from the question: []`;
+  with it, it opens the page, fills `127.0.0.1`/`123456`, gets `SendPair`, paints
+  `Paired with 127.0.0.1:9` after the host's answer, taps Done, and taps **My computer** for
+  `{ Server, Server }`. The previous first-run test asks for the door instead of the retired note.
+- **Gates.** fmt, clippy `-p sortlens-ui --all-targets -- -D warnings`, `cargo test -p sortlens-ui --lib`
+  (409), `cargo xtask layers`, full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five
+  goldens unchanged), `cargo xtask mobile ios` (exit 0, the disk now has room). Not passed:
+  `cargo xtask screenshots` — 6 passed, 24 of 30 failed on this Mac (renderer is not lavapipe); no PNG
+  written, no baseline in `git status`.
+- **Files.** `crates/ui/src/shell.rs`, the six catalogues, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `docs/UX.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.4's server read path (the mirror driver), so the library the chip opens can fill; the
+  lease is released this tick.
+
 ## 2026-12-04 (two-hundred-and-twenty-third) — the phone's canvas names the library it reads and holds the switch
 
 - **Slice.** SL-J11 phase 3's source chip: a phone reading its paired computer's library now names that

@@ -4048,8 +4048,13 @@ the on-device Files/Documents round trip remains open.
     and `Set up later` (and the close) falling back to Phone; the question is asked once per settings
     document. The source chip now names the open library above the canvas title, says `not checked yet`, `reachable`
     or `away` from the host's last wire answer, holds the switch between the two configured libraries in `Both`, and
-    opens Settings when only the computer is configured; a phone-only setup and every desktop paint nothing. The
-    connect flow remains.
+    opens Settings when only the computer is configured; a phone-only setup and every desktop paint nothing.
+    **Landed 2026-12-04:** the connect flow opens from the question's `Connect your computer` while nothing
+    is paired, paints the very form Settings paints (find, address, fingerprint, test, code, Pair), and its
+    `Done` returns to the question with the computer rows open; the page chooses neither Server nor Both for
+    the person. The code half of this row is complete; the screenshot baseline is the only named item left,
+    and this Mac's renderer fails 24 of 30 scenes and writes no PNG, so CI's committed frames remain that
+    gate. Next: SL-J11.4's mirror driver.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
