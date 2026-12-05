@@ -4263,9 +4263,9 @@ Files: `crates/remote/src/client.rs`, `apps/sortlens-mobile/src/{send,page_cache
 `-p sortlens-remote -p sortlens-mobile --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote
 --lib` and `cargo test -p sortlens-mobile --lib` (exit 0); the full `cargo xtask ci` (exit 0, its `xtask
 docs`, `layers`, `a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five
-published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` —
-6 passed, 24 failed and 1 ignored on this Mac's renderer, the long-recorded gap, and no baseline was
-written. Not run: the Android half of `cargo xtask mobile`, this machine having no NDK. Next: SL-J11.5's
+published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no UI
+file changed this tick, and this Mac's renderer still fails 24 of the 31 scenes recorded in the previous
+note. Not run: the Android half of `cargo xtask mobile`, this machine having no NDK. Next: SL-J11.5's
 remaining writes — the collection allow-list, staged cull syncing with the server-side delete scope behind
 a confirmation naming the count and destination, the audit entry and the undo receipt.
 

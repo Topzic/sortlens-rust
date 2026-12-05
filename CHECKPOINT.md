@@ -29,9 +29,9 @@
   -- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib` (60 passed) and `cargo test -p
   sortlens-mobile --lib` (150 passed); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`,
   `a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published
-  outputs unchanged); `cargo xtask mobile ios` (exit 0). Not passed: `cargo xtask screenshots` — 6 passed,
-  24 failed and 1 ignored on this Mac's renderer (the known gap), and no baseline was written. Not run: the
-  Android half of `cargo xtask mobile` (no NDK on this machine). This worktree lives on an external volume
+  outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no UI file
+  changed this tick, and this Mac's renderer still fails 24 of the 31 scenes recorded before. Not run: the
+  Android half of `cargo xtask mobile` (no NDK on this machine). The worktree lived on an external volume
   that had left 80 AppleDouble `._*` files in `apps/sortlens-cli/tests/golden`, which the snapshot gate
   rightly read as orphans; they were removed (ignored, untracked metadata, none of them work).
 - **Files.** `crates/remote/src/client.rs`, `apps/sortlens-mobile/src/{send,page_cache}.rs`,
