@@ -4017,7 +4017,10 @@ mobile ios` (exit 0, now that the worktrees are gone and the disk has room). Not
 `cargo xtask screenshots` — 6 passed and 24 of 30 failed on this Mac, whose renderer is not CI's
 lavapipe; no baseline was written, no PNG is in `git status`, and the unchanged snapshot goldens are the
 evidence the desktop layout did not move. Next: SL-J11.4's server read path (the mirror driver), so a
-paired phone can fill the library the chip now opens.
+paired phone can fill the library the chip now opens. The lease could not be re-enabled this tick:
+`update_scheduled_task` (with and without the project, and with `bindToCurrentThread: false`) and
+`run_scheduled_task_now` each answered `parent_not_active` — the calling provider no longer owns an
+active thread run — so the sources task remains disabled and one manual enable restores the loop.
 
 ## Next slice and execution rules
 

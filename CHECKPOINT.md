@@ -24,8 +24,9 @@
   written, no baseline in `git status`.
 - **Files.** `crates/ui/src/shell.rs`, the six catalogues, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
   `docs/UX.md`, `CHECKPOINT.md`.
-- **Next.** SL-J11.4's server read path (the mirror driver), so the library the chip opens can fill; the
-  lease is released this tick.
+- **Next.** SL-J11.4's server read path (the mirror driver), so the library the chip opens can fill. The
+  lease could not be re-enabled: every `update_scheduled_task` and `run_scheduled_task_now` call
+  answered `parent_not_active`, so the sources task is still disabled and needs one manual enable.
 
 ## 2026-12-04 (two-hundred-and-twenty-third) — the phone's canvas names the library it reads and holds the switch
 
