@@ -180,7 +180,13 @@ mod tests {
             .expect("one photo")
     }
 
-    /// Every file under `dir` as its relative name and bytes, so a swap can say whether it wrote.
+    /// Every content file under `dir` as its relative name and bytes, so a swap can say whether it
+    /// wrote.
+    ///
+    /// The live lock file is left out: it is the handle an open library holds, not library content,
+    /// and Windows refuses to read a file whose lock another handle holds — so its bytes are
+    /// unreadable on one side of the swap and empty on the other without anything being written.
+    /// The log and the snapshot, which are the catalog, stay in.
     fn fingerprint(dir: &Path) -> Vec<(String, Vec<u8>)> {
         let mut files = Vec::new();
         let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
@@ -192,7 +198,9 @@ mod tests {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
-                } else if let Ok(bytes) = std::fs::read(&path) {
+                } else if entry.file_name() != std::ffi::OsStr::new(sortlens_catalog::store::LOCK_NAME)
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
                     let name = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().into_owned();
                     files.push((name, bytes));
                 }
@@ -200,6 +208,27 @@ mod tests {
         }
         files.sort();
         files
+    }
+
+    /// The live lock file is not the library's content, so it never counts as a write.
+    ///
+    /// Every open library holds `library.lock`, and Windows refuses to read a file whose lock
+    /// another handle holds: a fingerprint that took its bytes saw nothing while the library was
+    /// open and an empty file a moment later, when the swap had closed it — an unchanged library
+    /// reported as written. The gate is about content, and the lock is the handle, not content.
+    #[test]
+    fn the_live_lock_file_is_not_part_of_what_a_fingerprint_compares() {
+        let fixture = Fixture::new("phone-source-lock");
+        let dir = fixture.root().join("data").join("Library");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join(sortlens_catalog::store::LOG_NAME), b"a record").expect("log");
+        let without = fingerprint(&dir);
+        std::fs::write(dir.join(sortlens_catalog::store::LOCK_NAME), b"").expect("lock");
+        assert_eq!(
+            fingerprint(&dir),
+            without,
+            "the lock file is not content, whatever a reader can make of it"
+        );
     }
 
     /// A fresh install has two empty catalogs of its own, and the desktop's mirror is never inside

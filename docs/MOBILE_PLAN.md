@@ -3844,6 +3844,40 @@ progress when this tick checked at STEP 1. Under the loop's STEP 1 the next tick
 before taking another phase. Next: phase 3's onboarding question, Settings row and source chip, which
 now call this manager's `switch`.
 
+**Progress (2026-12-04, main's red CI: the swap's live lock and the stale settings-sync goldens).** Run
+`47452034530` at `7b2869a` was red in two jobs; under the loop's STEP 1 the repair is this tick's slice,
+and no SL-J11 phase advanced. (1) `ci (windows-latest)` failed
+`sources::tests::a_switch_opens_the_other_library_and_leaves_the_one_it_left_unwritten` with a
+`library.lock` in the library being left that the before-fingerprint did not have. The cause is the
+measurement, not a write: every open library holds `library.lock`, Windows refuses to read a file whose
+lock another handle holds, and the swap closes the catalog it leaves — so the helper skipped the lock
+while it was open and read an empty file a moment later, and reported the unchanged library as written.
+`fingerprint` now leaves `sortlens_catalog::store::LOCK_NAME` out: the lock is the handle, not content,
+while `ops.log` and `snapshot.json` stay in, and both directions of the swap (and the tap on the open
+source) still compare the catalog's bytes. Fail-then-pass:
+`the_live_lock_file_is_not_part_of_what_a_fingerprint_compares` was red with exactly the runner's
+left/right (`[("library.lock", []), ("ops.log", …)]` against `[("ops.log", …)]`) and is green;
+`cargo test -p sortlens-mobile --lib` is 136. (2) The `screenshots` job failed
+`settings_sync_paints_in_both_themes` on both `lavapipe/settings-sync-*` goldens, first at `bff5cba`.
+The committed pair predates that commit's section scopes: `ai_models_section` and `updates_section`
+now paint in a `Ui` whose own bounds come from the window, so their paragraphs stop wrapping at the
+dialog's 360-point default and the auto-sized window at 1700 points is about 60 points wider with its
+content reflowed; the scrolling 620-point scene keeps 360 and is unchanged. The pair was refreshed from
+run `47452034530`'s own painted frames, which is not a blind adoption: the same scene painted on this
+Mac matches those frames to 222 (paper) and 456 (charcoal) changed pixels of 1.53M — antialiasing only —
+while the committed pair differed by about 60k, and `settings-short-paper` and `phone-charcoal` still
+match their committed baselines to 222 and 233, so the rest of the set is current. Files:
+`apps/sortlens-mobile/src/sources.rs`, `crates/ui/tests/snapshots/lavapipe/settings-sync-paper.png`,
+`crates/ui/tests/snapshots/lavapipe/settings-sync-charcoal.png`, this section and `CHECKPOINT.md`;
+`docs/ROADMAP.md` needed no change. Gates: `cargo fmt --check -p sortlens-mobile`, clippy on the
+crate with `--all-targets -- -D warnings`, `cargo test -p sortlens-mobile --lib` (136), the full
+`cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five goldens) and `cargo xtask mobile ios`
+(exit 0). Not run: the Android half of `cargo xtask mobile` (no NDK on this machine) and `cargo xtask
+screenshots` — a Mac has no lavapipe set, and its renderer differs from the software rasteriser by more
+than the harness's zero-failed-pixel tolerance, so the committed frames are the CI renderer's own paint
+and the next CI run is that gate's proof. Next: SL-J11 phase 3's onboarding question, Settings row and
+source chip, which now call `SourceManager::switch`.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
