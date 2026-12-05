@@ -1306,3 +1306,19 @@
 	No restore has replaced this library yet	尚未有還原取代這個圖庫
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
 	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆
+	Library source	圖庫來源
+	One library at a time. Filters, albums and keywords never mix two.	一次只用一個圖庫。篩選條件、相簿與關鍵字不會混在一起。
+	This phone only	僅此手機
+	My computer only	僅我的電腦
+	Both libraries	兩個圖庫
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	尚未配對電腦。在「同步與裝置」中配對後，即可在此讀取它的圖庫。
+	Open now	目前開啟
+	Reading this phone	正在讀取此手機
+	Reading my computer	正在讀取我的電腦
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	電腦的照片會在背景複製到此手機；在同步功能推出前，圖庫會是空的。
+	The library could not be switched: {error}	無法切換圖庫：{error}
+	This is your computer’s library	這是您電腦的圖庫
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	照片會在背景複製到此手機；在同步功能推出前，這裡不會有任何照片。設定 →「圖庫來源」可切換回此手機。
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	備份屬於此手機；請在「圖庫來源」切換到此手機後再備份。
+	That changes this phone’s own library; switch to This phone under Library source first	這會變更此手機的圖庫；請先在「圖庫來源」切換到此手機。
+	Pair a computer under Sync & devices before choosing its library	選擇電腦的圖庫前，請先在「同步與裝置」中配對。

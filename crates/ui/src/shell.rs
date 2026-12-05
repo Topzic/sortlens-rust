@@ -336,6 +336,12 @@ pub enum Action {
     /// The interface language was switched (SL-L07): the shell has already switched its own
     /// strings and direction; the host persists the code.
     SetLanguage(String),
+    /// Choose which libraries this phone is set up to read (SL-J11). The host opens the catalog the
+    /// mode names before it writes the choice, so the ticked row follows the engine, not the tap.
+    SetLibraryMode(LibraryMode),
+    /// Read the other configured library now (SL-J11). Only offered while both are configured; the
+    /// host swaps the engine and records the choice.
+    SwitchLibrary(LibraryActive),
     MovePicks(Vec<PhotoId>),
     /// Put a moved batch back.
     UndoMove(u64),
@@ -532,6 +538,80 @@ pub struct SendSurface {
     /// paired phone offers it from `More`; the browse screen paints it and nothing else did (M8's
     /// remote library, the screen after the page that reads into rows).
     pub remote: Option<RemoteBrowse>,
+}
+
+/// Which libraries this phone is set up to read (SL-J11): its own, the paired computer's, or both
+/// configured with one of them open at a time.
+///
+/// This is the shell's copy of the host's `prefs::LibrarySource`. The ids are file format and the
+/// labels are catalogue rows, so a mode is named the same way in both layouts and nowhere else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryMode {
+    /// This phone's own library only.
+    #[default]
+    Phone,
+    /// The paired computer's library only.
+    Server,
+    /// Both configured; one of them open at a time.
+    Both,
+}
+
+impl LibraryMode {
+    /// The three modes the Settings question offers, this phone's first.
+    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
+
+    /// Whether this mode reads this phone's own library.
+    #[must_use]
+    pub const fn reads_phone(self) -> bool {
+        !matches!(self, Self::Server)
+    }
+
+    /// Whether this mode reads the computer's library.
+    #[must_use]
+    pub const fn reads_server(self) -> bool {
+        !matches!(self, Self::Phone)
+    }
+}
+
+/// Which configured library the shell is reading right now (SL-J11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryActive {
+    /// This phone's own catalog.
+    #[default]
+    Phone,
+    /// The paired computer's catalog, mirrored into a folder of this phone.
+    Server,
+}
+
+impl LibraryActive {
+    /// The two catalogs a shell can read, this phone's first.
+    pub const ALL: [Self; 2] = [Self::Phone, Self::Server];
+
+    /// Whether this is this phone's own library, the one the phone-only actions belong to.
+    #[must_use]
+    pub const fn is_phone(self) -> bool {
+        matches!(self, Self::Phone)
+    }
+}
+
+/// What the host knows about the library source, fed every frame the phone's Settings is open
+/// (SL-J11).
+///
+/// Default is a phone that has paired with nothing and reads only its own library: the honest
+/// answer for a build whose host has not said otherwise, rather than a placeholder that asks to be
+/// filled in. The shell paints this and asks for every change through [`Action::SetLibraryMode`]
+/// and [`Action::SwitchLibrary`]; the host opens the catalog before it writes the choice, so a
+/// refusal leaves this surface on the open engine and the host's sentence says why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibrarySurface {
+    /// The libraries this phone is set up to read.
+    pub mode: LibraryMode,
+    /// The one that is open.
+    pub active: LibraryActive,
+    /// A computer is paired, so its library can be chosen.
+    pub paired: bool,
+    /// The host's sentence for the last choice it refused.
+    pub failure: Option<String>,
 }
 
 /// One photograph in the paired desktop's library, as the wire lists it: what a cell prints and
@@ -1810,6 +1890,9 @@ pub struct UiState {
     /// The phone's link to a paired desktop, fed by the host every frame the Settings dialog
     /// is open. Default is the unpaired state.
     pub send: SendSurface,
+    /// Which library the phone reads (SL-J11), fed by the host every frame from the settings file
+    /// and the engine that is open. Default is this phone's own library, unpaired.
+    pub library: LibrarySurface,
     /// What the person typed into the send section's host field, between frames.
     pub send_host: String,
     /// What the person typed into the send section's port field, between frames.
@@ -2011,6 +2094,7 @@ impl UiState {
             pending_shortcut_import: None,
             server: ServerSurface::default(),
             send: SendSurface::default(),
+            library: LibrarySurface::default(),
             phone_shelf: false,
             phone_remote_photo: None,
             phone_remote_info: false,
@@ -2188,6 +2272,16 @@ impl UiState {
                 && self.search.trim().is_empty()
                 && self.kind_filter.is_none()
         })
+    }
+
+    /// Whether the open catalog is this phone's own (SL-J11).
+    ///
+    /// The phone-only actions — its photo library, its folders, its backups — belong to this
+    /// library. While the computer's mirror is open they are not offered against a catalog the
+    /// phone does not own, and the host refuses them if one arrives anyway.
+    #[must_use]
+    pub fn phone_library_open(&self) -> bool {
+        self.library.active.is_phone()
     }
 
     /// The filter the paired desktop can answer: the grid's own speaking dimensions, without
@@ -10845,7 +10939,7 @@ fn empty_library(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
             // A phone has no toolbar to add a folder from, so dismissing the card must not leave the
             // screen with no way back in: the quiet phone library keeps the one action. The desktop
             // keeps its blank grid, where the toolbar's own Add Folder is always in reach.
-            Empty::Quiet if state.narrow && !scanning && roots == 0 && library == 0 => phone_add_prompt(ui, t, actions),
+            Empty::Quiet if state.narrow && !scanning && roots == 0 && library == 0 => phone_add_prompt(ui, t, state, actions),
             Empty::Quiet => {}
         }
     });
@@ -10967,6 +11061,10 @@ fn welcome_add(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<A
 /// so the column here says what a phone can do and gives the whole width to the two buttons a thumb
 /// presses: the primary one is 48 points tall and the quiet one 44.
 fn welcome_add_phone(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<Action>) {
+    if !state.phone_library_open() {
+        mirror_empty_card(ui, t, state);
+        return;
+    }
     let width = ui.available_width().min(420.0);
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
@@ -11017,8 +11115,44 @@ fn welcome_add_phone(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut
     });
 }
 
+/// The computer's library while its mirror is still empty (SL-J11).
+///
+/// The grid is not a first launch and adding this phone's photos would write into the wrong
+/// catalog, so the card says whose library this is and where the switch back is. The sync that
+/// fills the mirror is phase 4's; until it ships the sentence is the honest state, not a spinner.
+fn mirror_empty_card(ui: &mut Ui, t: &Tokens, state: &mut UiState) {
+    let width = ui.available_width().min(420.0);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(tl!("This is your computer’s library")).size(20.0).strong());
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(tl!(
+                "Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone."
+            ))
+            .size(12.5)
+            .color(t.text_muted),
+        );
+        ui.add_space(16.0);
+        if ui
+            .add(
+                Button::new(RichText::new(tl!("Library source")).size(13.5))
+                    .min_size(vec2(width, 44.0))
+                    .fill(t.card),
+            )
+            .clicked()
+        {
+            state.settings_open = true;
+        }
+    });
+}
+
 /// The phone's quiet library: the card is dismissed, and the one action still has to be reachable.
-fn phone_add_prompt(ui: &mut Ui, t: &Tokens, actions: &mut Vec<Action>) {
+fn phone_add_prompt(ui: &mut Ui, t: &Tokens, state: &mut UiState, actions: &mut Vec<Action>) {
+    if !state.phone_library_open() {
+        mirror_empty_card(ui, t, state);
+        return;
+    }
     let width = ui.available_width().min(420.0);
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
@@ -19376,6 +19510,23 @@ fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
     }
     let mut open = state.phone_backup;
     dialog_page(ui, t, tl!("Backup"), "phone_backup", &mut open, |ui| {
+        if !state.phone_library_open() {
+            // The mirror is the computer's library; a backup of it would name folders this phone
+            // does not hold, so the page says whose library is open instead of offering the file.
+            ui.label(
+                RichText::new(tl!(
+                    "Backups are this phone’s own; switch to This phone under Library source to back it up."
+                ))
+                .size(11.0)
+                .color(t.text_faint),
+            );
+            ui.add_space(10.0);
+            if ui.button(RichText::new(tl!("Library source")).size(13.0)).clicked() {
+                state.phone_backup = false;
+                state.settings_open = true;
+            }
+            return;
+        }
         ui.label(
             RichText::new(tl!(
                 "Photos are never copied, so a backup holds the index and the review state, not pixels."
@@ -20362,6 +20513,88 @@ fn info_note(ui: &mut Ui, t: &Tokens, text: &str) {
     crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
 }
 
+/// A library mode's name in the reader's language (SL-J11).
+fn library_mode_word(mode: LibraryMode) -> &'static str {
+    match mode {
+        LibraryMode::Phone => tl!("This phone only"),
+        LibraryMode::Server => tl!("My computer only"),
+        LibraryMode::Both => tl!("Both libraries"),
+    }
+}
+
+/// The name of the open catalog, under "Open now" (SL-J11).
+fn library_active_word(active: LibraryActive) -> &'static str {
+    match active {
+        LibraryActive::Phone => tl!("Reading this phone"),
+        LibraryActive::Server => tl!("Reading my computer"),
+    }
+}
+
+/// The phone's library source (SL-J11), in Settings: which catalogs this phone is set up to read
+/// and which one is open.
+///
+/// Every row is the host's answer painted back, never a switch the shell makes itself: a tap is an
+/// [`Action`], and the host opens the catalog before it records the choice, so a refusal leaves the
+/// ticked row on the catalog that really is open and the host's sentence underneath.
+fn library_source_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let surface = state.library.clone();
+    ui.label(RichText::new(tl!("Library source")).size(11.0).color(t.text_muted));
+    ui.label(
+        RichText::new(tl!("One library at a time. Filters, albums and keywords never mix two."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+    for mode in LibraryMode::ALL {
+        // A computer's mode is offered only where a computer is paired: a row that would fail on its
+        // own tap is not a choice, and naming a library this phone cannot open would be a promise.
+        if mode.reads_server() && !surface.paired {
+            continue;
+        }
+        if ui.radio(surface.mode == mode, library_mode_word(mode)).clicked() && surface.mode != mode {
+            actions.push(Action::SetLibraryMode(mode));
+        }
+    }
+    if !surface.paired {
+        ui.label(
+            RichText::new(tl!(
+                "No computer is paired yet. Pair one under Sync & devices to read its library here."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    }
+    if surface.mode == LibraryMode::Both && surface.paired {
+        ui.add_space(4.0);
+        ui.label(RichText::new(tl!("Open now")).size(10.5).color(t.text_muted));
+        for active in LibraryActive::ALL {
+            if ui.radio(surface.active == active, library_active_word(active)).clicked() && surface.active != active {
+                actions.push(Action::SwitchLibrary(active));
+            }
+        }
+    }
+    if surface.mode.reads_server() && surface.paired {
+        // The mirror's emptiness is a fact about this build, said before the person finds an empty
+        // grid and wonders whether their computer's photos were lost.
+        ui.label(
+            RichText::new(tl!(
+                "The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    }
+    if let Some(error) = &surface.failure {
+        ui.label(
+            RichText::new(crate::i18n::fmt(
+                tl!("The library could not be switched: {error}"),
+                &[("error", error)],
+            ))
+            .size(10.5)
+            .color(t.reject),
+        );
+    }
+}
+
 /// The phone's Settings, as a page of its own instead of a floating desktop window.
 ///
 /// The body is the same [`settings_body`] the window hosts — no section is a phone-only copy that
@@ -20412,6 +20645,11 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
             }
         }
     });
+    if state.narrow {
+        ui.add_space(8.0);
+        ui.separator();
+        library_source_section(ui, state, t, actions);
+    }
     ui.add_space(8.0);
     ui.separator();
     ui.label(RichText::new(tl!("Library")).size(11.0).color(t.text_muted));
@@ -20437,29 +20675,39 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     ui.add_space(8.0);
     ui.separator();
     ui.label(RichText::new(tl!("Backup")).size(11.0).color(t.text_muted));
-    ui.horizontal(|ui| {
-        if ui
-            .button(RichText::new(tl!("Back up library…")).size(12.0))
-            .on_hover_text(tl!("One verified file holding the index and every decision"))
-            .clicked()
-        {
-            actions.push(Action::Backup);
-        }
-        if ui
-            .button(RichText::new(tl!("Restore into a folder…")).size(12.0))
-            .on_hover_text(tl!("Unpack a backup as a separate library; the open one is untouched"))
-            .clicked()
-        {
-            actions.push(Action::RestoreBackup);
-        }
-    });
-    ui.label(
-        RichText::new(tl!(
-            "Photos are never copied, so a backup holds the index and the review state, not pixels."
-        ))
-        .size(10.5)
-        .color(t.text_faint),
-    );
+    if state.phone_library_open() {
+        ui.horizontal(|ui| {
+            if ui
+                .button(RichText::new(tl!("Back up library…")).size(12.0))
+                .on_hover_text(tl!("One verified file holding the index and every decision"))
+                .clicked()
+            {
+                actions.push(Action::Backup);
+            }
+            if ui
+                .button(RichText::new(tl!("Restore into a folder…")).size(12.0))
+                .on_hover_text(tl!("Unpack a backup as a separate library; the open one is untouched"))
+                .clicked()
+            {
+                actions.push(Action::RestoreBackup);
+            }
+        });
+        ui.label(
+            RichText::new(tl!(
+                "Photos are never copied, so a backup holds the index and the review state, not pixels."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    } else {
+        ui.label(
+            RichText::new(tl!(
+                "Backups are this phone’s own; switch to This phone under Library source to back it up."
+            ))
+            .size(10.5)
+            .color(t.text_faint),
+        );
+    }
     ui.add_space(8.0);
     ui.separator();
     ui.label(RichText::new(tl!("Shortcuts")).size(11.0).color(t.text_muted));
@@ -42179,6 +42427,139 @@ mod tests {
             actions.contains(&Action::ReopenRollbackLibrary),
             "the row hands the swap to the host, which owns the record: {actions:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Settings names the library source and asks the host to open the other catalog
+    /// (SL-J11). The ticked rows are the catalog that is actually open, not a copy the shell
+    /// flipped: a tap is an [`Action`] like `SetTheme`, so a refused open leaves the row where the
+    /// engine is and the host's refusal is the sentence the section paints.
+    #[test]
+    fn the_phones_settings_switch_between_this_phone_and_its_desktop() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-library-source");
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        state.settings_open = true;
+        state.library = LibrarySurface {
+            mode: LibraryMode::Both,
+            active: LibraryActive::Phone,
+            paired: true,
+            failure: None,
+        };
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        for name in [
+            "Library source",
+            "This phone only",
+            "My computer only",
+            "Both libraries",
+            "Open now",
+            "Reading this phone",
+            "Reading my computer",
+        ] {
+            assert!(says(&page, name), "Settings names {name}: {:?}", spoken_labels(&page));
+        }
+
+        // The configured mode is a choice of its own: asking for this phone only hands the mode to
+        // the host, which is what writes it and opens the catalog it names.
+        let at = middle(&page, "This phone only");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(
+            actions,
+            vec![Action::SetLibraryMode(LibraryMode::Phone)],
+            "a mode tap is an action, not a local flip"
+        );
+
+        // With both configured, the open catalog is this phone's, and a tap on the other one asks
+        // the host for the swap without claiming it has happened.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let at = middle(&page, "Reading my computer");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(
+            actions,
+            vec![Action::SwitchLibrary(LibraryActive::Server)],
+            "the tap hands the swap to the host, which owns the engine"
+        );
+        assert_eq!(
+            state.library.active,
+            LibraryActive::Phone,
+            "the shell does not claim a catalog it has not been handed"
+        );
+
+        // The host answered with the desktop's catalog: the row moves, and the phone-only actions
+        // on this page are not offered against a library this phone does not own.
+        state.library.active = LibraryActive::Server;
+        state.library.failure = Some("no catalog at Server/Library".into());
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&page, "Reading my computer"));
+        assert!(says(&page, "The library could not be switched: no catalog at Server/Library"));
+        assert!(says(
+            &page,
+            "Backups are this phone’s own; switch to This phone under Library source to back it up."
+        ));
+        assert!(!says(&page, "Back up library…"), "a mirror is not backed up by this phone");
+        assert!(!says(&page, "Restore into a folder…"));
+
+        // And the way back is the same switch in the other direction.
+        let at = middle(&page, "Reading this phone");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(actions, vec![Action::SwitchLibrary(LibraryActive::Phone)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone that has paired with no desktop offers only its own library: Settings must not name a
+    /// catalog the phone cannot open (SL-J11), so it asks for the pairing instead of offering a row
+    /// that would fail.
+    #[test]
+    fn an_unpaired_phone_offers_only_its_own_library() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-library-unpaired");
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        state.settings_open = true;
+        state.library = LibrarySurface::default();
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(says(&page, "This phone only"));
+        assert!(!says(&page, "My computer only"), "there is no computer to name");
+        assert!(!says(&page, "Both libraries"));
+        assert!(
+            says(
+                &page,
+                "No computer is paired yet. Pair one under Sync & devices to read its library here."
+            ),
+            "the section says how a computer becomes a source: {:?}",
+            spoken_labels(&page)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The computer's library, while its mirror is empty, is not a first launch: it offers no way to
+    /// add this phone's photos into a catalog the phone does not own (SL-J11).
+    #[test]
+    fn the_computers_empty_library_offers_no_phone_only_action() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-mirror-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.library = LibrarySurface {
+            mode: LibraryMode::Server,
+            active: LibraryActive::Server,
+            paired: true,
+            failure: None,
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+
+        let (page, actions) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(actions.is_empty());
+        assert!(
+            says(&page, "This is your computer’s library"),
+            "the empty grid says whose library it is: {:?}",
+            spoken_labels(&page)
+        );
+        assert!(!says(&page, "Add photos"), "the mirror's emptiness is not the phone's to fill");
+        assert!(!says(&page, "No photos yet"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

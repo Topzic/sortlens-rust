@@ -3878,6 +3878,55 @@ than the harness's zero-failed-pixel tolerance, so the committed frames are the 
 and the next CI run is that gate's proof. Next: SL-J11 phase 3's onboarding question, Settings row and
 source chip, which now call `SourceManager::switch`.
 
+**Progress (2026-12-04, phase 3's Settings switcher and the phone-only gate).** The source choice
+is a control now, not only a file. `crates/ui/src/shell.rs` gains `LibraryMode { Phone, Server, Both }`,
+`LibraryActive { Phone, Server }` and `LibrarySurface { mode, active, paired, failure }`, fed by the
+host every frame from the settings file and the engine the manager has open; the phone's Settings
+paints a **Library source** section between Language and the XMP row. The three modes are the
+question — This phone only, My computer only, Both libraries — and the computer's rows are offered
+only while the file records a pairing, so an unpaired phone is never shown a control that would
+refuse it. With both configured, **Open now** names the catalog that is open and offers the other.
+Every tap is an `Action` (`SetLibraryMode`/`SwitchLibrary`), never a local flip: the ticked row is
+what the manager has open, so a refused switch does not move it.
+`SourceManager::choose` in `apps/sortlens-mobile/src/sources.rs` opens the catalog the choice names
+before it writes the file (the `switch` rule), answers `ChoiceError::Unpaired` before touching a
+folder, and keeps the file naming the catalog that is still open when an open fails; the host paints
+the manager's sentence — "The library could not be switched: {error}" — under the radios where the tap
+was.
+
+The empty mirror is not a first launch. `welcome_add_phone` and `phone_add_prompt` paint "This is
+your computer's library" and the honest sentence that the copy-on sync ships in phase 4, with the door
+to the source section, instead of "Add photos"; the Settings Backup section and the phone Backup page
+replace their controls with "Backups are this phone's own…"; and `PickFolder`, `Rescan`,
+`BackupNow`, `RestoreBackupNow` and `ReopenRollbackLibrary` are refused with one sentence if one
+still arrives, while `scan_roots`/`start_next_scan` drop a queue that belongs to the phone's catalog
+rather than writing the mirror. The desktop layout is unchanged: the section paints only in the
+phone's narrow settings body.
+
+Still phase 3's: the first-run where-are-your-photos question (this section is its Settings half),
+the connect flow's screens (Sync & devices is the pairing door today), and the canvas source chip
+with connection state. Sixteen strings, one row each in all six catalogues.
+
+Fail-then-pass: the three shell tests (`the_phones_settings_switch_between_this_phone_and_its_desktop`,
+`an_unpaired_phone_offers_only_its_own_library`,
+`the_computers_empty_library_offers_no_phone_only_action`) and `sources.rs`'s
+`a_settings_choice_opens_the_target_before_the_file_records_it` were written first and did not
+compile against the previous build (no `LibraryMode`/`LibrarySurface`, no `choose`), then pass.
+The host test opens Both with the mirror as the active source, replaces `Server/Library` with a file
+so `choose` refuses, and asserts the engine and the stored active source still read Phone; it also
+clears the pairing and asserts `ChoiceError::Unpaired` with the file unchanged. Files:
+`crates/ui/src/shell.rs`, `crates/ui/src/lib.rs`, the six catalogues,
+`apps/sortlens-mobile/src/{lib.rs,prefs.rs,sources.rs}`, this section and `docs/ROADMAP.md`.
+Gates: `cargo fmt --all -- --check` (exit 0), `cargo clippy -p sortlens-ui --all-targets
+-- -D warnings` and `cargo clippy -p sortlens-mobile --all-targets -- -D warnings` (exit 0),
+`cargo test -p sortlens-ui --lib` (408 passed), `cargo test -p sortlens-mobile --lib` (137
+passed), the full `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (exit 0, five goldens
+unchanged — the phone's narrow Settings is not one of them) and `cargo xtask mobile ios`
+(exit 0). Not run: `cargo xtask screenshots` (a Mac has no lavapipe set) and the Android half of
+`cargo xtask mobile` (no NDK on this machine, so CI's runner is that check). Next: the
+rest of phase 3 — the first-run where-are-your-photos question, the connect flow's screens and the
+canvas source chip — then phase 4's mirror driver, which the empty-library sentences already name.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

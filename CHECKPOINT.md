@@ -1,5 +1,37 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-second) — the phone's Settings choose the library its shell reads
+
+- **Slice.** SL-J11.3's Settings half: the phone's Settings now paints **Library source** — This phone
+  only, My computer only and Both libraries — with **Open now** when both are configured, and the host
+  answers a tap by opening that catalog before it records the choice. The first-run question, the
+  connect flow's screens and the canvas source chip are still phase 3's.
+- **What a tap does.** The shell gains `LibraryMode`, `LibraryActive` and `LibrarySurface`; the host
+  refills the surface every frame from the settings file and the open engine, so the ticked row is
+  what is really open. `SourceManager::choose` refuses an unpaired choice before it touches a folder,
+  opens the target before writing the file, and leaves both alone when the open fails; the host paints
+  "The library could not be switched: {error}" under the radios.
+- **The empty mirror is not a first launch.** The grid and the phone Backup page say this is the
+  computer's library, that its copy-on sync ships in phase 4, and how to switch back, instead of
+  offering Add photos; Backup, Restore, Rescan, folder picking and rollback-reopen are withheld while
+  the mirror is open and refused by the host if one still arrives, and a scan queue that belongs to the
+  phone's catalog is dropped rather than written to the mirror.
+- **Fail-then-pass.** Four tests written first — three in `crates/ui/src/shell.rs`, one in
+  `apps/sortlens-mobile/src/sources.rs` — did not compile against the previous build (no
+  `LibraryMode`/`LibrarySurface`, no `choose`) and pass. The host test proves a refused open leaves
+  the engine and the stored active source on Phone, and that an unpaired choice answers
+  `ChoiceError::Unpaired` without rewriting the file.
+- **Gates.** `cargo fmt --all -- --check`, clippy on `sortlens-ui`, `sortlens-mobile` and the
+  workspace (exit 0), `cargo test -p sortlens-ui --lib` (408 passed), `cargo test -p sortlens-mobile
+  --lib` (137 passed), the full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five
+  goldens unchanged) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` (no lavapipe set on this Mac) and the Android
+  half of `cargo xtask mobile` (no NDK here; CI's runner checks it).
+- **Files.** `crates/ui/src/shell.rs`, `crates/ui/src/lib.rs`, the six catalogues,
+  `apps/sortlens-mobile/src/{lib.rs,prefs.rs,sources.rs}`, `apps/sortlens/src/main.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `docs/UX.md`, `CHECKPOINT.md`.
+- **Next.** The rest of phase 3 — the first-run where-are-your-photos question, the connect flow's
+  screens and the canvas source chip — then phase 4's mirror driver.
+
 ## 2026-12-04 (two-hundred-and-twenty-first) — a live lock is not a write, and a stale golden is repainted
 
 - **Slice.** Fixing `main`'s red CI, which this loop takes as the tick's slice when it is red: run

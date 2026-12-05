@@ -1306,3 +1306,19 @@
 	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
 	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại
+	Library source	Nguồn thư viện
+	One library at a time. Filters, albums and keywords never mix two.	Mỗi lần một thư viện. Bộ lọc, album và từ khóa không bao giờ trộn hai thư viện.
+	This phone only	Chỉ điện thoại này
+	My computer only	Chỉ máy tính của tôi
+	Both libraries	Cả hai thư viện
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	Chưa ghép nối máy tính nào. Hãy ghép nối trong “Đồng bộ & thiết bị” để đọc thư viện của máy ở đây.
+	Open now	Đang mở
+	Reading this phone	Đang đọc điện thoại này
+	Reading my computer	Đang đọc máy tính của tôi
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	Ảnh của máy tính được sao chép vào điện thoại này trong nền; cho đến khi tính năng đồng bộ ra mắt, thư viện sẽ mở trống.
+	The library could not be switched: {error}	Không thể chuyển thư viện: {error}
+	This is your computer’s library	Đây là thư viện của máy tính bạn
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	Ảnh được sao chép vào điện thoại này trong nền; cho đến khi tính năng đồng bộ ra mắt, thư viện trống. Cài đặt → Nguồn thư viện để quay lại điện thoại này.
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	Bản sao lưu thuộc về điện thoại này; hãy chuyển sang Điện thoại này trong Nguồn thư viện để sao lưu.
+	That changes this phone’s own library; switch to This phone under Library source first	Thao tác này thay đổi thư viện của điện thoại này; hãy chuyển sang Điện thoại này trong Nguồn thư viện trước.
+	Pair a computer under Sync & devices before choosing its library	Hãy ghép nối máy tính trong “Đồng bộ & thiết bị” trước khi chọn thư viện của máy.

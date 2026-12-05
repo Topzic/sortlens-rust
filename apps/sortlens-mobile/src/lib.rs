@@ -38,6 +38,17 @@ use crate::prefs::PhonePrefs;
 use crate::send::DesktopLink;
 use crate::sources::SourceManager;
 
+/// What the shell's Settings paints about the library source (SL-J11): the mode the file records,
+/// the catalog the engine opened, and whether a computer is paired so its library can be offered.
+fn library_surface(store: &SettingsStore<PhonePrefs>, active: prefs::ActiveSource) -> sortlens_ui::LibrarySurface {
+    sortlens_ui::LibrarySurface {
+        mode: store.get().library_source().shell(),
+        active: active.shell(),
+        paired: store.get().desktop.paired(),
+        failure: None,
+    }
+}
+
 /// The rectangle the shell may paint in: the window less the phone's safe-area insets, clipped to
 /// the window. A desktop reports no insets, so its layout is exactly the whole window.
 ///
@@ -239,6 +250,9 @@ impl App {
         if let Some(error) = failure {
             ui.notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
         }
+        // The Settings rows are the file's choice and the catalog that opened, so the first frame
+        // ticks what a relaunch would really read.
+        ui.library = library_surface(&store, sources.active());
         // A previous install's container can leave roots behind that can never be read again; they
         // are dropped before anything scans, so the live library is not counted twice.
         forget_previous_containers(sources.engine_mut(), &data_dir);
@@ -444,12 +458,23 @@ impl App {
 
     /// Queue folders for the engine, which accepts one scan at a time.
     fn scan_roots(&mut self, roots: Vec<PathBuf>) {
+        // These folders are this phone's own, and the mirror is the computer's catalog: a scan
+        // while the mirror is open would write the phone's photos into the library the person is
+        // not looking at (SL-J11).
+        if !self.ui.phone_library_open() {
+            return;
+        }
         self.deferred_roots = roots.into_iter();
         self.start_next_scan();
     }
 
     /// Start the next queued folder when the engine's one scan slot is free.
     fn start_next_scan(&mut self) {
+        if !self.ui.phone_library_open() {
+            // A queue filled before the switch names folders of a catalog that is no longer open.
+            self.deferred_roots = std::vec::Vec::new().into_iter();
+            return;
+        }
         if self.deferred_roots.len() == 0 || self.sources.engine().scan_progress().is_some() {
             return;
         }
@@ -830,6 +855,9 @@ impl App {
         // next launch opens the way this one ended: the OS may end the process at any moment, and
         // `tick` is what saves on a debounce (the desktop's own rule).
         prefs::record(&mut self.store, &action);
+        if self.apply_library_source(&action) {
+            return;
+        }
         match action {
             Action::SetTheme(kind) => {
                 // A tapped preset is the person's own choice, so the phone's light/dark setting
@@ -862,14 +890,22 @@ impl App {
             Action::SetMotion(motion) => self.ui.motion = motion,
             Action::SetSort(sort) => self.ui.sort = sort,
             Action::Notice(text) => self.ui.notice(text),
-            Action::PickFolder => self.add_device_photos(),
-            Action::Rescan(root) => match self.sources.engine_mut().begin_scan(root.clone()) {
-                Ok(()) => {
-                    let folder = places::folder_name(&root);
-                    self.ui.notice(i18n::fmt("Rescanning {folder}…", &[("folder", &folder)]));
+            Action::PickFolder => {
+                if !self.refuses_phone_only() {
+                    self.add_device_photos();
                 }
-                Err(error) => self.ui.notice(error.to_string()),
-            },
+            }
+            Action::Rescan(root) => {
+                if !self.refuses_phone_only() {
+                    match self.sources.engine_mut().begin_scan(root.clone()) {
+                        Ok(()) => {
+                            let folder = places::folder_name(&root);
+                            self.ui.notice(i18n::fmt("Rescanning {folder}…", &[("folder", &folder)]));
+                        }
+                        Err(error) => self.ui.notice(error.to_string()),
+                    }
+                }
+            }
             Action::RemoveRoot(root) => match self.sources.engine_mut().remove_root(&root) {
                 Ok(count) => {
                     let n = i18n::count(count as u64);
@@ -939,9 +975,21 @@ impl App {
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
             Action::Backup => self.ui.phone_backup = true,
-            Action::BackupNow => self.back_up_library(),
-            Action::RestoreBackupNow => self.restore_library(),
-            Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
+            Action::BackupNow => {
+                if !self.refuses_phone_only() {
+                    self.back_up_library();
+                }
+            }
+            Action::RestoreBackupNow => {
+                if !self.refuses_phone_only() {
+                    self.restore_library();
+                }
+            }
+            Action::ReopenRollbackLibrary => {
+                if !self.refuses_phone_only() {
+                    self.reopen_rollback_library();
+                }
+            }
             Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
@@ -1112,6 +1160,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         self.poll_link(&ctx);
+        // The source choice is the settings file's and the engine's, so it is refreshed every
+        // frame: a pairing, a removal or a Clear local data between two paints changes what the
+        // shell may offer, and a row painted from a stale copy would name a library that is gone.
+        self.ui.library.mode = self.store.get().library_source().shell();
+        self.ui.library.active = self.sources.active().shell();
+        self.ui.library.paired = self.store.get().desktop.paired();
         // The window is the whole screen, and iOS paints its status bar and home indicator over
         // it. Everything the shell lays out goes in the part a person can see, and the reserved
         // strips are painted as the bars' chrome so the screen does not end in black bands.
@@ -1192,6 +1246,77 @@ impl App {
 
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
+    /// Answer the Settings source controls (SL-J11): the host owns the swap, so it opens the catalog
+    /// the choice names before it writes the choice, and the shell's ticked row is what is really open.
+    ///
+    /// Answers whether the action was one of these, so `apply`'s match stays about the rest of the
+    /// shell.
+    fn apply_library_source(&mut self, action: &Action) -> bool {
+        match action {
+            Action::SetLibraryMode(mode) => {
+                let mode = match mode {
+                    sortlens_ui::LibraryMode::Phone => prefs::LibrarySource::Phone,
+                    sortlens_ui::LibraryMode::Server => prefs::LibrarySource::Server,
+                    sortlens_ui::LibraryMode::Both => prefs::LibrarySource::Both,
+                };
+                let active = self.store.get().active_source();
+                self.choose_library(mode, active);
+                true
+            }
+            Action::SwitchLibrary(active) => {
+                let selected = match active {
+                    sortlens_ui::LibraryActive::Phone => prefs::ActiveSource::Phone,
+                    sortlens_ui::LibraryActive::Server => prefs::ActiveSource::Server,
+                };
+                let mode = self.store.get().library_source();
+                self.choose_library(mode, selected);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Apply the Settings source choice (SL-J11) through the manager and paint its answer.
+    ///
+    /// The manager opens the catalog before it writes the file, so success is the only case that
+    /// moves the ticked row; a refusal keeps the open catalog and puts the host's sentence under
+    /// the radios, where the tap was.
+    fn choose_library(&mut self, mode: prefs::LibrarySource, active: prefs::ActiveSource) {
+        match self.sources.choose(&mut self.store, mode, active) {
+            Ok(report) => {
+                self.ui.library = library_surface(&self.store, report.to);
+            }
+            Err(sources::ChoiceError::Unpaired) => {
+                // The section's own unpaired sentence already says this; nothing under the radios
+                // calls it a failed switch of a catalog that was never offered.
+                self.ui
+                    .notice(i18n::tr("Pair a computer under Sync & devices before choosing its library"));
+            }
+            Err(sources::ChoiceError::Open(error)) => {
+                // The section wraps the reason in its own sentence, so the stored failure is the
+                // reason only; the notice is the whole thing, where a tap has no radios beside it.
+                self.ui.library.failure = Some(error.clone());
+                self.ui
+                    .notice(i18n::fmt("The library could not be switched: {error}", &[("error", &error)]));
+            }
+        }
+    }
+
+    /// Whether a tap writes this phone's own library while the computer's mirror is open (SL-J11).
+    ///
+    /// The phone's photos, its folders and its backups belong to its own catalog. While the mirror
+    /// is open the screens do not offer them, and a tap that still arrives is answered with the
+    /// way back rather than writing a library nobody is looking at.
+    fn refuses_phone_only(&mut self) -> bool {
+        if self.ui.phone_library_open() {
+            return false;
+        }
+        self.ui.notice(i18n::tr(
+            "That changes this phone’s own library; switch to This phone under Library source first",
+        ));
+        true
+    }
+
     fn save_link(&mut self) {
         let (host, port, token, device) = self.link.config();
         let host = host.to_owned();

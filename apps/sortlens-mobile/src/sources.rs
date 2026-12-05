@@ -6,9 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use craft_settings::SettingsStore;
 use sortlens_engine::Engine;
 
-use crate::prefs::ActiveSource;
+use crate::prefs::{ActiveSource, LibrarySource, PhonePrefs};
 
 /// The folder one library source's catalog lives in.
 ///
@@ -36,6 +37,18 @@ pub struct SwitchReport {
     pub library: PathBuf,
     /// Whether a catalog was opened; switching to the source already open answers `false`.
     pub reopened: bool,
+}
+
+/// Why a Settings choice did not move the open catalog (SL-J11).
+///
+/// The two refusals are different sentences because they ask for different things: one for a
+/// pairing, the other for a folder this app can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChoiceError {
+    /// The mode names a computer this phone has not paired with.
+    Unpaired,
+    /// The catalog the choice names could not be opened, as the engine's own sentence.
+    Open(String),
 }
 
 /// The one catalog the shell reads, and the way the choice changes it.
@@ -130,6 +143,44 @@ impl SourceManager {
         })
     }
 
+    /// Apply a choice made in Settings (SL-J11): open the catalog the mode and open-source name,
+    /// and only once it opened, write the choice.
+    ///
+    /// A mode that names the computer asks for a pairing first: an unpaired phone's file says its
+    /// own library and stays there, whatever ids a later build left behind. The order matters the
+    /// same way it does in [`Self::switch`] — the file never names a catalog that would not open,
+    /// so a refusal leaves the engine and the recorded choice together, and a tap that failed is
+    /// not replayed as a broken launch after a restart.
+    pub fn choose(
+        &mut self,
+        store: &mut SettingsStore<PhonePrefs>,
+        mode: LibrarySource,
+        active: ActiveSource,
+    ) -> Result<SwitchReport, ChoiceError> {
+        if mode.reads_server() && !store.get().desktop.paired() {
+            return Err(ChoiceError::Unpaired);
+        }
+        // A mode that reads only one catalog opens that one, whatever the row under it said; `Both`
+        // keeps the requested source.
+        let target = match mode {
+            LibrarySource::Phone => ActiveSource::Phone,
+            LibrarySource::Server => ActiveSource::Server,
+            LibrarySource::Both => active,
+        };
+        let report = self.switch(target).map_err(ChoiceError::Open)?;
+        let stored = store.get().sources.clone();
+        if stored.library != mode.id() || stored.active != target.id() {
+            store.update(|prefs| {
+                prefs.sources.library = mode.id().to_owned();
+                prefs.sources.active = target.id().to_owned();
+            });
+            // A write that fails is not the choice's failure: the catalog is open and the settings
+            // store retries on its own tick, so the person's tap stands either way.
+            let _ = store.flush();
+        }
+        Ok(report)
+    }
+
     /// Make a library a verified restore just opened the one the shell reads.
     ///
     /// A restore is this phone's own library page: it replaces the phone's catalog with the folder
@@ -150,8 +201,8 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::SourceManager;
-    use crate::prefs::ActiveSource;
+    use super::{ChoiceError, SourceManager};
+    use crate::prefs::{ActiveSource, LibrarySource};
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
     /// scan queue does.
@@ -397,5 +448,78 @@ mod tests {
         );
         assert_eq!(photo(sources.engine()).rating, 4, "the restored state is on screen");
         assert_eq!(crate::backup::open_library(&data_dir), restored.directory);
+    }
+
+    /// A Settings choice opens the catalog it names before the file records it (SL-J11): a folder
+    /// this app cannot open is a refusal that leaves the engine, the mode and the recorded active
+    /// source where they were, and a phone with no paired desktop cannot choose one at all.
+    #[test]
+    fn a_settings_choice_opens_the_target_before_the_file_records_it() {
+        use crate::prefs;
+
+        let fixture = Fixture::new("phone-source-choice");
+        let data_dir = fixture.root().join("data");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let (mut store, _) = prefs::open(&data_dir);
+        store.update(|prefs| {
+            prefs.desktop.host = "192.0.2.10".into();
+            prefs.desktop.port = 7123;
+            prefs.sources.library = LibrarySource::Both.id().into();
+            prefs.sources.active = ActiveSource::Phone.id().into();
+        });
+        store.flush().expect("the settings file is writable");
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None, "this phone's own catalog opens");
+
+        let report = sources
+            .choose(&mut store, LibrarySource::Both, ActiveSource::Server)
+            .expect("the desktop's mirror opens");
+        assert!(report.reopened, "the swap opened the catalog it was asked for");
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(store.get().library_source(), LibrarySource::Both);
+        assert_eq!(store.get().active_source(), ActiveSource::Server);
+        let (reopened, report) = prefs::open(&data_dir);
+        assert!(!report.has_problems());
+        assert_eq!(
+            reopened.get().library_source(),
+            LibrarySource::Both,
+            "the file is what the next launch reads"
+        );
+        assert_eq!(reopened.get().active_source(), ActiveSource::Server);
+        drop(reopened);
+
+        // A folder this app cannot open is a refusal before anything is written: the file still
+        // names the catalog that is open.
+        let server = crate::places::active_library_dir(&data_dir, ActiveSource::Server);
+        sources
+            .choose(&mut store, LibrarySource::Both, ActiveSource::Phone)
+            .expect("this phone's catalog opens again");
+        std::fs::remove_dir_all(&server).expect("the mirror folder is disposable");
+        std::fs::write(&server, b"not a folder").expect("a file where the catalog was");
+        let refused = sources
+            .choose(&mut store, LibrarySource::Both, ActiveSource::Server)
+            .expect_err("no catalog opens at a file");
+        assert!(matches!(refused, ChoiceError::Open(_)), "the engine's own refusal: {refused:?}");
+        assert_eq!(sources.active(), ActiveSource::Phone);
+        assert_eq!(
+            store.get().active_source(),
+            ActiveSource::Phone,
+            "a refused open never moves the recorded source"
+        );
+        std::fs::remove_file(&server).expect("the file is removed");
+        std::fs::create_dir_all(&server).expect("the folder returns");
+
+        // The desktop is forgotten: a choice that names it is refused before any folder is touched.
+        store.update(|prefs| prefs.desktop = crate::prefs::DesktopPrefs::default());
+        let refused = sources
+            .choose(&mut store, LibrarySource::Server, ActiveSource::Server)
+            .expect_err("this phone has no computer");
+        assert_eq!(refused, ChoiceError::Unpaired);
+        assert_eq!(sources.active(), ActiveSource::Phone);
+        assert_eq!(
+            store.get().library_source(),
+            LibrarySource::Phone,
+            "an unpaired file reads as this phone's library, whatever the ids say"
+        );
     }
 }

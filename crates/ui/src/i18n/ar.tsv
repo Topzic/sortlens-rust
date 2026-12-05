@@ -1307,3 +1307,19 @@
 	No restore has replaced this library yet	لم تستبدل هذه المكتبة أي استعادة بعد
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	أُعيد فتح {folder} — أصبح ذلك المجلد هو المكتبة المفتوحة؛ يُحتفظ بـ {previous} مجلد تراجع
 	No rollback folder is recorded; a restore that replaces this library records one	لا يوجد مجلد تراجع مسجَّل؛ الاستعادة التي تستبدل هذه المكتبة تسجّل واحدًا
+	Library source	مصدر المكتبة
+	One library at a time. Filters, albums and keywords never mix two.	مكتبة واحدة في كل مرة. لا تختلط عوامل التصفية والألبومات والكلمات المفتاحية بين مكتبتين.
+	This phone only	هذا الهاتف فقط
+	My computer only	حاسوبي فقط
+	Both libraries	المكتبتان معًا
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	لم يتم إقران حاسوب بعد. أقرن واحدًا من «المزامنة والأجهزة» لقراءة مكتبته هنا.
+	Open now	المفتوحة الآن
+	Reading this phone	يُقرأ هذا الهاتف
+	Reading my computer	يُقرأ حاسوبي
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	تُنسخ صور الحاسوب إلى هذا الهاتف في الخلفية؛ وإلى أن تتوفر المزامنة تفتح المكتبة فارغة.
+	The library could not be switched: {error}	تعذّر تبديل المكتبة: {error}
+	This is your computer’s library	هذه مكتبة حاسوبك
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	تُنسخ صوره إلى هذا الهاتف في الخلفية؛ وإلى أن تتوفر المزامنة لن يحوي شيئًا. الإعدادات ← مصدر المكتبة يعيدك إلى هذا الهاتف.
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	النسخ الاحتياطية خاصة بهذا الهاتف؛ بدّل إلى هذا الهاتف في مصدر المكتبة لنسخه احتياطيًا.
+	That changes this phone’s own library; switch to This phone under Library source first	هذا يغيّر مكتبة هذا الهاتف؛ بدّل أولًا إلى هذا الهاتف في مصدر المكتبة.
+	Pair a computer under Sync & devices before choosing its library	أقرن حاسوبًا من «المزامنة والأجهزة» قبل اختيار مكتبته.

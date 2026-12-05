@@ -1307,3 +1307,19 @@
 	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
 	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します
+	Library source	ライブラリのソース
+	One library at a time. Filters, albums and keywords never mix two.	一度に使うライブラリは1つです。フィルター、アルバム、キーワードが混ざることはありません。
+	This phone only	この電話のみ
+	My computer only	コンピューターのみ
+	Both libraries	両方のライブラリ
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	コンピューターがまだペアリングされていません。「同期とデバイス」でペアリングすると、そのライブラリをここで読めます。
+	Open now	現在開いているもの
+	Reading this phone	この電話を読み込み中
+	Reading my computer	コンピューターを読み込み中
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	コンピューターの写真はバックグラウンドでこの電話にコピーされます。同期が提供されるまで、ライブラリは空で開きます。
+	The library could not be switched: {error}	ライブラリを切り替えられませんでした: {error}
+	This is your computer’s library	これはコンピューターのライブラリです
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	写真はバックグラウンドでこの電話にコピーされます。同期が提供されるまで1枚もありません。設定 →「ライブラリのソース」でこの電話に戻せます。
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	バックアップはこの電話のものです。「ライブラリのソース」でこの電話に切り替えてから実行してください。
+	That changes this phone’s own library; switch to This phone under Library source first	これはこの電話のライブラリを変更します。先に「ライブラリのソース」でこの電話に切り替えてください。
+	Pair a computer under Sync & devices before choosing its library	コンピューターのライブラリを選ぶ前に、「同期とデバイス」でペアリングしてください。

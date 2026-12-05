@@ -4040,6 +4040,13 @@ the on-device Files/Documents round trip remains open.
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per
     control, screenshots, desktop layout unchanged.
+    **Part landed 2026-12-04:** Settings → Library source paints the three modes, offers the computer's
+    only while a pairing is recorded, and shows **Open now** when both are configured; every tap is an
+    action the host answers by opening the catalog before it writes the choice
+    (`SourceManager::choose`), and a refused choice leaves the engine and the file where they were. The
+    phone-only actions (add photos, rescan, backup, restore, rollback) are withheld while the mirror is
+    open and refused by the host if one arrives; the empty grid and Backup page say why. Still open: the
+    first-run question, the connect flow's screens and the canvas source chip.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,

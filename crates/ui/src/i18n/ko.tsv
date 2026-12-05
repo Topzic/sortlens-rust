@@ -1306,3 +1306,19 @@
 	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
+	Library source	라이브러리 소스
+	One library at a time. Filters, albums and keywords never mix two.	한 번에 라이브러리 하나만 사용합니다. 필터, 앨범, 키워드는 섞이지 않습니다.
+	This phone only	이 휴대폰만
+	My computer only	내 컴퓨터만
+	Both libraries	두 라이브러리 모두
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	아직 페어링된 컴퓨터가 없습니다. '동기화 및 기기'에서 페어링하면 해당 라이브러리를 여기에서 읽을 수 있습니다.
+	Open now	지금 열림
+	Reading this phone	이 휴대폰 읽는 중
+	Reading my computer	컴퓨터 읽는 중
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	컴퓨터의 사진은 백그라운드에서 이 휴대폰으로 복사됩니다. 동기화가 제공될 때까지 라이브러리는 비어 있습니다.
+	The library could not be switched: {error}	라이브러리를 전환할 수 없습니다: {error}
+	This is your computer’s library	이것은 컴퓨터의 라이브러리입니다
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	사진은 백그라운드에서 이 휴대폰으로 복사됩니다. 동기화가 제공될 때까지 아무 사진도 없습니다. 설정 → '라이브러리 소스'에서 이 휴대폰으로 되돌릴 수 있습니다.
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	백업은 이 휴대폰의 것입니다. '라이브러리 소스'에서 이 휴대폰으로 전환한 뒤 백업하세요.
+	That changes this phone’s own library; switch to This phone under Library source first	이 휴대폰의 라이브러리를 변경합니다. 먼저 '라이브러리 소스'에서 이 휴대폰으로 전환하세요.
+	Pair a computer under Sync & devices before choosing its library	컴퓨터의 라이브러리를 선택하기 전에 '동기화 및 기기'에서 페어링하세요.

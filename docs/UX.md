@@ -109,6 +109,14 @@ and adds per-item progress, a Wi-Fi-only choice and an **On server** badge on ph
 computer holds. Every string is a catalogue row in all six catalogues, each control is one
 accessibility element inside the safe area, and the desktop layout does not change.
 
+**Landed 2026-12-04 (SL-J11, phase 3's Settings half).** Settings → **Library source** paints the
+three modes — This phone only, My computer only, Both libraries — with the computer's rows offered
+only while a pairing is recorded, **Open now** when both are configured, and the host's refusal
+sentence under them; the ticked row follows the catalog the engine has open, not the tap. While the
+computer's library is open the phone-only controls (Add photos, Rescan, Backup, Restore) give way to
+the sentence that they belong to this phone. The first-run question, the connect flow's screens and
+the canvas source chip remain planned as above.
+
 What the phone still lacks is named in the roadmap's 3b row: a device build and the iOS Photos library. The
 font set a phone build embeds is already trimmed to the shipped languages' scripts (`CRAFT_FONTS_SCRIPTS`,
 applied by `cargo xtask mobile`).

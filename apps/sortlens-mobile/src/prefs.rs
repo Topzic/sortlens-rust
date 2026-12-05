@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::{LoadReport, Settings, SettingsStore};
 use serde::{Deserialize, Serialize};
 use sortlens_engine::Sort;
-use sortlens_ui::{Action, Density, GridMode, Motion, ThemeKind, UiState, i18n};
+use sortlens_ui::{Action, Density, GridMode, LibraryActive, LibraryMode, Motion, ThemeKind, UiState, i18n};
 
 use crate::appearance;
 
@@ -168,6 +168,30 @@ impl ActiveSource {
     #[must_use]
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+}
+
+impl LibrarySource {
+    /// The shell's copy of this mode (SL-J11): the same three choices, in the order Settings asks
+    /// them, so the file's id and the ticked radio cannot disagree.
+    #[must_use]
+    pub const fn shell(self) -> LibraryMode {
+        match self {
+            Self::Phone => LibraryMode::Phone,
+            Self::Server => LibraryMode::Server,
+            Self::Both => LibraryMode::Both,
+        }
+    }
+}
+
+impl ActiveSource {
+    /// The shell's copy of this source (SL-J11).
+    #[must_use]
+    pub const fn shell(self) -> LibraryActive {
+        match self {
+            Self::Phone => LibraryActive::Phone,
+            Self::Server => LibraryActive::Server,
+        }
     }
 }
 

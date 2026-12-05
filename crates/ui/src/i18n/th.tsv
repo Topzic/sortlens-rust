@@ -1308,3 +1308,19 @@
 	No restore has replaced this library yet	ยังไม่มีการกู้คืนใดแทนที่คลังภาพนี้
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	เปิด {folder} อีกครั้งแล้ว — โฟลเดอร์นั้นเป็นคลังภาพที่เปิดอยู่แล้ว และ {previous} ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
 	No rollback folder is recorded; a restore that replaces this library records one	ยังไม่ได้บันทึกโฟลเดอร์ย้อนกลับ การกู้คืนที่แทนที่คลังภาพนี้จะบันทึกไว้
+	Library source	แหล่งคลังภาพ
+	One library at a time. Filters, albums and keywords never mix two.	ใช้คลังภาพทีละแห่ง ตัวกรอง อัลบั้ม และคีย์เวิร์ดจะไม่ผสมกัน
+	This phone only	เฉพาะโทรศัพท์นี้
+	My computer only	เฉพาะคอมพิวเตอร์ของฉัน
+	Both libraries	ทั้งสองคลังภาพ
+	No computer is paired yet. Pair one under Sync & devices to read its library here.	ยังไม่ได้จับคู่คอมพิวเตอร์ จับคู่ได้ที่ “ซิงก์และอุปกรณ์” เพื่ออ่านคลังภาพของเครื่องที่นี่
+	Open now	เปิดอยู่ตอนนี้
+	Reading this phone	กำลังอ่านโทรศัพท์นี้
+	Reading my computer	กำลังอ่านคอมพิวเตอร์ของฉัน
+	The computer’s photos are copied onto this phone in the background; until that sync ships its library opens empty.	รูปภาพของคอมพิวเตอร์จะถูกคัดลอกมาที่โทรศัพท์นี้เบื้องหลัง จนกว่าการซิงก์จะพร้อม คลังภาพจะเปิดมาแบบว่าง
+	The library could not be switched: {error}	สลับคลังภาพไม่ได้: {error}
+	This is your computer’s library	นี่คือคลังภาพของคอมพิวเตอร์คุณ
+	Its photos are copied onto this phone in the background; until that sync ships it holds none. Settings → Library source switches back to this phone.	รูปภาพจะถูกคัดลอกมาที่โทรศัพท์นี้เบื้องหลัง จนกว่าการซิงก์จะพร้อม จะยังไม่มีรูปเลย การตั้งค่า → แหล่งคลังภาพ เพื่อกลับมาใช้โทรศัพท์นี้
+	Backups are this phone’s own; switch to This phone under Library source to back it up.	การสำรองข้อมูลเป็นของโทรศัพท์นี้ สลับไปที่โทรศัพท์นี้ในแหล่งคลังภาพก่อนจึงจะสำรองได้
+	That changes this phone’s own library; switch to This phone under Library source first	การทำเช่นนี้จะเปลี่ยนคลังภาพของโทรศัพท์นี้ สลับไปที่โทรศัพท์นี้ในแหล่งคลังภาพก่อน
+	Pair a computer under Sync & devices before choosing its library	จับคู่คอมพิวเตอร์ใน “ซิงก์และอุปกรณ์” ก่อนเลือกคลังภาพของเครื่อง
