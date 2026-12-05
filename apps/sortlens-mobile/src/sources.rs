@@ -6,9 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use craft_settings::SettingsStore;
 use sortlens_engine::Engine;
 
-use crate::prefs::ActiveSource;
+use crate::prefs::{ActiveSource, LibrarySource, PhonePrefs};
 
 /// The folder one library source's catalog lives in.
 ///
@@ -143,6 +144,72 @@ impl SourceManager {
     }
 }
 
+/// Why a library-source choice was not applied (SL-J11.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChooseError {
+    /// The mode reads the paired computer's library and this phone records no pairing. The row is
+    /// disabled on the page, so this is a stale tap or a file that names a desktop nobody paired:
+    /// nothing is switched and nothing is recorded.
+    Unpaired,
+    /// The target catalog could not be opened; the message names the folder and the reason. The
+    /// library in hand stays the one in hand and the settings document is not written.
+    NotOpened(String),
+}
+
+/// Apply the mode Settings → Library source chose (SL-J11.3): open the library the mode names, then
+/// record it.
+///
+/// A mode that names one library opens it; `Both` leaves the library open now in place, so choosing
+/// Both does not move the person's view a second time. The choice is recorded only after the target
+/// catalog opened: a refusal leaves the settings and the shell agreeing on the library in hand.
+pub fn choose_source(
+    manager: &mut SourceManager,
+    store: &mut SettingsStore<PhonePrefs>,
+    chosen: LibrarySource,
+) -> Result<SwitchReport, ChooseError> {
+    let active = match chosen {
+        LibrarySource::Phone => ActiveSource::Phone,
+        LibrarySource::Server => ActiveSource::Server,
+        LibrarySource::Both => manager.active(),
+    };
+    apply(manager, store, chosen, active)
+}
+
+/// Read one of the configured libraries now (SL-J11.3), the Both rows' choice.
+///
+/// The document's mode is kept: `Both` stays both configured and only the open library moves. A
+/// shell in a single-library mode offers no such row, so a stale choice against one is read as the
+/// mode for the library it names rather than inventing a Both nobody asked for.
+pub fn choose_active(
+    manager: &mut SourceManager,
+    store: &mut SettingsStore<PhonePrefs>,
+    chosen: ActiveSource,
+) -> Result<SwitchReport, ChooseError> {
+    let source = match (store.get().library_source(), chosen) {
+        (LibrarySource::Both, _) => LibrarySource::Both,
+        (_, ActiveSource::Phone) => LibrarySource::Phone,
+        (_, ActiveSource::Server) => LibrarySource::Server,
+    };
+    apply(manager, store, source, chosen)
+}
+
+/// Open `active` first and write the choice only if it opened, so a refusal changes neither side.
+fn apply(
+    manager: &mut SourceManager,
+    store: &mut SettingsStore<PhonePrefs>,
+    source: LibrarySource,
+    active: ActiveSource,
+) -> Result<SwitchReport, ChooseError> {
+    if source.reads_server() && !store.get().desktop.paired() {
+        return Err(ChooseError::Unpaired);
+    }
+    let report = manager.switch(active).map_err(ChooseError::NotOpened)?;
+    store.update(|prefs| {
+        prefs.sources.library = source.id().to_owned();
+        prefs.sources.active = active.id().to_owned();
+    });
+    Ok(report)
+}
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -150,8 +217,8 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::SourceManager;
-    use crate::prefs::ActiveSource;
+    use super::{ChooseError, SourceManager, choose_active, choose_source};
+    use crate::prefs::{ActiveSource, LibrarySource, open, path};
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
     /// scan queue does.
@@ -397,5 +464,106 @@ mod tests {
         );
         assert_eq!(photo(sources.engine()).rating, 4, "the restored state is on screen");
         assert_eq!(crate::backup::open_library(&data_dir), restored.directory);
+    }
+
+    /// A settings file that records a pairing and the library choice, the way a launch that had
+    /// already answered both would leave it.
+    fn record(data_dir: &Path, library: &str, active: &str, paired: bool) {
+        std::fs::create_dir_all(data_dir).expect("data dir");
+        let desktop = if paired {
+            "[desktop]\nhost = \"192.0.2.10\"\nport = 47831\ndevice = \"Sortlens phone\"\n\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            path(data_dir),
+            format!("schema_version = 1\n\n{desktop}[sources]\nlibrary = \"{library}\"\nactive = \"{active}\"\n"),
+        )
+        .expect("settings file");
+    }
+
+    /// Settings → Library source moves the open library and the recorded mode together: a
+    /// single-library mode opens that library, Both keeps the library already open, and Both's rows
+    /// then move it without changing the mode.
+    #[test]
+    fn the_switcher_opens_each_library_and_records_the_choice_it_opened() {
+        let fixture = Fixture::new("phone-source-switcher");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        record(&data_dir, "phone", "phone", true);
+        let (mut store, report) = open(&data_dir);
+        assert!(!report.has_problems(), "the fixture reads cleanly");
+        let (mut sources, failure) = SourceManager::open(&data_dir, store.get().active_source());
+        assert_eq!(failure, None);
+        scan(sources.engine_mut(), &fixture.root().join("photos"));
+
+        let opened = choose_source(&mut sources, &mut store, LibrarySource::Server).expect("the computer's library opens");
+        assert!(opened.reopened, "the other catalog was opened");
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(store.get().library_source(), LibrarySource::Server, "the mode is recorded");
+        assert_eq!(store.get().active_source(), ActiveSource::Server);
+
+        let both = choose_source(&mut sources, &mut store, LibrarySource::Both).expect("Both configures, it does not move");
+        assert!(!both.reopened, "Both leaves the library in hand open");
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(store.get().library_source(), LibrarySource::Both);
+        assert_eq!(store.get().active_source(), ActiveSource::Server);
+
+        let moved = choose_active(&mut sources, &mut store, ActiveSource::Phone).expect("the phone's library opens");
+        assert!(moved.reopened, "the swap reopened this phone's catalog");
+        assert_eq!(sources.active(), ActiveSource::Phone);
+        assert_eq!(sources.library(), crate::places::library_dir(&data_dir));
+        assert_eq!(store.get().library_source(), LibrarySource::Both, "Both stays both configured");
+        assert_eq!(store.get().active_source(), ActiveSource::Phone);
+
+        let again = choose_active(&mut sources, &mut store, ActiveSource::Phone).expect("it is already open");
+        assert!(!again.reopened, "tapping the open library opens nothing");
+
+        let phone_only = choose_source(&mut sources, &mut store, LibrarySource::Phone).expect("the phone's library is open");
+        assert!(!phone_only.reopened);
+        assert_eq!(store.get().library_source(), LibrarySource::Phone);
+
+        store.flush().expect("the settings file is writable");
+        let (reread, report) = open(&data_dir);
+        assert!(!report.has_problems(), "the written file reads cleanly");
+        assert_eq!(reread.get().library_source(), LibrarySource::Phone);
+        assert_eq!(reread.get().active_source(), ActiveSource::Phone);
+        assert_eq!(reread.get().desktop.host, "192.0.2.10", "the pairing is kept");
+    }
+
+    /// A choice this phone cannot honour is a sentence and no write: an unpaired phone refuses the
+    /// computer's library, and a mirror that cannot open leaves the settings and the engine in hand
+    /// exactly as they were.
+    #[test]
+    fn a_refused_choice_leaves_the_settings_and_the_open_library_alone() {
+        let fixture = Fixture::new("phone-source-choice-refused");
+        let data_dir = fixture.root().join("data");
+        {
+            record(&data_dir, "phone", "phone", false);
+            let (mut store, _) = open(&data_dir);
+            let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+            assert_eq!(failure, None);
+
+            let unpaired = choose_source(&mut sources, &mut store, LibrarySource::Server).expect_err("nothing is paired to read");
+            assert_eq!(unpaired, ChooseError::Unpaired, "the row says why, and nothing moved");
+            assert_eq!(sources.active(), ActiveSource::Phone);
+            assert_eq!(store.get().library_source(), LibrarySource::Phone);
+        }
+
+        record(&data_dir, "phone", "phone", true);
+        let (mut store, _) = open(&data_dir);
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None);
+        // `Server` is a file, so the folder the mirror would live in cannot be created.
+        std::fs::write(data_dir.join("Server"), b"not a folder").expect("a file where the mirror goes");
+
+        let refused = choose_source(&mut sources, &mut store, LibrarySource::Server).expect_err("the mirror cannot open");
+        let ChooseError::NotOpened(sentence) = refused else {
+            unreachable!("the refusal is a folder that did not open");
+        };
+        assert!(sentence.contains("Server"), "the sentence names the folder: {sentence}");
+        assert_eq!(sources.active(), ActiveSource::Phone, "a refused choice changes nothing");
+        assert_eq!(store.get().library_source(), LibrarySource::Phone, "the settings still say Phone");
+        assert_eq!(store.get().desktop.host, "192.0.2.10", "the pairing is kept");
     }
 }

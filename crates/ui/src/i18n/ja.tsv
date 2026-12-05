@@ -1307,3 +1307,11 @@
 	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
 	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します
+	Library source	ライブラリのソース
+	My computer	コンピューター
+	Both libraries	両方のライブラリ
+	One library is open at a time. Both keeps each library’s own index and review state.	ライブラリは一度に一つだけ開きます。「両方」は各ライブラリの索引とレビュー状態をそれぞれ保ちます。
+	Pair your computer in Sync & devices to read its library.	「同期とデバイス」でコンピューターをペアリングすると、そのライブラリを読めます。
+	Reading now	現在開いているライブラリ
+	Open this phone’s library	この iPhone のライブラリを開く
+	Open the desktop’s library	デスクトップのライブラリを開く

@@ -400,6 +400,12 @@ pub enum Action {
     /// Clear this phone's caches, saved choices and desktop pairing. The host owns the files and
     /// the vault, so the shell only asks; the library and its photographs are never in the wipe.
     ClearLocalData,
+    /// Set which libraries this phone is set up to read (SL-J11.3): its own, the paired
+    /// computer's, or both. The host owns the swap and the settings document; the shell only asks.
+    SetLibrarySource(LibrarySource),
+    /// Read the other configured library now (SL-J11.3), the Both rows' swap: both stay
+    /// configured and the one open moves. The host records it only if the catalog opens.
+    SwitchLibrary(ActiveSource),
     /// Listen for desktops announcing themselves on this network (M8's discovery). The host
     /// runs the scan on its own thread; the section paints the rows it heard.
     SendDiscover,
@@ -532,6 +538,97 @@ pub struct SendSurface {
     /// paired phone offers it from `More`; the browse screen paints it and nothing else did (M8's
     /// remote library, the screen after the page that reads into rows).
     pub remote: Option<RemoteBrowse>,
+}
+
+/// Which libraries a phone's shell is set up to read (SL-J11.3): its own, the paired
+/// computer's, or both configured with one of them open at a time.
+///
+/// A mode is a *choice*, not a connection: `Both` says both were set up, never that the
+/// computer is reachable or that its catalog has arrived, and [`LibraryChoice::active`] says
+/// which one the shell reads. The ids are the settings document's file format, not a person's
+/// words for the two libraries, so no row carries them; the rows say the words below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySource {
+    /// This phone's own catalog only.
+    Phone,
+    /// The paired computer's catalog only.
+    Server,
+    /// Both configured; one of them open.
+    Both,
+}
+
+impl LibrarySource {
+    /// Every mode the Settings section offers, in the order it asks them.
+    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
+
+    /// The id the settings document stores.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Server => "server",
+            Self::Both => "both",
+        }
+    }
+
+    /// The mode an id names; `None` for an id this build does not know, which reads as a default.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+
+    /// Whether a shell in this mode may read this phone's own catalog.
+    #[must_use]
+    pub const fn reads_phone(self) -> bool {
+        !matches!(self, Self::Server)
+    }
+
+    /// Whether a shell in this mode may read the paired computer's catalog.
+    #[must_use]
+    pub const fn reads_server(self) -> bool {
+        !matches!(self, Self::Phone)
+    }
+}
+
+/// Which configured library the shell is reading right now (SL-J11.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ActiveSource {
+    /// This phone's own catalog.
+    #[default]
+    Phone,
+    /// The paired computer's catalog, mirrored into a folder of its own.
+    Server,
+}
+
+impl ActiveSource {
+    /// The two sources a shell can read, this phone's first.
+    pub const ALL: [Self; 2] = [Self::Phone, Self::Server];
+
+    /// The id the settings document stores.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Server => "server",
+        }
+    }
+
+    /// The source an id names; `None` for an id this build does not know.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+}
+
+/// What the phone's Settings paints for its library source (SL-J11.3), as the host read it.
+///
+/// The desktop has one library, so its [`UiState`] keeps `None` and its Settings gains no row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LibraryChoice {
+    /// The libraries this phone is set up to read.
+    pub source: LibrarySource,
+    /// The configured library the shell reads now.
+    pub active: ActiveSource,
 }
 
 /// One photograph in the paired desktop's library, as the wire lists it: what a cell prints and
@@ -1750,6 +1847,10 @@ pub struct UiState {
     /// component, so the Backup page can name the row that reopens it without the shell touching the
     /// filesystem or inferring a folder the host never adopted.
     pub phone_rollback: Option<String>,
+    /// The phone's library-source choice (SL-J11.3), as the host read it: the libraries this phone
+    /// is set up to read and the one open now. `None` on a host with one library — the desktop — so
+    /// its Settings gains no row it cannot honour and the layout it paints is unchanged.
+    pub phone_library: Option<LibraryChoice>,
     /// Whether the paired desktop's library is the screen: the browse surface M8's page makes
     /// possible, reached from `More` and standing the local shell down. `None` means the desktop
     /// has not been asked yet; the host reads its first page when this opens.
@@ -1999,6 +2100,7 @@ impl UiState {
             phone_stats: false,
             phone_backup: false,
             phone_rollback: None,
+            phone_library: None,
             phone_place: None,
             phone_map_centre: None,
             phone_map_zoom: None,
@@ -20434,6 +20536,13 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
             state.delete_mode = mode;
         }
     }
+    // Which library the shell reads is the phone's own question (SL-J11.3): a desktop has one
+    // library, feeds `None`, and its Settings keeps exactly the sections it had.
+    if state.phone_library.is_some() {
+        ui.add_space(8.0);
+        ui.separator();
+        library_source_section(ui, state, t, actions);
+    }
     ui.add_space(8.0);
     ui.separator();
     ui.label(RichText::new(tl!("Backup")).size(11.0).color(t.text_muted));
@@ -20706,6 +20815,71 @@ fn updates_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut V
     ui.add_space(8.0);
 }
 
+/// Settings → Library source (SL-J11.3, phone hosts only): which library the shell reads.
+///
+/// The three modes are the person's choice, kept by the host; this section paints the choice the
+/// host read and hands every tap back. The paired computer's rows are disabled until a desktop is
+/// paired, because a mode is a choice and there is no library to read until the pairing exists —
+/// the sentence beneath them says what would offer them. In Both the two configured libraries get
+/// their own rows, so one is open at a time and neither is silently merged with the other.
+fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let Some(choice) = state.phone_library else {
+        return;
+    };
+    ui.label(RichText::new(tl!("Library source")).size(11.0).color(t.text_muted));
+    info_note(
+        ui,
+        t,
+        tl!("One library is open at a time. Both keeps each library’s own index and review state."),
+    );
+    let paired = state.send.paired;
+    for source in LibrarySource::ALL {
+        let chosen = choice.source == source;
+        let offered = paired || !source.reads_server();
+        if ui
+            .add_enabled(offered, egui::RadioButton::new(chosen, library_source_word(source)))
+            .clicked()
+            && !chosen
+        {
+            actions.push(Action::SetLibrarySource(source));
+        }
+    }
+    if !paired {
+        info_note(ui, t, tl!("Pair your computer in Sync & devices to read its library."));
+    }
+    // Both has two configured libraries and one open: these rows move the open one without
+    // changing the mode, and the library already open is not asked for again.
+    if paired && choice.source == LibrarySource::Both {
+        ui.add_space(4.0);
+        ui.label(RichText::new(tl!("Reading now")).size(11.0).color(t.text_muted));
+        for source in ActiveSource::ALL {
+            let chosen = choice.active == source;
+            if ui.radio(chosen, active_source_word(source)).clicked() && !chosen {
+                actions.push(Action::SwitchLibrary(source));
+            }
+        }
+    }
+}
+
+/// The row's word for a library mode, through the catalogue.
+fn library_source_word(source: LibrarySource) -> &'static str {
+    match source {
+        LibrarySource::Phone => tl!("This phone"),
+        LibrarySource::Server => tl!("My computer"),
+        LibrarySource::Both => tl!("Both libraries"),
+    }
+}
+
+/// The row that opens a configured library, through the catalogue.
+///
+/// "Open …" because the row acts on the tap: Both has no OK, so the row that names a library is
+/// the row that swaps to it.
+fn active_source_word(source: ActiveSource) -> &'static str {
+    match source {
+        ActiveSource::Phone => tl!("Open this phone’s library"),
+        ActiveSource::Server => tl!("Open the desktop’s library"),
+    }
+}
 /// Settings → Sync & devices (desktop only): start or stop the server that pairs a phone to this
 /// library, and see what is paired.
 ///
@@ -42070,6 +42244,120 @@ mod tests {
         let at = pos2(((close.x0 + close.x1) / 2.0) as f32, ((close.y0 + close.y1) / 2.0) as f32);
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert!(!state.settings_open, "Close closes the page (at {at:?})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings → Library source (SL-J11.3): the phone chooses which library the shell reads,
+    /// the paired computer is off the page until a pairing exists, and Both hands the open
+    /// library to the host one at a time. The desktop, which reads one library, gains no row.
+    #[test]
+    fn the_phones_settings_choose_which_library_the_shell_reads() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        state.phone_library = Some(LibraryChoice {
+            source: LibrarySource::Phone,
+            active: ActiveSource::Phone,
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The section sits with the library's other settings, below the page's first screen:
+        // the page is scrolled to it the way the clear-data test scrolls, without a gesture.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let heading = label_at(&output, "Library source").expect("Settings names the library source");
+        state.settings_scroll = Some((heading.top() - (PHONE_CONTENT.top() + 60.0)).max(0.0));
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+
+        // No desktop is paired, so the two modes that would read its library are on the page
+        // but refused, and the sentence beside them says which pairing would offer them.
+        assert!(
+            says(&output, "Pair your computer in Sync & devices to read its library."),
+            "the page says which pairing would offer the computer: {:?}",
+            spoken_labels(&output)
+        );
+        for name in ["This phone", "My computer", "Both libraries"] {
+            let bounds = spoken_node(&output, name)
+                .and_then(egui::accesskit::Node::bounds)
+                .unwrap_or_else(|| panic!("{name} is on the page"));
+            assert!(
+                bounds.x0 >= f64::from(PHONE_CONTENT.left()) - 0.5 && bounds.x1 <= f64::from(PHONE_CONTENT.right()) + 0.5,
+                "{name} is on the phone, not off its edge: {bounds:?}"
+            );
+        }
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&output, "Both libraries"));
+        assert!(
+            actions.is_empty(),
+            "with no desktop paired, Both libraries is not a choice: {actions:?}"
+        );
+
+        // A paired phone offers the computer: each mode row hands the choice to the host, which
+        // owns the swap and the settings document.
+        state.send.paired = true;
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&output, "My computer"));
+        assert_eq!(actions, vec![Action::SetLibrarySource(LibrarySource::Server)]);
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&output, "Both libraries"));
+        assert_eq!(actions, vec![Action::SetLibrarySource(LibrarySource::Both)]);
+
+        // Both keeps both libraries configured and opens one at a time: the rows name the two,
+        // and a tap on the library not open hands the swap to the host.
+        state.phone_library = Some(LibraryChoice {
+            source: LibrarySource::Both,
+            active: ActiveSource::Phone,
+        });
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(label_at(&output, "Reading now").is_some(), "Both says which library is open");
+        let (_, actions) = phone_click(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            middle(&output, "Open the desktop’s library"),
+        );
+        assert_eq!(actions, vec![Action::SwitchLibrary(ActiveSource::Server)]);
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (_, actions) = phone_click(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            middle(&output, "Open this phone’s library"),
+        );
+        assert!(actions.is_empty(), "the library already open is not swapped again: {actions:?}");
+
+        // The desktop reads one library: its Settings gains no row it cannot honour.
+        let t = ThemeKind::Charcoal.tokens();
+        let mut desktop = UiState::new(ThemeKind::Charcoal, 0.0);
+        desktop.settings_open = true;
+        let mut actions = Vec::new();
+        let mut painted = None;
+        for _ in 0..3 {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1400.0))),
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        settings_dialog(ui, &mut desktop, &t, &mut engine, &mut actions);
+                    });
+                },
+            );
+            frame.textures_delta.clear();
+            painted = Some(frame);
+        }
+        let painted = painted.expect("the desktop paints a frame");
+        assert!(
+            label_at(&painted, "Library source").is_none(),
+            "the desktop has no source to choose"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

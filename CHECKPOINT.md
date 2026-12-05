@@ -1,5 +1,40 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-second) — the phone's Settings choose which library it reads
+
+- **Slice.** SL-J11.3's Settings → Library source, the first half of the phase: the phone chooses
+  This phone / My computer / Both libraries, and Both opens one configured library at a time. The
+  first-run question and the source chip remain.
+- **What shipped.** `LibrarySource` and `ActiveSource` moved from `apps/sortlens-mobile/src/prefs.rs`
+  to `crates/ui/src/shell.rs` — the shell paints the choice, so the types live beside the rows and
+  `prefs` re-exports them — plus `LibraryChoice` and `UiState.phone_library`. The host feeds it every
+  frame from the saved mode and `SourceManager::active`; the desktop feeds `None`, paints no row, and
+  its Settings layout is asserted unchanged. The three mode rows are enabled from `send.paired`, not
+  the stored mode: a mode is a choice to read a library and there is nothing to read until the pairing
+  exists, so the computer's rows stay visible but disabled with the pairing sentence beside them.
+  Both adds "Reading now" and the rows that open one library at a time, so Both configures without
+  moving the view and the catalogues are never merged. `sources::choose_source`/`choose_active` open
+  the target catalog before writing `[sources] library`/`active`, so a refusal leaves the settings and
+  the engine in hand agreeing; a restore or reopened rollback records the phone's own library.
+- **Fail-then-pass.** `the_phones_settings_choose_which_library_the_shell_reads` was red with
+  `E0609 no field phone_library`, `E0433` on both types and `E0599` on both action variants, then
+  green; the phone's `the_switcher_opens_each_library_and_records_the_choice_it_opened`,
+  `a_refused_choice_leaves_the_settings_and_the_open_library_alone` and
+  `a_restore_records_this_phones_library_as_the_one_open` are green (139 mobile tests, up from 136).
+- **Gates.** `cargo fmt --check` and clippy with `--all-targets -- -D warnings` on `sortlens-ui`,
+  `sortlens-mobile` and `sortlens` (exit 0), `cargo xtask layers` (exit 0), the full `cargo xtask ci`
+  (exit 0), `cargo xtask snapshot` (exit 0, five goldens) and `cargo xtask mobile ios` (exit 0). Not
+  run: the Android half of `mobile` (no NDK on this machine) and `cargo xtask screenshots` (a Mac has
+  no lavapipe set; the committed frames are the CI renderer's paint and the next CI run is that
+  gate's proof).
+- **Files.** `crates/ui/src/shell.rs`, `crates/ui/src/lib.rs`, the six catalogues under
+  `crates/ui/src/i18n/` (eight rows each), `apps/sortlens-mobile/src/{prefs,sources,lib}.rs`,
+  `apps/sortlens/src/main.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and this file. `SL-J11.3`
+  stays unchecked; its row names what landed and what is still owed.
+- **Next.** SL-J11.3's first-run where-are-your-photos question and the source chip. The Settings row
+  makes two gaps explicit and unfixed: the phone-only rows (Add photos, backup/restore) are not gated
+  while the mirror is open, and a swap leaves the shell's selection, cull cursor and scroll where they
+  were.
 ## 2026-12-04 (two-hundred-and-twenty-first) — a live lock is not a write, and a stale golden is repainted
 
 - **Slice.** Fixing `main`'s red CI, which this loop takes as the tick's slice when it is red: run

@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
 	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại
+	Library source	Nguồn thư viện
+	My computer	Máy tính của tôi
+	Both libraries	Cả hai thư viện
+	One library is open at a time. Both keeps each library’s own index and review state.	Mỗi lần chỉ mở một thư viện. “Cả hai” giữ chỉ mục và trạng thái duyệt riêng của từng thư viện.
+	Pair your computer in Sync & devices to read its library.	Ghép nối máy tính của bạn trong “Đồng bộ & thiết bị” để đọc thư viện của máy đó.
+	Reading now	Đang mở
+	Open this phone’s library	Mở thư viện điện thoại này
+	Open the desktop’s library	Mở thư viện máy tính

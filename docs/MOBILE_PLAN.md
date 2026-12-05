@@ -3878,6 +3878,45 @@ than the harness's zero-failed-pixel tolerance, so the committed frames are the 
 and the next CI run is that gate's proof. Next: SL-J11 phase 3's onboarding question, Settings row and
 source chip, which now call `SourceManager::switch`.
 
+**Progress (2026-12-04, the phone's Settings choose which library the shell reads).** SL-J11.3's
+Settings row landed; the first-run question and the source chip did not. `LibrarySource` and
+`ActiveSource` moved from `apps/sortlens-mobile/src/prefs.rs` to `crates/ui/src/shell.rs`, because the
+shell paints the choice and a second definition would be a second vocabulary; `prefs` re-exports them
+and keeps the document's ids, and the phone host feeds `UiState.phone_library` every frame from the saved
+mode and `SourceManager::active`. Settings → Library source paints three rows — This phone, My computer,
+Both libraries — enabled from `send.paired`, not from the stored mode, because a mode is a choice to
+read a library and there is no library to read until the pairing exists: an unpaired page keeps the
+computer's rows visible but disabled and says "Pair your computer in Sync & devices to read its
+library." Both adds "Reading now" and the two rows that open one configured library at a time, so
+choosing Both configures without moving the view a second time and the two catalogues are never merged.
+The desktop feeds `None` and paints no row, asserted in the same test, so its Settings layout is
+unchanged.
+
+The host owns the swap: `sources::choose_source` and `choose_active` open the target catalog *first*
+and write `[sources] library`/`active` only if it opened, so a refusal — an unpaired phone, a mirror
+folder this app cannot open — is a sentence and leaves the settings and the engine in hand agreeing.
+Phone/Server open that library, Both keeps the one in hand open, and Both's rows move the open library
+without changing the mode. A verified restore or a reopened rollback now records the phone's own
+library through `prefs::record_phone_library` (Server becomes Phone, Both stays Both, active Phone), so
+the page cannot say "My computer" while the restored folder is what the shell reads. Fail-then-pass:
+`the_phones_settings_choose_which_library_the_shell_reads` was red with `E0609 no field phone_library`,
+`E0433` on both types and `E0599` on both action variants, then green;
+`the_switcher_opens_each_library_and_records_the_choice_it_opened`,
+`a_refused_choice_leaves_the_settings_and_the_open_library_alone` and
+`a_restore_records_this_phones_library_as_the_one_open` are green. Files: `crates/ui/src/shell.rs`,
+`crates/ui/src/lib.rs`, the six catalogues (eight rows each),
+`apps/sortlens-mobile/src/{prefs,sources,lib}.rs`, `apps/sortlens/src/main.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --check` on the three crates, clippy on
+`sortlens-ui`, `sortlens-mobile` and `sortlens` with `--all-targets -- -D warnings`,
+`cargo test -p sortlens-mobile --lib` (139), the new UI test, `cargo xtask layers`, the full
+`cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five goldens) and `cargo xtask mobile ios`
+(exit 0). Not run: the Android half of `mobile` (no NDK on this machine) and `cargo xtask screenshots`
+(a Mac has no lavapipe set, so the committed frames are the CI renderer's paint and the next CI run is
+that gate's proof). Next: SL-J11.3's first-run question and source chip; the Settings row also makes two
+gaps visible — the phone-only rows (Add photos, backup/restore) are not yet gated while the mirror is
+open, and a swap does not clear the shell's selection, cull cursor or scroll, which this tick did not
+pretend to fix.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

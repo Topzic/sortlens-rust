@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::store::SettingsStore;
 use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
-use sortlens_ui::{Action, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
+use sortlens_ui::{Action, LibraryChoice, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
 
 use crate::prefs::PhonePrefs;
 use crate::send::DesktopLink;
@@ -125,6 +125,17 @@ fn forget_previous_containers(engine: &mut Engine, data_dir: &Path) -> usize {
 /// restore has adopted one or the folder it named was deleted in Files.
 fn rollback_name(data_dir: &Path) -> Option<String> {
     backup::rollback(data_dir).map(|path| places::folder_name(&path.to_string_lossy()))
+}
+
+/// Why a library-source choice was refused (SL-J11.3), as the sentence the phone says.
+///
+/// `Unpaired` repeats the hint the row already carries rather than inventing a second wording;
+/// a catalog that did not open names the folder the way the restore rows do.
+fn choose_notice(error: sources::ChooseError) -> String {
+    match error {
+        sources::ChooseError::Unpaired => i18n::tr("Pair your computer in Sync & devices to read its library.").to_owned(),
+        sources::ChooseError::NotOpened(error) => i18n::fmt("The library could not be opened: {error}", &[("error", &error)]),
+    }
 }
 
 /// The application: one catalog, one shell, one settings file.
@@ -779,6 +790,7 @@ impl App {
                 match backup::adopt(&self.data_dir, &report.directory) {
                     Ok(adopted) => {
                         self.sources.adopt_phone_library(engine);
+                        prefs::record_phone_library(&mut self.store);
                         // The library the restore replaced is the rollback the Backup page names,
                         // so the row that reopens it is offered on the frame after the restore.
                         self.ui.phone_rollback = rollback_name(&self.data_dir);
@@ -810,6 +822,7 @@ impl App {
             Ok(Some(reopened)) => {
                 let adopted = reopened.adopted;
                 self.sources.adopt_phone_library(reopened.engine);
+                prefs::record_phone_library(&mut self.store);
                 // The folder just left is what a second tap would reopen, so the row moves with it.
                 self.ui.phone_rollback = rollback_name(&self.data_dir);
                 let name = |path: &std::path::Path| places::folder_name(&path.to_string_lossy());
@@ -970,6 +983,27 @@ impl App {
                 self.ui.settings_open = false;
                 self.ui.notice(i18n::tr("Cleared this phone’s caches and saved choices"));
             }
+            // Settings → Library source (SL-J11.3): the host opens the target first and records
+            // the choice only if it opened, so a refusal is a sentence and the page still shows
+            // the library being read.
+            Action::SetLibrarySource(source) => match sources::choose_source(&mut self.sources, &mut self.store, source) {
+                Ok(_) => {
+                    self.ui.phone_library = Some(LibraryChoice {
+                        source: self.store.get().library_source(),
+                        active: self.sources.active(),
+                    });
+                }
+                Err(error) => self.ui.notice(choose_notice(error)),
+            },
+            Action::SwitchLibrary(source) => match sources::choose_active(&mut self.sources, &mut self.store, source) {
+                Ok(_) => {
+                    self.ui.phone_library = Some(LibraryChoice {
+                        source: self.store.get().library_source(),
+                        active: self.sources.active(),
+                    });
+                }
+                Err(error) => self.ui.notice(choose_notice(error)),
+            },
             Action::SendToDesktop(ids, remove) => {
                 let items = send::items_for(&ids, self.sources.engine(), remove);
                 if items.is_empty() {
@@ -1112,6 +1146,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         self.poll_link(&ctx);
+        // The Library source page paints what the host read: the saved mode and the library actually
+        // open, so a stale tap and a file that disagrees still show one truth.
+        self.ui.phone_library = Some(LibraryChoice {
+            source: self.store.get().library_source(),
+            active: self.sources.active(),
+        });
         // The window is the whole screen, and iOS paints its status bar and home indicator over
         // it. Everything the shell lays out goes in the part a person can see, and the reserved
         // strips are painted as the bars' chrome so the screen does not end in black bands.

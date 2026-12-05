@@ -1308,3 +1308,11 @@
 	No restore has replaced this library yet	ยังไม่มีการกู้คืนใดแทนที่คลังภาพนี้
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	เปิด {folder} อีกครั้งแล้ว — โฟลเดอร์นั้นเป็นคลังภาพที่เปิดอยู่แล้ว และ {previous} ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
 	No rollback folder is recorded; a restore that replaces this library records one	ยังไม่ได้บันทึกโฟลเดอร์ย้อนกลับ การกู้คืนที่แทนที่คลังภาพนี้จะบันทึกไว้
+	Library source	แหล่งของคลัง
+	My computer	คอมพิวเตอร์ของฉัน
+	Both libraries	ทั้งสองคลัง
+	One library is open at a time. Both keeps each library’s own index and review state.	เปิดคลังได้ครั้งละหนึ่งคลัง “ทั้งสอง” เก็บดัชนีและสถานะการตรวจของแต่ละคลังไว้แยกกัน
+	Pair your computer in Sync & devices to read its library.	จับคู่คอมพิวเตอร์ของคุณใน “ซิงก์และอุปกรณ์” เพื่ออ่านคลังของเครื่องนั้น
+	Reading now	กำลังเปิดอยู่
+	Open this phone’s library	เปิดคลังของโทรศัพท์เครื่องนี้
+	Open the desktop’s library	เปิดคลังของเดสก์ท็อป

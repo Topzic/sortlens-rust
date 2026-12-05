@@ -1307,3 +1307,11 @@
 	No restore has replaced this library yet	لم تستبدل هذه المكتبة أي استعادة بعد
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	أُعيد فتح {folder} — أصبح ذلك المجلد هو المكتبة المفتوحة؛ يُحتفظ بـ {previous} مجلد تراجع
 	No rollback folder is recorded; a restore that replaces this library records one	لا يوجد مجلد تراجع مسجَّل؛ الاستعادة التي تستبدل هذه المكتبة تسجّل واحدًا
+	Library source	مصدر المكتبة
+	My computer	حاسوبي
+	Both libraries	المكتبتان
+	One library is open at a time. Both keeps each library’s own index and review state.	تُفتح مكتبة واحدة في كل مرة. «كلاهما» يحتفظ بفهرس كل مكتبة وحالة مراجعتها الخاصة.
+	Pair your computer in Sync & devices to read its library.	اقرن حاسوبك في «المزامنة والأجهزة» لقراءة مكتبته.
+	Reading now	يُقرأ الآن
+	Open this phone’s library	فتح مكتبة هذا الهاتف
+	Open the desktop’s library	فتح مكتبة سطح المكتب

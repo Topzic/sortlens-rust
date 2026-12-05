@@ -4036,6 +4036,14 @@ the on-device Files/Documents round trip remains open.
     a swap opens the target before adopting it and never writes the catalog it leaves, a refused open
     changes nothing, and the host routes every shell read and write through it; six tests, red then
     green. The switcher is SL-J11.3 and the mirror driver SL-J11.4.
+    **Part landed 2026-12-04:** Settings → Library source paints the three modes from
+    `UiState.phone_library`, fed by the host from the saved mode and `SourceManager::active`; the
+    paired computer's rows stay visible but disabled until `send.paired`, and Both adds the two rows
+    that open one configured library at a time. The two types moved to `crates/ui/src/shell.rs`
+    (prefs re-exports them), the host opens the target catalog before writing the choice, and a
+    verified restore or a reopened rollback records the phone's own library. The desktop feeds `None`
+    and paints no row. Still owed in this phase: the first-run question, the source chip, gating the
+    phone-only rows while the mirror is open, and clearing the shell's session state on a swap.
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per

@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	尚未有還原取代這個圖庫
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
 	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆
+	Library source	圖庫來源
+	My computer	我的電腦
+	Both libraries	兩個圖庫
+	One library is open at a time. Both keeps each library’s own index and review state.	一次只開啟一個圖庫。「兩個」會各自保留每個圖庫的索引與檢閱狀態。
+	Pair your computer in Sync & devices to read its library.	在「同步與裝置」中配對您的電腦，即可讀取它的圖庫。
+	Reading now	目前開啟
+	Open this phone’s library	開啟此手機的圖庫
+	Open the desktop’s library	開啟桌機圖庫

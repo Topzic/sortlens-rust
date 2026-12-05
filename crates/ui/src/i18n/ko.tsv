@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
+	Library source	보관함 소스
+	My computer	내 컴퓨터
+	Both libraries	두 보관함
+	One library is open at a time. Both keeps each library’s own index and review state.	한 번에 하나의 보관함만 열립니다. ‘둘 다’는 각 보관함의 색인과 검토 상태를 따로 보관합니다.
+	Pair your computer in Sync & devices to read its library.	‘동기화 및 기기’에서 컴퓨터를 페어링하면 그 보관함을 읽을 수 있습니다.
+	Reading now	지금 열린 보관함
+	Open this phone’s library	이 휴대폰 보관함 열기
+	Open the desktop’s library	데스크톱 보관함 열기

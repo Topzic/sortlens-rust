@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 use sortlens_engine::Sort;
 use sortlens_ui::{Action, Density, GridMode, Motion, ThemeKind, UiState, i18n};
 
+/// The library-source model is the shell's own (SL-J11.3): the UI paints the choice, so the types
+/// live beside the rows and this module only stores their ids. Re-exported here because the phone's
+/// settings document, its host and `sources` name the choice by this path.
+pub use sortlens_ui::{ActiveSource, LibrarySource};
+
 use crate::appearance;
 
 /// The whole settings document: the desktop's two sections, cut down to the phone's own choices.
@@ -88,86 +93,6 @@ impl Default for Library {
             sort: Sort::Natural.id().into(),
             columns: None,
         }
-    }
-}
-
-/// Which libraries this phone is set up to read (SL-J11): its own, the paired desktop's, or both
-/// configured with one of them active at a time.
-///
-/// A mode is a *choice*, not a connection: `Both` says both were set up, never that the desktop is
-/// reachable or that its catalog has been mirrored, and the shell asks
-/// [`PhonePrefs::active_source`] which one it reads. The ids are file format, not a person's words
-/// for the two libraries, so no catalogue row carries them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibrarySource {
-    /// This phone's own catalog only.
-    Phone,
-    /// The paired desktop's catalog only.
-    Server,
-    /// Both configured; one of them active.
-    Both,
-}
-
-impl LibrarySource {
-    /// Every mode the onboarding question offers, in the order it asks them.
-    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
-
-    /// The id the settings document stores.
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Phone => "phone",
-            Self::Server => "server",
-            Self::Both => "both",
-        }
-    }
-
-    /// The mode an id names; `None` for an id this build does not know, which reads as a default.
-    #[must_use]
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|source| source.id() == id)
-    }
-
-    /// Whether a shell in this mode may read this phone's own catalog.
-    #[must_use]
-    pub const fn reads_phone(self) -> bool {
-        !matches!(self, Self::Server)
-    }
-
-    /// Whether a shell in this mode may read the desktop's catalog.
-    #[must_use]
-    pub const fn reads_server(self) -> bool {
-        !matches!(self, Self::Phone)
-    }
-}
-
-/// Which configured library the shell is reading right now (SL-J11).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ActiveSource {
-    /// This phone's own catalog.
-    #[default]
-    Phone,
-    /// The paired desktop's catalog, mirrored into a folder of its own.
-    Server,
-}
-
-impl ActiveSource {
-    /// The two sources a shell can read, this phone's first.
-    pub const ALL: [Self; 2] = [Self::Phone, Self::Server];
-
-    /// The id the settings document stores.
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Phone => "phone",
-            Self::Server => "server",
-        }
-    }
-
-    /// The source an id names; `None` for an id this build does not know.
-    #[must_use]
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|source| source.id() == id)
     }
 }
 
@@ -461,6 +386,28 @@ pub(crate) fn record(store: &mut SettingsStore<PhonePrefs>, action: &Action) -> 
         _ => return false,
     }
     true
+}
+
+/// Record that the open library is this phone's own (SL-J11.3).
+///
+/// A verified restore or a reopened rollback adopts this phone's catalog, so the shell now reads
+/// the phone whatever the active id said: a server-only choice becomes `Phone` — the mode that can
+/// read what is open — and `Both` keeps both configured with this phone's library open. The
+/// pairing and every other choice are untouched. Called after `SourceManager::adopt_phone_library`,
+/// so a folder that could not be adopted never reaches here.
+pub(crate) fn record_phone_library(store: &mut SettingsStore<PhonePrefs>) {
+    let library = match store.get().library_source() {
+        LibrarySource::Server => LibrarySource::Phone,
+        keeps => keeps,
+    };
+    let active = ActiveSource::Phone;
+    if store.get().sources.library == library.id() && store.get().sources.active == active.id() {
+        return;
+    }
+    store.update(|prefs| {
+        prefs.sources.library = library.id().to_owned();
+        prefs.sources.active = active.id().to_owned();
+    });
 }
 
 #[cfg(test)]
@@ -964,5 +911,48 @@ mod tests {
         assert!(shell.recent_searches.is_empty(), "a relaunch opens on the empty Recents page");
         assert_eq!(shell.sort, Sort::Natural, "and on the default order");
         assert!(shell.phone_columns.is_none(), "with the grid at the width's own count");
+    }
+
+    /// A verified restore or a reopened rollback opens this phone's own catalog, and the choice
+    /// moves with it: a server-only mode becomes Phone, Both keeps both configured with this
+    /// phone's library open, and Phone is already what the swap opened. The pairing stays.
+    #[test]
+    fn a_restore_records_this_phones_library_as_the_one_open() {
+        let fixture = Fixture::new("phone-source-restore-record");
+        // mode, active, what the mode becomes, what stays open
+        let cases = [
+            ("phone", "phone", "phone", "phone"),
+            ("server", "phone", "phone", "phone"),
+            ("both", "server", "both", "phone"),
+        ];
+        for (mode, active, want_mode, want_active) in cases {
+            let text = format!(
+                "schema_version = 1\n\n[desktop]\nhost = \"192.0.2.10\"\nport = 47831\ndevice = \"Sortlens phone\"\n\n[sources]\nlibrary = \"{mode}\"\nactive = \"{active}\"\n"
+            );
+            std::fs::write(path(fixture.root()), text).expect("a writable fixture");
+            let (mut store, _) = open(fixture.root());
+            record_phone_library(&mut store);
+            assert_eq!(
+                store.get().library_source().id(),
+                want_mode,
+                "mode after a restore from {mode}/{active}"
+            );
+            assert_eq!(
+                store.get().active_source().id(),
+                want_active,
+                "open library after a restore from {mode}/{active}"
+            );
+            assert_eq!(store.get().desktop.host, "192.0.2.10", "the pairing is not touched");
+            store.flush().expect("the settings file is writable");
+            let written = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
+            assert!(
+                written.contains(&format!("library = \"{want_mode}\"")),
+                "the file records the mode: {written}"
+            );
+            assert!(
+                written.contains(&format!("active = \"{want_active}\"")),
+                "and the library open: {written}"
+            );
+        }
     }
 }
