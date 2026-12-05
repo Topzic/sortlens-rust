@@ -524,15 +524,19 @@ impl<T: Transport> Client<T> {
     /// `annotate` scope. The answer is the number of rows the desktop actually moved: a write
     /// that changed nothing did not land on the photograph the phone is showing, and the caller
     /// must say so rather than paint a rating the desktop never stored (M9's first rung).
-    pub fn rate(&mut self, id: sortlens_core::PhotoId, stars: u8) -> Result<usize, ClientError> {
-        let answer = self.call("photo.rate", &json!({ "ids": [id.0], "stars": stars.min(MAX_STARS) }))?;
+    pub fn rate(&mut self, id: sortlens_core::PhotoId, stars: u8, expect: Option<u64>) -> Result<usize, ClientError> {
+        let mut params = json!({ "ids": [id.0], "stars": stars.min(MAX_STARS) });
+        with_expect(&mut params, expect);
+        let answer = self.call("photo.rate", &params)?;
         changed_from_result(&answer)
     }
 
     /// One photograph's pick or reject, through the registry's own `photo.flag` under the same
     /// `annotate` scope. The count is the proof the row moved, exactly as [`Client::rate`]'s.
-    pub fn flag(&mut self, id: sortlens_core::PhotoId, flag: sortlens_core::Flag) -> Result<usize, ClientError> {
-        let answer = self.call("photo.flag", &json!({ "ids": [id.0], "flag": flag.id() }))?;
+    pub fn flag(&mut self, id: sortlens_core::PhotoId, flag: sortlens_core::Flag, expect: Option<u64>) -> Result<usize, ClientError> {
+        let mut params = json!({ "ids": [id.0], "flag": flag.id() });
+        with_expect(&mut params, expect);
+        let answer = self.call("photo.flag", &params)?;
         changed_from_result(&answer)
     }
 
@@ -540,9 +544,16 @@ impl<T: Transport> Client<T> {
     /// `annotate` scope. `None` clears the label and travels as a null, so the desktop is never
     /// asked to store a colour the catalogue does not have. The count is the proof it moved
     /// (M9's label and keyword rung).
-    pub fn label(&mut self, id: sortlens_core::PhotoId, label: Option<sortlens_core::ColorLabel>) -> Result<usize, ClientError> {
+    pub fn label(
+        &mut self,
+        id: sortlens_core::PhotoId,
+        label: Option<sortlens_core::ColorLabel>,
+        expect: Option<u64>,
+    ) -> Result<usize, ClientError> {
         let label = label.map(sortlens_core::ColorLabel::id);
-        let answer = self.call("photo.label", &json!({ "ids": [id.0], "label": label }))?;
+        let mut params = json!({ "ids": [id.0], "label": label });
+        with_expect(&mut params, expect);
+        let answer = self.call("photo.label", &params)?;
         changed_from_result(&answer)
     }
 
@@ -550,12 +561,14 @@ impl<T: Transport> Client<T> {
     /// `annotate` scope. The desktop canonises the word (case, aliases), so the caller keeps
     /// the word it asked for and paints the answer's count. An empty word is not a write and
     /// makes no call, which the viewer treats as the same no-change answer as a count of zero.
-    pub fn keyword(&mut self, id: sortlens_core::PhotoId, tag: &str, add: bool) -> Result<usize, ClientError> {
+    pub fn keyword(&mut self, id: sortlens_core::PhotoId, tag: &str, add: bool, expect: Option<u64>) -> Result<usize, ClientError> {
         let tag = tag.trim();
         if tag.is_empty() {
             return Ok(0);
         }
-        let answer = self.call("photo.keyword", &json!({ "ids": [id.0], "tag": tag, "add": add }))?;
+        let mut params = json!({ "ids": [id.0], "tag": tag, "add": add });
+        with_expect(&mut params, expect);
+        let answer = self.call("photo.keyword", &params)?;
         changed_from_result(&answer)
     }
 
@@ -860,6 +873,12 @@ pub struct RemotePage {
     pub total: usize,
     /// The offset this window starts at.
     pub offset: usize,
+    /// The catalogue revision this window was read at (SL-J11.5). A write made from this page
+    /// carries it back, so a desktop that has moved on refuses the stale intent instead of
+    /// overwriting an edit the person never saw. A page restored from an older cache carries `0`,
+    /// which the write path reads as "no revision to defend".
+    #[serde(default)]
+    pub rev: u64,
 }
 
 impl RemotePage {
@@ -887,6 +906,9 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
     let read_u64 = |photo: &Value, key: &str| photo.get(key).and_then(Value::as_u64);
     let total = read_u64(result, "total").ok_or_else(|| refused("the page answer carried no total"))? as usize;
     let offset = read_u64(result, "offset").ok_or_else(|| refused("the page answer carried no offset"))? as usize;
+    // The engine stamps every answer with the revision it looked at. An older wire that does not
+    // carry one leaves the page at 0, and a write from it then makes no revision claim.
+    let rev = read_u64(result, "rev").unwrap_or(0);
     let photos = result
         .get("photos")
         .and_then(Value::as_array)
@@ -923,6 +945,7 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
         photos: rows,
         total,
         offset,
+        rev,
     })
 }
 
@@ -938,6 +961,16 @@ fn changed_from_result(answer: &Value) -> Result<usize, ClientError> {
             status: 200,
             message: "the annotation answer carried no changed count".to_string(),
         })
+}
+
+/// Stamp an annotation call with the revision it read (SL-J11.5), so the desktop can refuse a
+/// write made against a state it has moved past. `None` sends no key at all: a write taken from a
+/// held copy has no revision to defend, and the desktop applies it last-writer-wins rather than
+/// refusing an intent that predates every answer this phone has heard.
+fn with_expect(params: &mut Value, expect: Option<u64>) {
+    if let Some(rev) = expect.filter(|rev| *rev > 0) {
+        params["expect"] = json!(rev);
+    }
 }
 
 /// The server's error shape, as a typed failure.
@@ -1379,10 +1412,15 @@ mod tests {
             error_json(403, json!({ "ok": false, "error": "this token lacks the annotate permission" })),
         ]));
         client.token = Some("t".to_string());
-        assert_eq!(client.rate(sortlens_core::PhotoId(7), 5).expect("rate"), 1);
-        assert_eq!(client.flag(sortlens_core::PhotoId(7), sortlens_core::Flag::Pick).expect("flag"), 1);
+        assert_eq!(client.rate(sortlens_core::PhotoId(7), 5, None).expect("rate"), 1);
+        assert_eq!(
+            client
+                .flag(sortlens_core::PhotoId(7), sortlens_core::Flag::Pick, None)
+                .expect("flag"),
+            1
+        );
         // A refused write is the desktop's own sentence, and the caller never sees a count.
-        let error = client.rate(sortlens_core::PhotoId(7), 5).expect_err("a refused write");
+        let error = client.rate(sortlens_core::PhotoId(7), 5, None).expect_err("a refused write");
         assert!(error.to_string().contains("annotate"), "the desktop's reason travels: {error}");
 
         let sent: Vec<Value> = client
@@ -1401,8 +1439,46 @@ mod tests {
         // An answer with no count is refused rather than read as a write that landed.
         let mut quiet = Client::new(Scripted::with(vec![ok_json(json!({ "ok": true, "result": {} }))]));
         quiet.token = Some("t".to_string());
-        let error = quiet.rate(sortlens_core::PhotoId(7), 2).expect_err("no count");
+        let error = quiet.rate(sortlens_core::PhotoId(7), 2, None).expect_err("no count");
         assert!(error.to_string().contains("changed count"), "{error}");
+    }
+
+    /// A write made from a page the phone read carries that page's revision (SL-J11.5): the
+    /// desktop refuses it with a 409 when it has moved past the state the rows were painted from,
+    /// and the client hands that refusal back with the server's own sentence. A write with no
+    /// revision sends no `expect` key at all, so a change held while the desktop was away is not
+    /// refused for a state it never saw.
+    #[test]
+    fn a_write_can_carry_the_revision_it_read() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+            error_json(409, json!({ "ok": false, "error": "stale revision: expected 7, current 9" })),
+            ok_json(json!({ "ok": true, "result": { "changed": 1 } })),
+        ]));
+        client.token = Some("t".to_string());
+        assert_eq!(client.rate(sortlens_core::PhotoId(7), 5, Some(7)).expect("current"), 1);
+        let error = client.rate(sortlens_core::PhotoId(7), 4, Some(7)).expect_err("stale");
+        match error {
+            ClientError::Server { status, message } => {
+                assert_eq!(status, 409, "the stale refusal is the server's conflict");
+                assert!(message.contains("stale revision"), "the sentence travels: {message}");
+            }
+            other => panic!("a stale write is the server's refusal: {other}"),
+        }
+        assert_eq!(client.rate(sortlens_core::PhotoId(7), 3, None).expect("no claim"), 1);
+
+        let sent: Vec<Value> = client
+            .transport
+            .requests
+            .iter()
+            .map(|request| serde_json::from_slice(&request.3).expect("a JSON call"))
+            .collect();
+        assert_eq!(sent[0]["params"]["expect"], 7, "the revision the page was read at");
+        assert_eq!(sent[1]["params"]["expect"], 7);
+        assert!(
+            sent[2]["params"].get("expect").is_none(),
+            "no revision is no claim, not a claim of zero: {sent:?}"
+        );
     }
 
     /// A remote colour label and keyword are the same kind of write as the rating and the flag:
@@ -1419,12 +1495,12 @@ mod tests {
         client.token = Some("t".to_string());
         assert_eq!(
             client
-                .label(sortlens_core::PhotoId(7), Some(sortlens_core::ColorLabel::Green))
+                .label(sortlens_core::PhotoId(7), Some(sortlens_core::ColorLabel::Green), None)
                 .expect("label"),
             1
         );
-        assert_eq!(client.label(sortlens_core::PhotoId(7), None).expect("clear"), 1);
-        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "dunes", true).expect("keyword"), 1);
+        assert_eq!(client.label(sortlens_core::PhotoId(7), None, None).expect("clear"), 1);
+        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "dunes", true, None).expect("keyword"), 1);
 
         let sent: Vec<Value> = client
             .transport
@@ -1441,7 +1517,7 @@ mod tests {
         assert_eq!(sent[2]["params"]["tag"], "dunes");
         assert_eq!(sent[2]["params"]["add"], true);
         // An empty keyword is not a write, so it makes no call and changes nothing.
-        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "  ", true).expect("empty"), 0);
+        assert_eq!(client.keyword(sortlens_core::PhotoId(7), "  ", true, None).expect("empty"), 0);
         assert_eq!(client.transport.requests.len(), 3, "the empty keyword never reached the wire");
     }
 

@@ -119,6 +119,7 @@ mod tests {
                 total: 412,
                 offset: 0,
                 photos,
+                rev: 7,
             },
         }
     }

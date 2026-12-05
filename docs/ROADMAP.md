@@ -4094,7 +4094,10 @@ the on-device Files/Documents round trip remains open.
     the `last synced` label followed in the part-landed notes above.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
     optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
-    behind a confirmation naming the count and destination, an audit entry and an undo receipt.
+    behind a confirmation naming the count and destination, an audit entry and an undo receipt. Part landed
+    2026-12-05: a write made from the page on the glass carries that page's `rev` as `expect`, and a 409 is
+    reconciled by re-reading the page rather than painting the refused tap; the collection allow-list, the
+    staged cull, the delete scope, the audit entry and the undo receipt are next.
   - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged

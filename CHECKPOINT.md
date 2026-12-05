@@ -1,5 +1,45 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirty-first) — a write from a page the desktop has left is refused and the page is read again
+
+- **Slice.** SL-J11.5's first rung: the optimistic-concurrency claim on the remote write path. The engine
+  stamps every `library.page` answer with the catalogue's `rev` and checks a command's generic `expect`
+  before it runs; the phone now keeps that revision on `RemotePage` (`#[serde(default)]`, so a page
+  restored from an older cache loads at 0 and claims nothing) and sends it as `expect` on `photo.rate`,
+  `photo.flag`, `photo.label` and `photo.keyword`. `Client::rate/flag/label/keyword` take `Option<u64>`,
+  and `with_expect` writes the key only for a non-zero revision. The desktop's `Error::StaleRevision` is
+  the server's 409; the annotation worker maps it to a new `AnnotationFailure::Stale`, and
+  `poll_annotation` paints the desktop's own sentence as `Refused`, drops a held head from the same stale
+  page (it would be refused again) and re-reads the page the phone holds the question for, so the next
+  frame paints the computer's newer row instead of the refused tap. Four bounds keep the claim honest: a
+  cached page restored at launch is not a read this launch made, so it sends no `expect`; a stored write
+  clears the held page's `rev`, because the rows are then the phone's optimistic copy rather than a state
+  the desktop vouches for; a held change flushes with no claim at all, its intent predating every answer
+  since, so it is never silently dropped; and a wire without `rev` leaves 0, which claims nothing. No new
+  string.
+- **Fail-then-pass.** Red first against the real previous build: with the worker's four calls passing
+  `None`, `send::tests::a_write_from_a_stale_page_is_refused_and_the_page_is_reread` failed at `the
+  revision the page was read at` (left `Null`, right `7`) and passes now. Its fake desktop answers a page
+  at `rev: 7`, refuses `photo.rate` with a 409, and answers the re-read at `rev: 9` with five stars; the
+  test asserts the body's `expect: 7`, the refusal's sentence, an empty queue, and the re-read row.
+  `crates/remote`'s `a_write_can_carry_the_revision_it_read` covers the client's half: the key present for
+  `Some(7)`, absent for `None`, and the 409 surfaced as `ClientError::Server { status: 409, .. }`. The
+  mobile lib suite reads 150 and the remote lib suite 60.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy `-p sortlens-remote -p sortlens-mobile --all-targets
+  -- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib` (60 passed) and `cargo test -p
+  sortlens-mobile --lib` (150 passed); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`,
+  `a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published
+  outputs unchanged); `cargo xtask mobile ios` (exit 0). Not passed: `cargo xtask screenshots` — 6 passed,
+  24 failed and 1 ignored on this Mac's renderer (the known gap), and no baseline was written. Not run: the
+  Android half of `cargo xtask mobile` (no NDK on this machine). This worktree lives on an external volume
+  that had left 80 AppleDouble `._*` files in `apps/sortlens-cli/tests/golden`, which the snapshot gate
+  rightly read as orphans; they were removed (ignored, untracked metadata, none of them work).
+- **Files.** `crates/remote/src/client.rs`, `apps/sortlens-mobile/src/{send,page_cache}.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.5's remaining writes: the collection allow-list, staged cull syncing with the
+  server-side delete scope behind a confirmation naming the count and destination, the audit entry and the
+  undo receipt.
+
 ## 2026-12-05 (two-hundred-and-thirtieth) — a preview above the wire's edge is asked and filed at the edge
 
 - **Slice.** SL-J11.4's last named item. The shell's viewer asks its 2000 px `PREVIEW_TIER` of every library,

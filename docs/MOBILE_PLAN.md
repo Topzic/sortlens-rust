@@ -4239,6 +4239,36 @@ on this Mac's renderer, the long-recorded gap, and no baseline was written. Not 
 collection through the allow-list and `pending.rs`); the delta waits on a change feed the wire does not
 have, so the launch/switch snapshot is SL-J11.4's sync.
 
+**Progress (2026-12-05, a write from a page the desktop has left is refused and the page is read again).**
+SL-J11.5's first rung, the optimistic-concurrency claim on the remote write path. `RemotePage` now carries
+the catalogue revision the engine stamps on every `library.page` answer, and the viewer's
+rate/flag/label/keyword worker sends it back as `expect` on `photo.rate`, `photo.flag`, `photo.label` and
+`photo.keyword`. A desktop that has moved past that revision answers 409 (`Error::StaleRevision` through
+`apps/sortlens-server/src/api.rs`) instead of overwriting an edit nobody saw, and the phone treats the 409
+as a reconcile rather than a lost write: it says the desktop's own sentence, holds no change (there was
+none to hold), and asks again for the page it holds the question for, so the next frame paints the
+computer's newer row. Four bounds keep the claim honest. A page restored from the launch cache is not a
+read this launch made, so it makes no claim. A write the desktop stored clears the held page's revision,
+because the rows are then the phone's optimistic copy rather than a state the desktop can vouch for. A
+held change flushes with no `expect` at all: its intent predates every answer the desktop has given since,
+and refusing it would silently drop a person's rating rather than defend one. A wire that carries no `rev`
+leaves the page at 0, which claims nothing. No new string. Fail-then-pass: with the worker's four calls
+passing `None` again, `a_write_from_a_stale_page_is_refused_and_the_page_is_reread` failed at `the
+revision the page was read at` (left `Null`, right `7`) and passes now — the wire carries `expect: 7`, the
+409 is the person's sentence, the queue stays empty, and the re-read lands `rev: 9` with the computer's
+five stars. `crates/remote`'s `a_write_can_carry_the_revision_it_read` proves the client's half: the key
+present for `Some(7)`, absent for `None`, and the 409 surfaced as `ClientError::Server { status: 409, .. }`.
+Files: `crates/remote/src/client.rs`, `apps/sortlens-mobile/src/{send,page_cache}.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy
+`-p sortlens-remote -p sortlens-mobile --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote
+--lib` and `cargo test -p sortlens-mobile --lib` (exit 0); the full `cargo xtask ci` (exit 0, its `xtask
+docs`, `layers`, `a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five
+published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` —
+6 passed, 24 failed and 1 ignored on this Mac's renderer, the long-recorded gap, and no baseline was
+written. Not run: the Android half of `cargo xtask mobile`, this machine having no NDK. Next: SL-J11.5's
+remaining writes — the collection allow-list, staged cull syncing with the server-side delete scope behind
+a confirmation naming the count and destination, the audit entry and the undo receipt.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

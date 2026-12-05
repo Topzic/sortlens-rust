@@ -191,6 +191,10 @@ enum AnnotationFailure {
     Held(String),
     /// The desktop answered and would not store the change.
     Refused(String),
+    /// The desktop has moved past the revision the write was made from (SL-J11.5). Its own
+    /// sentence names both revisions; the page the rows came from is re-read rather than
+    /// painted over, and a held intent from the same stale page is dropped instead of retried.
+    Stale(String),
 }
 /// Read the pairing form's fingerprint field: empty is the plain link an unpaired desktop
 /// serves, and anything else is the digest the wire will pin or the reason it is not one.
@@ -626,6 +630,17 @@ impl DesktopLink {
             sort,
             answer,
         });
+    }
+
+    /// Ask again for the page the phone holds, after the desktop refused a write as stale
+    /// (SL-J11.5). The rows on the glass were painted from a revision the desktop has left, so
+    /// the next answer is the computer's state; a link with no page question yet has nothing to
+    /// reconcile, and a read already in flight is not doubled.
+    fn reread_page(&mut self) {
+        let Some((filter, sort)) = self.page_query.clone() else {
+            return;
+        };
+        self.read_page(0, REMOTE_PAGE_LIMIT, &filter, sort);
     }
 
     /// Take the page the last read produced, if it landed this frame. The offset the answer
@@ -1161,13 +1176,23 @@ impl DesktopLink {
                 AnnotationOutcome::Refused(i18n::tr("This phone is holding too many changes for the desktop").to_owned())
             };
         }
-        self.start_annotation(id, kind, false)
+        // A write made from the page on the glass carries that page's revision (SL-J11.5), so a
+        // desktop that moved on while the person was looking refuses the stale intent instead of
+        // overwriting an edit nobody saw. A page restored from an older cache is not a read this
+        // launch made, so it makes no claim; a held write flushes with none either, because its
+        // intent predates every answer the desktop has given since.
+        let expect = self
+            .page_read
+            .then(|| self.page.as_ref().map(|page| page.rev))
+            .flatten()
+            .filter(|rev| *rev > 0);
+        self.start_annotation(id, kind, false, expect)
     }
 
     /// Start the one annotation worker for this fact. `queued` says the write came from the head
     /// of the queue, so a transport failure puts it back where it was instead of behind newer
     /// taps.
-    fn start_annotation(&mut self, id: PhotoId, kind: AnnotationWrite, queued: bool) -> AnnotationOutcome {
+    fn start_annotation(&mut self, id: PhotoId, kind: AnnotationWrite, queued: bool, expect: Option<u64>) -> AnnotationOutcome {
         let Some(token) = self.token.clone() else {
             return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
         };
@@ -1179,10 +1204,10 @@ impl DesktopLink {
         let spawned = std::thread::Builder::new().name("sortlens-annotate".into()).spawn(move || {
             let mut client = Client::paired(token, Wire::new(addr, pin));
             let call = match asked {
-                AnnotationWrite::Rated(stars) => client.rate(id, stars),
-                AnnotationWrite::Flagged(flag) => client.flag(id, flag),
-                AnnotationWrite::Labelled(label) => client.label(id, label),
-                AnnotationWrite::Keyword(tag, add) => client.keyword(id, &tag, add),
+                AnnotationWrite::Rated(stars) => client.rate(id, stars, expect),
+                AnnotationWrite::Flagged(flag) => client.flag(id, flag, expect),
+                AnnotationWrite::Labelled(label) => client.label(id, label, expect),
+                AnnotationWrite::Keyword(tag, add) => client.keyword(id, &tag, add, expect),
             };
             // A count of zero is the desktop saying it changed nothing: the row it was told
             // about is not the one it holds, so the phone must not paint a state the desktop
@@ -1202,6 +1227,9 @@ impl DesktopLink {
             // identity this phone did not pin — is the desktop's own answer and is never queued.
             let result = result.map_err(|error| match error {
                 ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                // A 409 is the desktop's optimistic-concurrency refusal: the row it holds is from a
+                // revision this phone has left, which is a reconcile rather than a lost write.
+                ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
                 other => AnnotationFailure::Refused(other.to_string()),
             });
             if let Ok(mut slot) = worker.lock() {
@@ -1246,6 +1274,19 @@ impl DesktopLink {
                 self.link = LinkState::Reachable;
                 AnnotationOutcome::Refused(reason)
             }
+            // A stale refusal means the desktop is there and holds newer rows than the ones this
+            // phone painted. A change held from the same stale page would be refused again, so it
+            // is dropped; the page is asked again so the next frame paints the computer's state,
+            // never the tap it refused (SL-J11.5's reconcile on `StaleRevision`).
+            Err(AnnotationFailure::Stale(reason)) => {
+                self.link = LinkState::Reachable;
+                if queued && self.edits.front().is_some_and(|edit| edit.id == id && edit.kind == kind) {
+                    self.edits.pop_front();
+                    self.remember_edits();
+                }
+                self.reread_page();
+                AnnotationOutcome::Refused(reason)
+            }
         };
         if outcome == AnnotationOutcome::Stored {
             if queued && self.edits.front().is_some_and(|edit| edit.id == id && edit.kind == kind) {
@@ -1266,6 +1307,13 @@ impl DesktopLink {
                     }
                     AnnotationWrite::Keyword(tag, false) => row.tags.retain(|held| held != tag),
                 }
+            }
+            if let Some(page) = self.page.as_mut() {
+                // The desktop stored a change, so its catalogue is at a newer revision than the
+                // one this page was read at. The rows are this phone's optimistic copy now, not
+                // the desktop's state, so a following write makes no revision claim until the
+                // page is read again.
+                page.rev = 0;
             }
             // The desktop just answered: the next held change may go now.
             self.flush_edits();
@@ -1326,7 +1374,7 @@ impl DesktopLink {
         let Some(next) = self.edits.front().cloned() else {
             return;
         };
-        let _ = self.start_annotation(next.id, next.kind, true);
+        let _ = self.start_annotation(next.id, next.kind, true, None);
     }
 
     /// How many changes the phone is holding for the desktop, for the screen's own sentence.
@@ -2760,6 +2808,7 @@ mod tests {
             }],
             total: 1,
             offset: 0,
+            rev: 0,
         });
 
         link.write_rating(PhotoId(4), 5);
@@ -2860,6 +2909,7 @@ mod tests {
             }],
             total: 1,
             offset: 0,
+            rev: 0,
         });
 
         link.write_label(PhotoId(4), Some(sortlens_core::ColorLabel::Green));
@@ -3033,6 +3083,117 @@ mod tests {
             "the shelf's answer is the desktop being back, and the retry is the held fact rather than a new tap"
         );
         let _ = std::fs::remove_dir_all(fixture.root());
+    }
+
+    /// A write made from a page the phone read carries that page's revision (SL-J11.5). A desktop
+    /// that has moved past it answers 409 instead of overwriting the newer state, the phone holds
+    /// no change to retry, and it re-reads the page it held the question for so the glass paints
+    /// the computer's row rather than the tap it refused.
+    #[test]
+    fn a_write_from_a_stale_page_is_refused_and_the_page_is_reread() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the annotate port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for call_index in 0..3 {
+                let (mut stream, _) = listener.accept().expect("a client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                }
+                let photo = |rating: u64, rev: u64| {
+                    serde_json::json!({
+                        "ok": true,
+                        "result": {
+                            "total": 1,
+                            "offset": 0,
+                            "rev": rev,
+                            "sort": "natural",
+                            "photos": [{
+                                "id": 4,
+                                "name": "DSC_0004.jpg",
+                                "width": 6000,
+                                "height": 4000,
+                                "size": 12_000_000,
+                                "rating": rating,
+                                "flag": "none",
+                                "label": null,
+                                "tags": [],
+                            }],
+                        },
+                    })
+                };
+                let (status, answer) = match call_index {
+                    0 => ("200 OK", photo(3, 7)),
+                    1 => (
+                        "409 Conflict",
+                        serde_json::json!({ "ok": false, "error": "stale revision: expected 7, current 9" }),
+                    ),
+                    _ => ("200 OK", photo(5, 9)),
+                };
+                let answer = answer.to_string();
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE);
+        link.read_page(0, 24, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
+        let mut landed = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_page() {
+                landed = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(landed.expect("the page answers").expect("the desktop answers").rev, 7);
+        assert_eq!(link.remote().expect("rows").rows[0].rating, 3);
+
+        assert_eq!(link.write_rating(PhotoId(4), 5), AnnotationOutcome::Started);
+        let (id, wrote, outcome) = poll(&mut link);
+        assert_eq!((id, wrote), (PhotoId(4), AnnotationWrite::Rated(5)));
+        let AnnotationOutcome::Refused(reason) = outcome else {
+            panic!("a stale write is refused, not painted: {outcome:?}");
+        };
+        assert!(reason.contains("stale revision"), "the desktop's own sentence: {reason}");
+        assert_eq!(link.held_edits(), 0, "a refusal is not a change to retry");
+
+        // The wire carried the revision the rows were painted from, and the phone has already asked
+        // again for the page, so a later frame paints the computer's newer row.
+        let asked = seen.lock().expect("the calls").clone();
+        assert_eq!(asked[1].0, "photo.rate");
+        assert_eq!(asked[1].1["expect"], 7, "the revision the page was read at");
+        let mut reread = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_page() {
+                reread = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(reread.expect("the page is asked again").expect("the desktop answers").rev, 9);
+        assert_eq!(link.remote().expect("rows").rows[0].rating, 5, "the computer's newer stars");
+        server.join().expect("the fake desktop finishes");
     }
 
     /// Wait for the one annotation worker to answer, the way the host's frame loop polls it.
