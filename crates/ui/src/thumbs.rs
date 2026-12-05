@@ -121,6 +121,9 @@ pub struct Thumbnails {
     budget: usize,
     failed: HashMap<u64, String>,
     histograms: HashMap<u64, sortlens_thumbs::Histogram>,
+    /// The tiers asked for from the mirror's folder, with the photograph the wire names them by,
+    /// so a kept copy that no longer reads can become a wire ask instead of a badge.
+    read_back: HashMap<(u64, u32), PhotoId>,
 }
 
 impl Thumbnails {
@@ -138,6 +141,7 @@ impl Thumbnails {
             budget: MAX_TEXTURE_BYTES,
             failed: HashMap::new(),
             histograms: HashMap::new(),
+            read_back: HashMap::new(),
         }
     }
 
@@ -149,9 +153,9 @@ impl Thumbnails {
     /// which is also where the file the viewer has already paid for is kept. Nothing is decoded here,
     /// and a picture that has not arrived yet is not recorded as one that cannot be made.
     ///
-    /// The folder is written but not read back on the next launch: a tier that is on disk is still
-    /// asked for over the wire, because decoding it here would be a file read on the thread that
-    /// paints, which is the freeze this cache exists to avoid.
+    /// The folder is written and read back on the next launch: a tier that is on disk is decoded by
+    /// the workers, off the frame, so the launch after a sync paints what the last one paid for
+    /// without asking the wire again.
     pub fn remote(cache_dir: PathBuf) -> Self {
         let mut thumbs = Self::new(cache_dir);
         thumbs.remote = true;
@@ -175,6 +179,7 @@ impl Thumbnails {
             budget: MAX_TEXTURE_BYTES,
             failed: HashMap::new(),
             histograms: HashMap::new(),
+            read_back: HashMap::new(),
         }
     }
 
@@ -256,9 +261,17 @@ impl Thumbnails {
         }
         if !self.failed.contains_key(&photo.key) {
             if self.remote {
-                // The computer's picture is not a file to decode: the ask is recorded for the host,
-                // once per cell, and the answer is painted when it lands.
-                self.want(photo, size);
+                // A tier the last launch kept is read from the mirror's folder by a worker; only a
+                // tier the folder does not hold becomes an ask on the wire, and the answer to that
+                // ask is painted when it lands.
+                let urgency = if size >= PREVIEW_SIZE {
+                    Urgency::Focused
+                } else {
+                    Urgency::OnScreen
+                };
+                if !self.read_kept(photo, size, urgency) {
+                    self.want(photo, size);
+                }
                 ctx.request_repaint();
                 return None;
             }
@@ -296,13 +309,32 @@ impl Thumbnails {
         blur.and_then(|tier| self.textures.get(&(photo.key, tier)).map(|texture| (texture.clone(), tier)))
     }
 
+    /// Ask a decode worker for a tier the mirror's folder already holds.
+    ///
+    /// The service answers from the cache before it touches a path, so a kept picture costs one stat
+    /// on the frame and a file read on a worker: the launch after a sync paints what the last one
+    /// paid for instead of asking the computer for it again. Answers whether the folder held the
+    /// tier; `false` leaves the wire as the only place the picture can come from.
+    fn read_kept(&mut self, photo: &Photo, size: u32, urgency: Urgency) -> bool {
+        let path = self.cache.path(photo.key, size);
+        if !path.is_file() {
+            return false;
+        }
+        if self.service.request_with(photo.key, path, size, urgency) {
+            self.read_back.insert((photo.key, size), photo.id);
+        }
+        true
+    }
+
     /// Remember one painted cell's ask for a remote library, once.
     fn want(&mut self, photo: &Photo, size: u32) {
-        let want = RemoteWant {
-            id: photo.id,
-            key: photo.key,
-            size,
-        };
+        self.want_id(photo.id, photo.key, size);
+    }
+
+    /// The same, for a photograph the shell knows by id: a read from the mirror's folder that failed
+    /// remembers the id so the wire can still be asked for it on the next frame.
+    fn want_id(&mut self, id: PhotoId, key: u64, size: u32) {
+        let want = RemoteWant { id, key, size };
         if self.wanted.contains(&want) {
             return;
         }
@@ -322,8 +354,11 @@ impl Thumbnails {
             return;
         }
         if self.remote {
-            // Nearly visible on the other machine too: the same bounded queue, asked in paint order.
-            self.want(photo, size);
+            // Nearly visible on the other machine too: a kept copy is decoded by a worker, and only
+            // a tier the folder does not hold joins the bounded queue the host carries over the wire.
+            if !self.read_kept(photo, size, Urgency::Nearby) {
+                self.want(photo, size);
+            }
             return;
         }
         let _ = self
@@ -391,8 +426,16 @@ impl Thumbnails {
         let loaded = self.service.poll();
         let count = loaded.len();
         for item in loaded {
+            let read_back = self.read_back.remove(&(item.key, item.size));
             let Some(thumbnail) = item.thumbnail else {
-                if let Some(error) = item.error {
+                if let Some(id) = read_back {
+                    // The folder's copy went away between the stat and the read, or the file is not
+                    // a picture any more. Drop it and let the next frame ask the wire: neither is a
+                    // refusal from the computer, so neither becomes the cell's badge.
+                    let _ = std::fs::remove_file(self.cache.path(item.key, item.size));
+                    self.want_id(id, item.key, item.size);
+                    ctx.request_repaint();
+                } else if let Some(error) = item.error {
                     self.failed.insert(item.key, error);
                 }
                 continue;
@@ -729,6 +772,101 @@ mod tests {
             "and the next launch finds it without the wire"
         );
         assert!(thumbs.take_remote_wants(8).is_empty(), "there is nothing left to ask for");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture the computer sent once is on this phone for good: the launch after it paints the
+    /// kept copy from the mirror's folder instead of asking the wire for bytes it already paid for.
+    ///
+    /// The folder is written by `put_remote` and bounded by `enforce_budget`, but the shell's
+    /// cache never read it back, so a relaunch asked the computer again for every cell. Reading it
+    /// here is off the frame — the same decode workers a local library uses — and a kept tier
+    /// carries its histogram, so the Info sheet's bars survive the relaunch too.
+    #[test]
+    fn the_mirrors_kept_picture_is_read_back_on_the_next_launch() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-readback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![40, 80, 120, 255, 40, 80, 120, 255, 40, 80, 120, 255, 40, 80, 120, 255],
+        };
+        // The first launch receives the picture and keeps it beside the mirror's catalogue.
+        let mut first = Thumbnails::remote(dir.join("cache"));
+        assert!(
+            first.put_remote(&ctx, photo.key, GRID_SIZE, &picture),
+            "the copy reached the folder"
+        );
+        drop(first);
+
+        // The launch after it has the folder and no wire: the cell is painted from the kept copy.
+        let mut second = Thumbnails::remote(dir.join("cache"));
+        assert!(
+            second.get(&ctx, &photo, GRID_SIZE).is_none(),
+            "the folder's copy is decoded off the frame, not read on it"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while second.resident() == 0 && std::time::Instant::now() < deadline {
+            second.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(second.resident(), 1, "the kept copy became a texture");
+        assert!(second.get(&ctx, &photo, GRID_SIZE).is_some(), "and the cell paints it");
+        assert!(
+            second.take_remote_wants(8).is_empty(),
+            "the wire was not asked for a picture the phone already had"
+        );
+        assert!(
+            second.histogram(&ctx, &photo).is_some(),
+            "the bars are measured from the pixels the kept copy carried"
+        );
+
+        // A cell with no kept copy still asks the wire: the folder answers for what it holds, not
+        // for what it does not.
+        let mut absent = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0002.jpg"));
+        absent.key = photo.key + 1;
+        absent.id = sortlens_engine::PhotoId(2);
+        assert!(second.get(&ctx, &absent, GRID_SIZE).is_none());
+        assert_eq!(
+            second.take_remote_wants(8).len(),
+            1,
+            "nothing on disk, so the computer is the only place the picture is"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A kept copy that no longer reads (a trim took it, or the file was damaged) asks the wire
+    /// again instead of pinning a badge on a picture the computer would still send.
+    #[test]
+    fn a_kept_picture_that_no_longer_reads_asks_the_wire_instead_of_a_badge() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-readback-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let path = sortlens_thumbs::Cache::new(dir.join("cache")).path(photo.key, GRID_SIZE);
+        std::fs::create_dir_all(path.parent().expect("a bucket folder")).expect("the bucket");
+        std::fs::write(&path, b"not a picture").expect("the broken copy");
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        assert!(
+            thumbs.get(&ctx, &photo, GRID_SIZE).is_none(),
+            "nothing is painted from a broken copy"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut wants = thumbs.take_remote_wants(8);
+        while wants.is_empty() && std::time::Instant::now() < deadline {
+            thumbs.poll(&ctx);
+            wants = thumbs.take_remote_wants(8);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(wants.len(), 1, "the wire is asked, because the folder's copy is not a picture");
+        assert!(
+            thumbs.failure(photo.key).is_none(),
+            "a broken copy is not a refusal: the computer may still send the picture"
+        );
+        assert!(!path.exists(), "the file that could not be read is dropped, not kept as a trap");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

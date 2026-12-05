@@ -4075,8 +4075,12 @@ the on-device Files/Documents round trip remains open.
     **Part landed 2026-12-05:** the bars — `Thumbnails::put_remote` measures the pixels the wire lands as it files
     them, `histogram_pending` waits while the picture may still arrive and stops waiting once it has refused, and
     the phone's Info sheet replaces `No preview to measure` with the histogram for the computer's photographs.
-    Two tests red then green, one guard for the refusal; no new string. Still open: reading the cache folder back
-    on a launch (an off-frame decode, so a relaunch does not ask the wire for a picture it already has).
+    Two tests red then green, one guard for the refusal; no new string.
+    **Part landed 2026-12-05:** the read-back — a tier the mirror's folder holds is decoded by the same workers
+    (one stat on the frame, the read off it), so the launch after a sync paints what the last one paid for and keeps
+    its histogram, and only a tier the folder does not hold is asked of the wire; a kept copy that no longer reads
+    is deleted and re-asked instead of becoming a badge. Two tests red then green; no new string. Still open: the
+    delta when the wire has one and a tier above the route's own edge.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

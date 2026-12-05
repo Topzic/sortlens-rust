@@ -1,5 +1,30 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-twenty-ninth) — the mirror's kept picture is read back on the launch after it was paid for
+
+- **Slice.** SL-J11.4's read-back: the computer's every picture was filed into `Server/Cache/thumbs`, but the shell
+  never read that folder, so each relaunch asked the wire again for pixels this phone already held. A tier the
+  folder holds is now decoded by the same workers a local library uses — one stat on the frame, the read off it —
+  and only a tier the folder does not hold becomes a wire ask; `prefetch` takes the same path.
+- **Cache.** `crates/ui/src/thumbs.rs`: `get`/`prefetch` call `read_kept`, which stats `Cache::path(key, size)` and
+  queues `Service::request_with` on the hit (the service answers from the cache before touching a path, and its
+  `Loaded` carries the histogram the Info sheet needs). `read_back` remembers the photograph id per tier so a copy
+  that no longer reads — trimmed between the stat and the read, or damaged — is deleted and `want_id` re-asks the
+  wire on the next frame instead of `failed` pinning a badge the computer would contradict.
+- **Fail-then-pass.** Red first: `the_mirrors_kept_picture_is_read_back_on_the_next_launch` failed at `the kept copy
+  became a texture` (left 0, right 1, after the relaunch asked the wire and nothing arrived), and
+  `a_kept_picture_that_no_longer_reads_asks_the_wire_instead_of_a_badge` failed at `the file that could not be read
+  is dropped, not kept as a trap`. Both pass now; the `sortlens-ui` lib suite reads 421, from 419.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy `-p sortlens-ui --all-targets -- -D warnings` (exit 0);
+  `cargo test -p sortlens-ui --lib` (421); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`, `a11y`,
+  `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published outputs unchanged);
+  `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — 24 of its 31 scenes fail on this Mac's
+  renderer (the known gap), its scene set paints no mirror library, and no baseline was written; the Android half
+  of `cargo xtask mobile` (no NDK on this machine).
+- **Files.** `crates/ui/src/thumbs.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`. No new string.
+- **Next.** The delta when the wire has one, and a tier above the route's own edge; then the rest of SL-J11.5's write
+  path. The sources lease was released after the push.
+
 ## 2026-12-05 (two-hundred-and-twenty-eighth) — the computer's photograph is measured from the picture the wire sends
 
 - **Slice.** SL-J11.4's histogram: the phone's Info sheet bars are counted from the picture the paired wire lands,

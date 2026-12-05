@@ -4178,6 +4178,28 @@ scene set paints no mirror library, so no frame this slice changed is in it). No
 Next: reading the mirror's folder back on a launch — an off-frame decode, so the first frame after a relaunch is
 not another wire read — then a delta when the wire has one, then the rest of SL-J11.5's write path.
 
+**Progress (2026-12-05, the mirror's kept picture is read back on the launch after it was paid for).**
+SL-J11.4's read-back: `Thumbnails::remote` filed every picture the computer sent into
+`Server/Cache/thumbs`, but `get` never read that folder back, so a relaunch asked the wire again for pixels the
+phone already had. A painted cell whose tier is on disk now asks the decode workers for it — one stat on the frame,
+the file read off it — and only a tier the folder does not hold becomes a wire ask; `prefetch` takes the same
+path, so the next photograph is warmed from the folder too. The kept copy's histogram arrives with the decode, so
+the Info sheet's bars survive the relaunch, and a copy that no longer reads (a trim took it, or the file is
+damaged) is deleted and the wire asked again on the next frame, rather than becoming a badge that pins a picture
+the computer would still send. This supersedes the "Corrected here" paragraph above: the folder is read now.
+Fail-then-pass: `the_mirrors_kept_picture_is_read_back_on_the_next_launch` was red at `the kept copy became a
+texture` (left 0, right 1) and `a_kept_picture_that_no_longer_reads_asks_the_wire_instead_of_a_badge` was red at
+`the file that could not be read is dropped, not kept as a trap`; both pass, and the `sortlens-ui` lib suite
+reads 421, from 419. Files: `crates/ui/src/thumbs.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. No
+new string. Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-ui --lib` (421 passed); the full `cargo xtask ci` (exit 0, its
+`xtask docs`, `layers`, `a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0,
+five published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run here: `cargo xtask screenshots` —
+24 of its 31 scenes fail on this Mac's renderer, the known gap this section recorded before, and its scene set
+paints no mirror library, so no frame this slice changed is in it. Not run: the Android half of
+`cargo xtask mobile`, this machine having no NDK. Next: the delta when the wire has one, and a tier above the
+route's own edge, then the rest of SL-J11.5's write path.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
