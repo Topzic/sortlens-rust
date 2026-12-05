@@ -146,8 +146,12 @@ impl Thumbnails {
     /// The rows are the computer's mirrored catalogue and their files are not here, so every tier a
     /// cell asks for is recorded for the host to fetch over the paired wire, and an answer is written
     /// into this cache's own folder — the mirror keeps its pictures apart from this phone's library —
-    /// so the next launch reads it instead of asking again. Nothing is decoded here, and a picture
-    /// that has not arrived yet is not recorded as one that cannot be made.
+    /// which is also where the file the viewer has already paid for is kept. Nothing is decoded here,
+    /// and a picture that has not arrived yet is not recorded as one that cannot be made.
+    ///
+    /// The folder is written but not read back on the next launch: a tier that is on disk is still
+    /// asked for over the wire, because decoding it here would be a file read on the thread that
+    /// paints, which is the freeze this cache exists to avoid.
     pub fn remote(cache_dir: PathBuf) -> Self {
         let mut thumbs = Self::new(cache_dir);
         thumbs.remote = true;
@@ -193,12 +197,18 @@ impl Thumbnails {
     /// Keep the picture a remote library sent: painted on the next frame, and in the folder for the
     /// launch after this one.
     ///
+    /// The viewer's bars for this library are measured here too, from the pixels in hand: the
+    /// catalogue's files are on the other machine, so this answer is the only place the pixels of
+    /// this photograph will ever be. Counting them now is the difference between a histogram and a
+    /// sheet that says there is no preview to measure.
+    ///
     /// Returns whether the folder took the copy. A folder that cannot be written still paints the
     /// picture — the answer is in hand, and dropping it would only make the cell ask again.
     pub fn put_remote(&mut self, ctx: &egui::Context, key: u64, size: u32, thumbnail: &sortlens_thumbs::Thumbnail) -> bool {
         if !thumbnail.is_consistent() {
             return false;
         }
+        self.histograms.insert(key, sortlens_thumbs::Histogram::from_thumbnail(thumbnail));
         let kept = self.cache.put(key, size, thumbnail).is_ok();
         self.failed.remove(&key);
         let image = ColorImage::from_rgba_unmultiplied([thumbnail.width as usize, thumbnail.height as usize], &thumbnail.rgba);
@@ -339,8 +349,9 @@ impl Thumbnails {
             return Some(histogram);
         }
         if self.remote {
-            // A remote library's pixels are not here to measure: the bars wait for the picture, and
-            // measuring the grid tier would be a read of the wire the cell has not asked for.
+            // A remote library's pixels are not here to measure: the bars arrive with the picture,
+            // counted by `put_remote` as it is filed, and asking the wire for a second read of the
+            // same photograph to count it would be a round trip for bytes already in hand.
             return None;
         }
         if !self.failed.contains_key(&photo.key) {
@@ -359,9 +370,20 @@ impl Thumbnails {
     /// Whether a histogram this photo needs has been asked for and not yet arrived.
     ///
     /// A view uses it to say nothing rather than "No preview to measure" during the frame or two between
-    /// the ask and the answer: the photo does have a preview, it is simply still being measured.
+    /// the ask and the answer: the photo does have a preview, it is simply still being measured. A remote
+    /// library's answer is a wire read rather than a decode, so there the wait lasts until the picture
+    /// lands or the computer refuses it, whichever comes first.
     pub fn histogram_pending(&self, photo: &Photo) -> bool {
-        !self.histograms.contains_key(&photo.key) && self.service.is_pending(photo.key, GRID_SIZE)
+        if self.histograms.contains_key(&photo.key) {
+            return false;
+        }
+        if self.remote {
+            // The bar's pixels arrive with the picture, and a refusal is an answer of its own: while
+            // the wire may still send it, the sheet waits instead of measuring a picture it has not
+            // got, and a picture it will not send is the note rather than a wait with no end.
+            return !self.failed.contains_key(&photo.key);
+        }
+        self.service.is_pending(photo.key, GRID_SIZE)
     }
 
     /// Upload everything that finished decoding.
@@ -707,6 +729,60 @@ mod tests {
             "and the next launch finds it without the wire"
         );
         assert!(thumbs.take_remote_wants(8).is_empty(), "there is nothing left to ask for");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The viewer's bars for the computer's photographs are measured from the pixels the wire sent.
+    ///
+    /// The rows are the desktop's catalogue and no file of theirs is here to decode, so before this
+    /// the Info sheet said "No preview to measure" for every photograph in the computer's library:
+    /// a sentence about the picture while the picture was still on its way, and a sentence about it
+    /// for good once it landed. The answer the wire lands is measured as it is filed.
+    #[test]
+    fn the_mirrors_histogram_is_measured_from_the_picture_the_wire_sends() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-histogram-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        assert!(thumbs.histogram(&ctx, &photo).is_none(), "nothing has been measured yet");
+        assert!(
+            thumbs.histogram_pending(&photo),
+            "the picture is on its way, so the sheet says nothing rather than that there is no preview"
+        );
+        // Half black, half white: the bars are counts of the pixels the computer sent.
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255],
+        };
+        thumbs.put_remote(&ctx, photo.key, GRID_SIZE, &picture);
+        let histogram = thumbs
+            .histogram(&ctx, &photo)
+            .cloned()
+            .expect("the answer is measured as it is filed");
+        assert_eq!(histogram.total(), 4, "one count per pixel the wire sent");
+        assert_eq!(histogram.bins[0], 2, "the black half is the first bin");
+        assert_eq!(histogram.bins[63], 2, "the white half is the last");
+        assert!(!thumbs.histogram_pending(&photo), "the bars are measured, not still coming");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture the computer will not send is the badge's sentence, not a histogram still coming:
+    /// a sheet that waited for it would wait for ever.
+    #[test]
+    fn a_refused_picture_is_not_a_histogram_still_on_its_way() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-histogram-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        thumbs.remote_refused(photo.key);
+        assert!(thumbs.histogram(&ctx, &photo).is_none(), "there are no pixels to count");
+        assert!(
+            !thumbs.histogram_pending(&photo),
+            "a refusal is an answer: the sheet says there is no preview instead of waiting for one"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

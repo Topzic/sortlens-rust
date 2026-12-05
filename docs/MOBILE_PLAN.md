@@ -4148,6 +4148,36 @@ mobile`, this machine having no NDK.
 Next: the mirror's histogram from the bytes it already decodes, a delta when the wire has one, then the rest
 of SL-J11.5's write path.
 
+**Progress (2026-12-05, the mirror measures the pixels the wire sends).** SL-J11.4's histogram: the phone's Info
+sheet now counts the bars for the computer's photographs from the picture the paired wire lands, because none of
+that library's files are on this phone to decode. Before this the sheet said `No preview to measure` for every
+photograph in the computer's library, and it was wrong twice: the sentence was painted while the picture was on
+its way, and it stayed painted once the picture arrived. `crates/ui/src/thumbs.rs`'s `put_remote` inserts
+`Histogram::from_thumbnail` as it files the answer, so a cell's 320 px read and the viewer's 1024 px read each
+measure the pixels they carried, in the same 64 Rec. 601 bins the local decode makes; `drop_textures` still gives
+the bars back with the textures a switch releases. `histogram_pending` in remote mode now answers "still coming"
+while the wire may still send the picture and "no" once it has refused, so a refusal paints the note instead of a
+wait with no end. Red first, and each half was proved on its own by reverting only its implementation: without the
+pending rule `the_mirrors_histogram_is_measured_from_the_picture_the_wire_sends` failed at `the picture is on its
+way` and `the_phones_info_sheet_measures_the_computers_photograph` failed on the sheet's spoken tree carrying
+`No preview to measure`; with the pending rule back and `put_remote` still unmeasured the same two failed at
+`the answer is measured as it is filed` and at `64 bars are painted …: 7 rects before, 7 after`. Both pass now, and
+`a_refused_picture_is_not_a_histogram_still_on_its_way` holds the refusal half of the rule.
+Corrected here: this section's previous note and `Thumbnails::remote`'s own comment said the next launch reads the
+folder instead of asking again. It does not — `get` never reads the cache folder in remote mode — so a relaunch
+asks the wire again; the folder is still where every answer the phone has paid for is kept and `enforce_budget`
+still bounds it in bytes, but reading it back needs an off-frame decode and is the next slice, not a claim.
+Files: `crates/ui/src/{thumbs,shell}.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. No new string.
+Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings` (exit 0);
+`cargo test -p sortlens-ui --lib` (419 passed); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`,
+`a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published outputs
+unchanged); `cargo xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` — 24 of its 31 scenes
+fail on this Mac's renderer, the same known gap this section recorded before, and no baseline was written (its
+scene set paints no mirror library, so no frame this slice changed is in it). Not run: the Android half of
+`cargo xtask mobile`, this machine having no NDK.
+Next: reading the mirror's folder back on a launch — an off-frame decode, so the first frame after a relaunch is
+not another wire read — then a delta when the wire has one, then the rest of SL-J11.5's write path.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

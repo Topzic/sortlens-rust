@@ -1,5 +1,38 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-twenty-eighth) — the computer's photograph is measured from the picture the wire sends
+
+- **Slice.** SL-J11.4's histogram: the phone's Info sheet bars are counted from the picture the paired wire lands,
+  because none of the computer's files are on this phone to decode. Before this, the sheet said `No preview to
+  measure` for every photograph in the computer's library — during the wait and after the answer had arrived.
+- **Cache.** `crates/ui/src/thumbs.rs`: `put_remote` inserts `Histogram::from_thumbnail` as it files the answer, so a
+  cell's 320 px read and the viewer's 1024 px read each measure the pixels they carried, in the local decode's own 64
+  Rec. 601 bins; `drop_textures` still clears the bars with the textures a switch gives back. `histogram_pending` in
+  remote mode answers "still coming" while the wire may still send the picture and "no" once `remote_refused` has
+  recorded one, so a refusal is the note rather than a wait with no end.
+- **Corrected.** `Thumbnails::remote`'s note, and this section's previous progress note, claimed a relaunch reads the
+  cache folder instead of asking again: `get` never reads that folder in remote mode. The folder still holds every
+  answer the phone has paid for and `enforce_budget` still bounds it in bytes, but reading it back needs an off-frame
+  decode — the next slice, named in `docs/MOBILE_PLAN.md` rather than claimed here.
+- **Fail-then-pass.** Red first, and each half proved by reverting only its implementation: without the pending rule
+  `the_mirrors_histogram_is_measured_from_the_picture_the_wire_sends` failed at `the picture is on its way` and
+  `the_phones_info_sheet_measures_the_computers_photograph` failed with the sheet's spoken tree carrying
+  `No preview to measure`; with the pending rule back and `put_remote` still unmeasured the same two failed at `the
+  answer is measured as it is filed` and at `64 bars are painted …: 7 rects before, 7 after`. Both pass now, and
+  `a_refused_picture_is_not_a_histogram_still_on_its_way` holds the refusal half of the rule. The `sortlens-ui` lib
+  suite reads 419, from 416.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy `-p sortlens-ui --all-targets -- -D warnings` (exit 0); `cargo
+  test -p sortlens-ui --lib` (419); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`, `a11y`, `templates`
+  and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published outputs unchanged); `cargo xtask
+  mobile ios` (exit 0). Not passed: `cargo xtask screenshots` — 24 of its 31 scenes fail on this Mac's renderer, the
+  same gap earlier entries recorded, and no baseline was written; that scene set paints no mirror library, so no frame
+  this slice changed is in it. Not run: the Android half of `cargo xtask mobile` (no NDK on this machine).
+- **Files.** `crates/ui/src/{thumbs,shell}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`. No new
+  string.
+- **Next.** Reading the mirror's folder back on a launch — an off-frame decode, so the first frame after a relaunch is
+  not another wire read — then the delta when the wire has one, then the rest of SL-J11.5's write path. The sources
+  lease was released after the push.
+
 ## 2026-12-05 (two-hundred-and-twenty-seventh) — the computer's grid paints the pictures the wire sends
 
 - **Slice.** SL-J11.4's pictures: the mirror held the desktop's catalogue and none of its files, so every cell

@@ -46711,6 +46711,90 @@ mod tests {
         assert!(rect.contains_rect(area), "a zoomed picture fills its field: {rect:?}");
     }
 
+    /// The computer's photographs are measured too (SL-J11.4): the Info sheet's bars are counted from
+    /// the picture the paired wire sends, because none of that library's files are on this phone.
+    ///
+    /// The cache here is the remote one, so no path is ever decoded: before the wire answers the sheet
+    /// paints its heading and neither bars nor note, and the picture's own arrival is what fills the bars.
+    #[test]
+    fn the_phones_info_sheet_measures_the_computers_photograph() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-mirror-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-mirror-info");
+        std::fs::copy(fixture.jpeg("IMG_0001.jpg", [40, 90, 160], 64, 48), root.join("IMG_0001.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photo = engine
+            .page(&Filter::default(), Sort::Natural, 0, 1)
+            .photos
+            .first()
+            .cloned()
+            .expect("the fixture's photograph");
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The computer's cache: it holds no files of this phone's, so every tier comes over the wire.
+        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.selection.replace(photo.id);
+        state.view = View::Detail;
+        state.photo_info_open = true;
+
+        let rects = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter(|clipped| matches!(&clipped.shape, egui::Shape::Rect(_)))
+                .count()
+        };
+
+        // Nothing has arrived yet: the sheet waits rather than claiming the photograph has no preview.
+        let (waiting, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&waiting);
+        assert!(
+            spoken.iter().any(|label| label == "Histogram"),
+            "the sheet has its heading: {spoken:?}"
+        );
+        assert!(
+            !spoken.iter().any(|label| label == "No preview to measure"),
+            "the picture is on its way: {spoken:?}"
+        );
+        let before = rects(&waiting);
+
+        // The wire answers: one count per pixel it sent, and 64 bars are painted where the note was.
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255],
+        };
+        thumbs.put_remote(&ctx, photo.key, 128, &picture);
+        let (answered, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&answered);
+        assert!(
+            !spoken.iter().any(|label| label == "No preview to measure"),
+            "the bars replaced the note: {spoken:?}"
+        );
+        assert!(
+            rects(&answered) >= before + 64,
+            "64 bars are painted from the pixels the wire sent: {} rects before, {} after",
+            before,
+            rects(&answered)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The viewer's overflow opens one Info sheet: the facts, keywords, suggestions and histogram
     /// that used to sit permanently under the photograph are behind More, on a page iOS can read.
     ///
