@@ -285,6 +285,15 @@ fn to_rgba(samples: &[u8], width: u32, height: u32, channels: usize) -> Thumbnai
     Thumbnail { width, height, rgba }
 }
 
+/// What one trim of a cache folder did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pruned {
+    /// Files deleted.
+    pub removed: usize,
+    /// Bytes those files held.
+    pub freed: u64,
+}
+
 /// The on-disk cache. Files are named by content key and size, so a rescan reuses them and a
 /// renamed file stays warm.
 #[derive(Debug, Clone)]
@@ -343,6 +352,64 @@ impl Cache {
             fs::remove_dir_all(&self.dir)?;
         }
         fs::create_dir_all(&self.dir)
+    }
+
+    /// Delete the oldest files until the folder holds no more than `budget` bytes.
+    ///
+    /// A count cannot bound this folder: a picture at the grid tier is 65 KiB and the viewer's is
+    /// about four Megabytes, so two folders with the same number of files can differ by hundreds of
+    /// times in what they cost the phone. The age of a file is its modification time, and two files
+    /// written inside one clock tick are ordered by name, so a folder's coarser clock changes
+    /// nothing about which are the old ones.
+    ///
+    /// The newest file is never the one a trim takes: a tier larger than the whole budget would
+    /// otherwise be deleted the moment it was written, and the frame that asked for it would ask
+    /// again for the picture the folder cannot keep.
+    pub fn enforce_budget(&self, budget: u64) -> std::io::Result<Pruned> {
+        let mut held: Vec<(std::time::SystemTime, String, PathBuf, u64)> = Vec::new();
+        let mut total: u64 = 0;
+        let Ok(buckets) = fs::read_dir(&self.dir) else {
+            // No folder is an empty folder: the first write creates it.
+            return Ok(Pruned::default());
+        };
+        let rgba = std::ffi::OsStr::new("rgba");
+        for bucket in buckets.flatten() {
+            let Ok(entries) = fs::read_dir(bucket.path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension() != Some(rgba) {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                let age = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                total = total.saturating_add(metadata.len());
+                held.push((age, name, path, metadata.len()));
+            }
+        }
+        if total <= budget || held.len() <= 1 {
+            return Ok(Pruned::default());
+        }
+        held.sort();
+        let mut pruned = Pruned::default();
+        for (_, _, path, len) in held.iter().take(held.len() - 1) {
+            if total <= budget {
+                break;
+            }
+            if fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(*len);
+                pruned.removed += 1;
+                pruned.freed += *len;
+            }
+        }
+        Ok(pruned)
     }
 }
 
@@ -1171,6 +1238,74 @@ mod tests {
         assert!(loaded[0].thumbnail.is_none());
         assert!(loaded[0].error.is_some());
         assert!(!service.is_pending(1, 128));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A cache folder is bounded in bytes, not in files: a picture at the grid tier costs 65 KiB and
+    /// one at the viewer's costs Megabytes, so a count says nothing about the room it takes.
+    #[test]
+    fn a_cache_over_its_byte_budget_drops_the_oldest_pictures() {
+        let dir = std::env::temp_dir().join(format!("sortlens-budget-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = Cache::new(dir.join("cache"));
+        let tier = Thumbnail {
+            width: 32,
+            height: 32,
+            rgba: vec![7; 32 * 32 * 4],
+        };
+        // What one file costs the folder: the tier's pixels and the eight bytes naming its shape.
+        let tier_bytes = 32 * 32 * 4 + 8;
+        for key in 1..=4u64 {
+            cache.put(key, GRID, &tier).expect("put");
+            // A folder's clock can be coarser than this loop, so each picture's age is written rather
+            // than assumed: the order a trim takes them in is the point of the test.
+            let file = fs::File::options().write(true).open(cache.path(key, GRID)).expect("open");
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + key))
+                .expect("set the age");
+        }
+        let pruned = cache.enforce_budget(3 * tier_bytes).expect("trim");
+        assert_eq!(
+            pruned,
+            Pruned {
+                removed: 1,
+                freed: tier_bytes
+            }
+        );
+        assert!(cache.get(1, GRID).is_none(), "the oldest picture is the one that goes");
+        for key in 2..=4u64 {
+            assert!(cache.get(key, GRID).is_some(), "the newer pictures stay");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder inside its budget is left exactly as it is, and the newest picture is never the one a
+    /// trim takes: a tier bigger than the whole budget would otherwise be deleted the moment it was
+    /// written, and the frame that asked for it would ask again for the picture it cannot keep.
+    #[test]
+    fn a_trim_a_cache_does_not_need_takes_nothing() {
+        let dir = std::env::temp_dir().join(format!("sortlens-budget-inside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = Cache::new(dir.join("cache"));
+        let tier = Thumbnail {
+            width: 32,
+            height: 32,
+            rgba: vec![3; 32 * 32 * 4],
+        };
+        cache.put(9, GRID, &tier).expect("put");
+        assert_eq!(
+            cache.enforce_budget(10 * 1024 * 1024).expect("trim"),
+            Pruned { removed: 0, freed: 0 },
+            "a folder inside its budget keeps every picture"
+        );
+        assert_eq!(
+            cache.enforce_budget(1024).expect("trim"),
+            Pruned { removed: 0, freed: 0 },
+            "the newest picture is never the one a trim takes"
+        );
+        assert!(
+            cache.get(9, GRID).is_some(),
+            "so the picture that is over the whole budget is still there"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

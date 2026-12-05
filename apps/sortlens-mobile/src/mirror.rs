@@ -14,6 +14,14 @@ use sortlens_engine::{Engine, Filter};
 
 use crate::prefs::ActiveSource;
 
+/// What the computer's pictures may take on this phone (SL-J11.4).
+///
+/// In bytes, not files: a grid tier is about 65 KiB and the viewer's about four Megabytes, so the
+/// same number of files can cost hundreds of times more. Past the budget the oldest pictures go,
+/// and a folder inside it is left exactly as it is. Nothing here is a picture the phone cannot get
+/// again, so a trim only costs a read of the wire the next time one is painted.
+pub const THUMB_BUDGET: u64 = 128 * 1024 * 1024;
+
 /// Where the mirror's snapshot lives: the Server source's own folder, in the name and shape the
 /// catalog opens. It is never the phone's library, so clearing one cannot take the other.
 #[must_use]

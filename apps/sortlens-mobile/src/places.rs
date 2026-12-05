@@ -32,6 +32,17 @@ pub fn cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Cache").join("thumbs")
 }
 
+/// The computer's thumbnail cache (SL-J11.4): the pictures the desktop sent for its own rows, kept
+/// under the mirror's folder rather than beside this phone's library.
+///
+/// A cache of its own, for the reason the two catalogs are two: clearing the computer's pictures
+/// leaves this phone's library warm, and a switch between the two never reads a tier made for the
+/// other machine's photographs.
+#[must_use]
+pub fn mirror_cache_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("Server").join("Cache").join("thumbs")
+}
+
 /// Where the phone writes the JPEG derivatives it imports from the Photos library. It is a cache:
 /// clearing it loses the imported previews, never an original, and the next import rewrites them.
 #[must_use]
@@ -400,6 +411,22 @@ mod tests {
             assert!(
                 !active_library_dir(data, source).starts_with(cache_dir(data)),
                 "a catalog is never a cache folder"
+            );
+        }
+    }
+
+    /// The computer's pictures are a cache of their own (SL-J11.4): kept under the mirror's folder
+    /// and never inside either catalog, so clearing it loses pictures the desktop can send again
+    /// rather than rows a catalog points at.
+    #[test]
+    fn the_computers_thumbnails_keep_a_cache_of_their_own() {
+        let data = Path::new("/data/app");
+        assert_eq!(mirror_cache_dir(data), Path::new("/data/app/Server/Cache/thumbs"));
+        assert_ne!(mirror_cache_dir(data), cache_dir(data), "two libraries, two caches");
+        for library in [library_dir(data), active_library_dir(data, ActiveSource::Server)] {
+            assert!(
+                !mirror_cache_dir(data).starts_with(&library) && !library.starts_with(mirror_cache_dir(data)),
+                "a cache is never inside a catalog, nor a catalog inside the cache"
             );
         }
     }

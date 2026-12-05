@@ -5,6 +5,7 @@
 //! a bounded texture map keeps the working set to what the user is looking at.
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
+use sortlens_core::PhotoId;
 use sortlens_engine::Photo;
 use sortlens_thumbs::{Cache, Service, Urgency};
 use std::collections::{HashMap, VecDeque};
@@ -20,6 +21,22 @@ pub const DETAIL_SIZE: u32 = sortlens_thumbs::DETAIL;
 /// It decides whether a request goes to the front of the queue: a 1600 or 2000 px decode is one
 /// somebody is waiting to see, a 128 px cell is one that is already on screen.
 const PREVIEW_SIZE: u32 = 512;
+
+/// The smallest tier that is a preview rather than a grid cell, made public so a host that carries
+/// the pictures over its own wire can tell which of its routes a painted cell needs (SL-J11.4).
+pub const PREVIEW_TIER_FLOOR: u32 = PREVIEW_SIZE;
+
+/// How many cells a remote library is asked for at once, at most.
+///
+/// Bounded like every other queue here: a person who scrolls faster than the wire answers leaves a
+/// backlog, not a list that grows with every frame they paint.
+const REMOTE_WANTED: usize = 512;
+
+/// Why a cell has no picture when the computer refused to send it.
+///
+/// The badge is the one a file this phone cannot read gets; the sentence is what a diagnostic and
+/// the hover read. It is written here because no decoder produced it.
+const REMOTE_REFUSED: &str = "the computer did not send this picture";
 
 /// How many textures stay resident at most.
 ///
@@ -70,9 +87,31 @@ pub fn blur_tier(resident: &[(u64, u32)], key: u64, wanted: u32) -> Option<u32> 
     below.or(above)
 }
 
+/// One picture a cell asked a remote library for and the answer has not arrived yet.
+///
+/// The host carries it over its own wire: `id` says which photograph in that library, `key` says
+/// which catalogue key its tier is kept under, and `size` says how large the cell painted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteWant {
+    /// The photograph in the remote library.
+    pub id: PhotoId,
+    /// The key the answer is kept under, whatever the wire calls the picture.
+    pub key: u64,
+    /// The tier the cell asked for.
+    pub size: u32,
+}
+
 /// Decoded thumbnails, keyed by content and size.
 pub struct Thumbnails {
     service: Service,
+    /// The folder a tier is kept in. A remote library's answers are written here, beside its
+    /// catalogue, which is what makes the second launch free.
+    cache: Cache,
+    /// Whether the pictures belong to another machine's library: there is no file here to decode,
+    /// so a painted cell becomes an ask the host carries over the wire.
+    remote: bool,
+    /// The cells asked for that have not been answered yet, oldest first.
+    wanted: VecDeque<RemoteWant>,
     textures: HashMap<(u64, u32), TextureHandle>,
     /// Oldest first, so the front is the texture to drop when the cache is full.
     order: VecDeque<(u64, u32)>,
@@ -87,8 +126,12 @@ pub struct Thumbnails {
 impl Thumbnails {
     /// Start the decode workers, caching under `cache_dir`.
     pub fn new(cache_dir: PathBuf) -> Self {
+        let cache = Cache::new(cache_dir);
         Self {
-            service: Service::new(Cache::new(cache_dir), 2),
+            service: Service::new(cache.clone(), 2),
+            cache,
+            remote: false,
+            wanted: VecDeque::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
@@ -98,13 +141,30 @@ impl Thumbnails {
         }
     }
 
+    /// The same, for a library that lives on another machine (SL-J11.4).
+    ///
+    /// The rows are the computer's mirrored catalogue and their files are not here, so every tier a
+    /// cell asks for is recorded for the host to fetch over the paired wire, and an answer is written
+    /// into this cache's own folder — the mirror keeps its pictures apart from this phone's library —
+    /// so the next launch reads it instead of asking again. Nothing is decoded here, and a picture
+    /// that has not arrived yet is not recorded as one that cannot be made.
+    pub fn remote(cache_dir: PathBuf) -> Self {
+        let mut thumbs = Self::new(cache_dir);
+        thumbs.remote = true;
+        thumbs
+    }
+
     /// The same, with an explicit queue bound.
     ///
     /// Only a test has a reason to say so: it is the only way to make a bound of four thousand requests bite
     /// inside a few frames, and a bound nobody has seen bite is a bound nobody has checked.
     pub fn with_queue_bound(cache_dir: PathBuf, workers: usize, capacity: usize) -> Self {
+        let cache = Cache::new(cache_dir);
         Self {
-            service: Service::with_capacity(Cache::new(cache_dir), workers, capacity),
+            service: Service::with_capacity(cache.clone(), workers, capacity),
+            cache,
+            remote: false,
+            wanted: VecDeque::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
@@ -112,6 +172,55 @@ impl Thumbnails {
             failed: HashMap::new(),
             histograms: HashMap::new(),
         }
+    }
+
+    /// Whether this cache holds another machine's library.
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// The folder the tiers are kept in, so a host can bound it in bytes.
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    /// Take the oldest cells the remote library has not answered, at most `max` of them.
+    pub fn take_remote_wants(&mut self, max: usize) -> Vec<RemoteWant> {
+        let take = max.min(self.wanted.len());
+        self.wanted.drain(..take).collect()
+    }
+
+    /// Keep the picture a remote library sent: painted on the next frame, and in the folder for the
+    /// launch after this one.
+    ///
+    /// Returns whether the folder took the copy. A folder that cannot be written still paints the
+    /// picture — the answer is in hand, and dropping it would only make the cell ask again.
+    pub fn put_remote(&mut self, ctx: &egui::Context, key: u64, size: u32, thumbnail: &sortlens_thumbs::Thumbnail) -> bool {
+        if !thumbnail.is_consistent() {
+            return false;
+        }
+        let kept = self.cache.put(key, size, thumbnail).is_ok();
+        self.failed.remove(&key);
+        let image = ColorImage::from_rgba_unmultiplied([thumbnail.width as usize, thumbnail.height as usize], &thumbnail.rgba);
+        let handle = ctx.load_texture(format!("remote-thumb-{key}-{size}"), image, TextureOptions::LINEAR);
+        self.keep((key, size), handle);
+        kept
+    }
+
+    /// Record that the remote library will not send a picture, so the cell says so and stops asking.
+    pub fn remote_refused(&mut self, key: u64) {
+        self.failed.insert(key, REMOTE_REFUSED.to_owned());
+    }
+
+    /// Give back every texture this cache painted, keeping the folder.
+    ///
+    /// A switch to the other library asks this of the cache it leaves: the folder survives, so a
+    /// return to this library is a file read, but the memory its pictures held goes back to the phone.
+    pub fn drop_textures(&mut self) {
+        self.textures.clear();
+        self.order.clear();
+        self.bytes = 0;
+        self.histograms.clear();
     }
 
     /// How much decode work is waiting, and how much was refused, for the activity stack and for tests.
@@ -136,6 +245,13 @@ impl Thumbnails {
             return self.textures.get(&key);
         }
         if !self.failed.contains_key(&photo.key) {
+            if self.remote {
+                // The computer's picture is not a file to decode: the ask is recorded for the host,
+                // once per cell, and the answer is painted when it lands.
+                self.want(photo, size);
+                ctx.request_repaint();
+                return None;
+            }
             // A preview is the one decode somebody is waiting for: it goes to the front of the queue,
             // ahead of the grid cells that are already painted at 128 px.
             let urgency = if size >= PREVIEW_SIZE {
@@ -170,6 +286,22 @@ impl Thumbnails {
         blur.and_then(|tier| self.textures.get(&(photo.key, tier)).map(|texture| (texture.clone(), tier)))
     }
 
+    /// Remember one painted cell's ask for a remote library, once.
+    fn want(&mut self, photo: &Photo, size: u32) {
+        let want = RemoteWant {
+            id: photo.id,
+            key: photo.key,
+            size,
+        };
+        if self.wanted.contains(&want) {
+            return;
+        }
+        if self.wanted.len() >= REMOTE_WANTED {
+            self.wanted.pop_front();
+        }
+        self.wanted.push_back(want);
+    }
+
     /// Ask for a thumbnail that is not on screen yet, at the "nearly visible" urgency.
     ///
     /// The detail view asks for the next photo with this, so arrowing forward finds it already decoded while a
@@ -177,6 +309,11 @@ impl Thumbnails {
     /// reported: the caller asks again when the photo is actually shown.
     pub fn prefetch(&mut self, photo: &Photo, size: u32) {
         if self.textures.contains_key(&(photo.key, size)) || self.failed.contains_key(&photo.key) {
+            return;
+        }
+        if self.remote {
+            // Nearly visible on the other machine too: the same bounded queue, asked in paint order.
+            self.want(photo, size);
             return;
         }
         let _ = self
@@ -200,6 +337,11 @@ impl Thumbnails {
     pub fn histogram(&mut self, ctx: &egui::Context, photo: &Photo) -> Option<&sortlens_thumbs::Histogram> {
         if let Some(histogram) = self.histograms.get(&photo.key) {
             return Some(histogram);
+        }
+        if self.remote {
+            // A remote library's pixels are not here to measure: the bars wait for the picture, and
+            // measuring the grid tier would be a read of the wire the cell has not asked for.
+            return None;
         }
         if !self.failed.contains_key(&photo.key) {
             // The smallest tier is enough: 64 bins over a 128 px copy are the same bars as over the
@@ -477,5 +619,142 @@ mod tests {
             rev: 0,
             added: None,
         }
+    }
+
+    /// The computer's library is a catalogue without files. A cell the shell paints asks the host for
+    /// the picture over the paired wire — once, not once per frame — and asks the frame after it to
+    /// paint the answer.
+    #[test]
+    fn a_remote_cell_asks_the_computer_for_its_picture_once() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        assert!(
+            thumbs.get(&ctx, &photo, GRID_SIZE).is_none(),
+            "nothing has arrived on the first frame"
+        );
+        assert_eq!(thumbs.queue(), (0, 0), "the computer's path is never decoded here");
+        assert!(thumbs.failure(photo.key).is_none(), "a picture on its way is not a refusal");
+        assert!(ctx.has_requested_repaint(), "the answer needs a frame to arrive in");
+        assert_eq!(
+            thumbs.take_remote_wants(8),
+            vec![RemoteWant {
+                id: photo.id,
+                key: photo.key,
+                size: GRID_SIZE
+            }],
+            "the host is told which photograph, at which tier"
+        );
+        // A cell painted twice in one frame is one ask. A cell asked again on the next frame while
+        // the picture is still out there is asked again, because the host may have had to drop the
+        // last ask — an unpaired phone asks nothing on the wire at all.
+        thumbs.get(&ctx, &photo, GRID_SIZE);
+        thumbs.get(&ctx, &photo, GRID_SIZE);
+        assert_eq!(thumbs.take_remote_wants(8).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A person scrolling faster than the wire answers leaves a backlog, not a list that grows with
+    /// every cell they pass.
+    #[test]
+    fn a_scroll_faster_than_the_wire_leaves_a_bounded_backlog() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        for index in 0..600_u64 {
+            photo.key = index + 1;
+            photo.id = sortlens_engine::PhotoId(index + 1);
+            thumbs.get(&ctx, &photo, GRID_SIZE);
+        }
+        let wants = thumbs.take_remote_wants(1_000);
+        assert_eq!(wants.len(), 512, "the backlog is bounded");
+        assert!(wants.iter().all(|want| want.size == GRID_SIZE));
+        assert_eq!(wants.last().map(|want| want.key), Some(600), "the newest cells are the ones kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the computer sent is painted at once and kept in the mirror's own folder, so a launch that
+    /// opens the computer's library again reads it instead of asking for it again.
+    #[test]
+    fn the_computers_picture_is_painted_and_kept_beside_its_catalogue() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![200; 16],
+        };
+        assert!(
+            thumbs.put_remote(&ctx, photo.key, GRID_SIZE, &picture),
+            "the copy reached the folder"
+        );
+        assert!(
+            thumbs.get(&ctx, &photo, GRID_SIZE).is_some(),
+            "the cell paints it on the next frame"
+        );
+        assert_eq!(
+            sortlens_thumbs::Cache::new(dir.join("cache"))
+                .get(photo.key, GRID_SIZE)
+                .map(|held| held.width),
+            Some(2),
+            "and the next launch finds it without the wire"
+        );
+        assert!(thumbs.take_remote_wants(8).is_empty(), "there is nothing left to ask for");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A picture the computer will not send is the badge a file this phone cannot read gets, and the
+    /// cell stops asking for it.
+    #[test]
+    fn a_refused_picture_is_a_badge_and_the_cell_stops_asking() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        thumbs.remote_refused(photo.key);
+        assert!(
+            thumbs.failure(photo.key).is_some(),
+            "the cell's badge says the picture could not be made"
+        );
+        assert!(thumbs.get(&ctx, &photo, GRID_SIZE).is_none());
+        assert!(
+            thumbs.take_remote_wants(8).is_empty(),
+            "a refusal is an answer, not something to repeat every frame"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch to the other library drops the textures this one painted: the folder keeps them, so
+    /// coming back is a file read rather than another trip over the wire.
+    #[test]
+    fn a_switch_drops_the_textures_the_other_library_painted() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![10; 16],
+        };
+        thumbs.put_remote(&ctx, photo.key, GRID_SIZE, &picture);
+        assert_eq!(thumbs.resident(), 1);
+        thumbs.drop_textures();
+        assert_eq!(thumbs.resident(), 0, "the library this phone no longer reads keeps no textures");
+        assert_eq!(thumbs.bytes, 0, "and its texture bytes are given back");
+        assert!(
+            sortlens_thumbs::Cache::new(dir.join("cache")).get(photo.key, GRID_SIZE).is_some(),
+            "the folder is what a return to this library reads"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

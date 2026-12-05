@@ -4065,13 +4065,18 @@ the on-device Files/Documents round trip remains open.
     **Part landed 2026-12-05:** the `last synced` line — `mirror::synced_at` dates the copy in epoch seconds,
     the host fills `UiState.library_synced` at launch and after every successful sync, the source chip reads
     `My computer · synced 3 min ago` (`away` still outranks the date) and Settings' note reads
-    `Last synced …` once a copy exists. Three tests, red then green; two strings in all six catalogues. Still
-    open: lazy byte-budgeted thumbnails and previews over the mirror, and the delta when the wire has one.
+    `Last synced …` once a copy exists. Three tests, red then green; two strings in all six catalogues.
+    **Part landed 2026-12-05:** the pictures — `Thumbnails::remote` asks the paired wire for every cell the
+    shell paints and files the answer under `Server/Cache/thumbs`, `Cache::enforce_budget` bounds that folder
+    in bytes (oldest first, newest never), and the phone host routes a cell to the thumbnail read and the
+    viewer's tier to the preview read, drops the leaving library's textures on a switch and clears the folder
+    with the rest of the local data. Nine tests, red then green; no new string. Still open: the delta when the
+    wire has one, the mirror's histogram, and a tier above the route's own edge.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;
-    a mirror holding local changes is refused rather than replaced. The background trigger, thumbnails,
-    previews and the `last synced` label remain.
+    a mirror holding local changes is refused rather than replaced. The background trigger, the pictures and
+    the `last synced` label followed in the part-landed notes above.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
     optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
     behind a confirmation naming the count and destination, an audit entry and an undo receipt.

@@ -4086,6 +4086,68 @@ machine).
 Next: SL-J11.4's lazy byte-budgeted thumbnails and previews over the mirror, then the delta when the wire has
 one.
 
+**Progress (2026-12-05, the computer's grid paints the pictures the wire sends).** SL-J11.4's other half: the
+mirror's rows are the desktop's catalogue and none of their files exist on this phone, so every cell the
+shell painted for the computer's library stood empty for good. The host now asks the paired wire for each
+cell it paints, paints the answer, and keeps it in a cache of its own.
+
+`crates/thumbs` gains the byte bound a folder of previews needs. `Cache::enforce_budget(budget)` walks the
+buckets, sums what the tiers cost, and deletes the oldest — by modification time, then by name, so a folder
+whose clock is coarser than the writes still has an order — until the folder fits, answering
+`Pruned { removed, freed }`. The newest picture is never the one a trim takes: a tier larger than the whole
+budget would otherwise be deleted the moment it was written, and the frame that asked for it would ask again
+for a picture the folder cannot keep.
+
+`crates/ui/src/thumbs.rs` gains the remote mode. `Thumbnails::remote(dir)` never decodes a path, so `get` and
+`prefetch` record a `RemoteWant { id, key, size }` instead — deduped inside a frame and bounded at 512, drained
+by `take_remote_wants(max)` in the order the cells were painted. `put_remote(ctx, key, size, &Thumbnail)`
+paints what arrived *and* writes it into the folder the cache was built on; a folder that cannot be written
+still paints, because the answer is in hand and dropping it would only make the cell ask again.
+`remote_refused(key)` records the badge a file this phone cannot read already gets, with a reason the badge
+does not paint, and `get` then stops asking for that row. `drop_textures()` gives the memory back while the
+folder survives, and `PREVIEW_TIER_FLOOR` (the shell's own 512) is exported so a host can tell a cell from a
+preview without learning the shell's thresholds.
+
+`apps/sortlens-mobile` is the host. `places::mirror_cache_dir` keeps the computer's tiers in
+`Server/Cache/thumbs` — beside the mirror and inside neither catalogue — and `mirror::THUMB_BUDGET` bounds
+them at 128 MiB. `App` gains a second `Thumbnails` (`mirror_thumbs`), the asks it made on each route
+(`mirror_grid`, `mirror_focus`) and a count between trims; `show` hands the shell whichever cache the active
+source reads, so the two libraries never share a tier. `ask_mirror` drains at most eight wants a frame and
+sends a cell to the thumbnail route and the viewer's tier to the preview route through
+`want_thumbnail`/`read_preview`, which now answer whether the wire took the ask; `land_wire_thumbnail` and
+`land_wire_preview` file each answer under the size the cell asked for, and mark a refusal on both routes
+(`send::thumbnail_refused` is what lets the grid forget an ask the desktop will not serve). A switch gives the
+library it leaves its textures back, Clear local data clears this folder as well, and the folder is trimmed
+every sixteen pictures. The badge's sentence is the catalogue's own, so no new string was needed.
+
+Red first: with `Cache::enforce_budget`/`Pruned`, `Thumbnails::remote`/`take_remote_wants`/`put_remote`/
+`remote_refused`/`drop_textures`, `places::mirror_cache_dir` and `send::wants_preview` absent, the new tests did
+not compile (E0599, E0425, E0422) and pass now. A folder past its budget drops its oldest picture and keeps
+the newest, and a folder inside it is left untouched (`crates/thumbs`). A remote cell asks the computer once
+within a frame, queues no local decode, and is not a failure; a scroll faster than the wire leaves a backlog
+of 512 with the newest cells kept; the computer's picture is painted and the next launch finds it on disk; a
+refusal is a badge that stops the asking; a switch drops the textures while the folder keeps them
+(`crates/ui`). The computer's folder is its own and inside neither catalogue, and a tier at or above the
+preview floor is a preview read rather than a cell (`apps/sortlens-mobile`).
+
+Limits, named rather than hidden: the wire serves the thumbnail route at 320 px and the preview route at 1024
+(`REMOTE_THUMB_EDGE`, `PREVIEW_EDGE`), so a cell that asks for more is painted from those pixels under the
+size it asked for; the mirror's detail view has no histogram yet, because the bars are measured from a file
+and this pass does not measure the bytes it already decodes; and one picture is in flight at a time, so a
+mirror grid fills one cell per round trip. The last two are the wire's and the shell's own shapes, not this
+slice's omissions.
+
+Files: `crates/thumbs/src/lib.rs`, `crates/ui/src/{thumbs,lib}.rs`,
+`apps/sortlens-mobile/src/{lib,mirror,places,send}.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+Gates: Gates: `cargo fmt --all` clean; clippy on `sortlens-thumbs`, `sortlens-ui` and `sortlens-mobile` with
+`--all-targets -- -D warnings` (exit 0); `cargo test` for those three crates (30, 416 and 149 passed); the full
+`cargo xtask ci` (exit 0, its `xtask docs` gate included); `cargo xtask snapshot` (exit 0, five published
+outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no painted frame
+changed (the only shell-crate change is the cache behind the cells) — and the Android half of `cargo xtask
+mobile`, this machine having no NDK.
+Next: the mirror's histogram from the bytes it already decodes, a delta when the wire has one, then the rest
+of SL-J11.5's write path.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

@@ -122,6 +122,20 @@ fn forget_previous_containers(engine: &mut Engine, data_dir: &Path) -> usize {
     forgotten
 }
 
+/// How many of the computer's cells one frame may put on the paired wire (SL-J11.4).
+///
+/// The grid paints hundreds of cells and the wire carries one picture at a time, so a frame's asks
+/// are only the head of what was painted; the rest keep their place in the shell's own bounded
+/// queue and are asked on the frames that follow.
+const MIRROR_WANTS_PER_FRAME: usize = 8;
+
+/// How many of the computer's pictures the phone keeps between trims of its folder.
+///
+/// A trim walks the folder, so it is done every so often rather than on every answer. The folder is
+/// bounded by the mirror's own budget, and trimming every sixteen pictures keeps it within about a
+/// picture's worth of that.
+const MIRROR_TRIM_EVERY: u32 = 16;
+
 /// The Backup page's way back: the recorded rollback folder's own name, or `None` when no verified
 /// restore has adopted one or the folder it named was deleted in Files.
 fn rollback_name(data_dir: &Path) -> Option<String> {
@@ -135,7 +149,19 @@ pub struct App {
     ui: UiState,
     /// The choices the shell offers, kept on the device: the file is what a restart opens from.
     store: SettingsStore<PhonePrefs>,
+    /// This phone's own pictures, decoded from the library's files as every build has read them.
     thumbs: Thumbnails,
+    /// The computer's pictures (SL-J11.4). Its rows are the mirrored catalog and its files are not
+    /// here, so this cache is fed by the paired wire rather than by a decoder, and its folder is the
+    /// mirror's own — a switch between the two libraries never reads a tier made for the other.
+    mirror_thumbs: Thumbnails,
+    /// The cells the computer's grid painted and the ask each one joined, on the thumbnail route.
+    /// The size the cell asked for is the size the answer is filed under.
+    mirror_grid: std::collections::HashMap<sortlens_core::PhotoId, (u64, u32)>,
+    /// The same for the viewer's big tier, which travels on the preview route.
+    mirror_focus: std::collections::HashMap<sortlens_core::PhotoId, (u64, u32)>,
+    /// How many of the computer's pictures the folder has kept since it was last trimmed.
+    mirror_kept: u32,
     /// The link to a paired desktop, built from the settings document the file reopens.
     link: DesktopLink,
     /// The app's private directory, so the Photos import writes beside its catalog.
@@ -271,6 +297,10 @@ impl App {
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
+            mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir)),
+            mirror_grid: std::collections::HashMap::new(),
+            mirror_focus: std::collections::HashMap::new(),
+            mirror_kept: 0,
             link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device)
                 .with_pin(pin)
                 .with_install(install)
@@ -932,6 +962,10 @@ impl App {
                             ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
                             ActiveSource::Server => i18n::tr("Reading the computer’s library"),
                         });
+                        // The library this phone is leaving keeps no textures (SL-J11.4): its
+                        // folder survives, so a return to it is a file read, but the memory its
+                        // pictures held goes back to the phone.
+                        self.forget_textures(&report);
                         // The mirror the switch opened may be empty or older than the computer;
                         // a read fills it and swaps the rows when it answers. A switch to this
                         // phone's library asks for nothing.
@@ -1045,6 +1079,12 @@ impl App {
                 prefs::clear_local_data(&mut self.store);
                 let _ = self.store.flush();
                 let _ = sortlens_thumbs::Cache::new(places::cache_dir(&self.data_dir)).clear();
+                // The computer's pictures are a cache too (SL-J11.4): the desktop can send them
+                // again, and the phone keeps nothing of a library it no longer pairs with.
+                let _ = sortlens_thumbs::Cache::new(places::mirror_cache_dir(&self.data_dir)).clear();
+                self.mirror_thumbs.drop_textures();
+                self.mirror_grid.clear();
+                self.mirror_focus.clear();
                 let _ = photos_page::clear(&self.data_dir);
                 // The cleared choices are defaults, and the shell is still holding the old
                 // ones. The theme is the appearance choice `clear_local_data` keeps, so its
@@ -1111,7 +1151,9 @@ impl App {
                     self.link.read_page(offset, send::REMOTE_PAGE_LIMIT, &filter, sort);
                 }
             }
-            Action::SendThumbnail(id) => self.link.want_thumbnail(sortlens_core::PhotoId(id)),
+            Action::SendThumbnail(id) => {
+                self.link.want_thumbnail(sortlens_core::PhotoId(id));
+            }
             Action::OpenRemotePhoto(id) => {
                 // The desktop's row becomes the phone's viewer, and the host reads the preview the
                 // viewer's edge needs. The shelf stays underneath, so back returns to the same page.
@@ -1220,7 +1262,15 @@ impl eframe::App for App {
         let tokens = self.ui.theme.tokens();
         ui.painter().rect_filled(screen, 0, tokens.bg);
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, insets)));
-        let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), &mut self.thumbs);
+        // The library on screen decides which cache paints (SL-J11.4): this phone's own pictures are
+        // decoded from its files, the computer's arrive over the paired wire, and neither cache ever
+        // holds a tier made for the other machine's photographs.
+        let thumbs = if self.sources.active() == ActiveSource::Server {
+            &mut self.mirror_thumbs
+        } else {
+            &mut self.thumbs
+        };
+        let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), thumbs);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
         // says whether a photograph owns the screen: under one they are the picture's own black, so the
         // field runs to the phone's edges instead of ending in two bar-coloured bands.
@@ -1260,6 +1310,112 @@ fn fingerprint_reason(reason: &str) -> String {
 }
 
 impl App {
+    /// Give the library this phone is leaving its memory back (SL-J11.4): the folder survives, so a
+    /// return to it is a file read, but the textures its pictures held do not stay beside the one
+    /// the shell now paints.
+    fn forget_textures(&mut self, report: &crate::sources::SwitchReport) {
+        if report.from == report.to {
+            return;
+        }
+        match report.from {
+            ActiveSource::Phone => self.thumbs.drop_textures(),
+            ActiveSource::Server => {
+                self.mirror_thumbs.drop_textures();
+                self.mirror_grid.clear();
+                self.mirror_focus.clear();
+            }
+        }
+    }
+
+    /// Put the computer's painted cells on the paired wire (SL-J11.4).
+    ///
+    /// Each painted cell becomes one read — the thumbnail route for a cell, the preview route for
+    /// the viewer's big tier — and the ask is remembered so the answer is filed under the size the
+    /// cell asked for. The shell's queue is bounded, so a fast scroll asks a little late rather
+    /// than growing a list, and the link refuses an ask it already holds.
+    fn ask_mirror(&mut self) {
+        if self.sources.active() != ActiveSource::Server {
+            return;
+        }
+        for want in self.mirror_thumbs.take_remote_wants(MIRROR_WANTS_PER_FRAME) {
+            if send::wants_preview(want.size) {
+                if self.link.read_preview(want.id) {
+                    self.mirror_focus.insert(want.id, (want.key, want.size));
+                }
+            } else if self.link.want_thumbnail(want.id) {
+                self.mirror_grid.insert(want.id, (want.key, want.size));
+            }
+        }
+    }
+
+    /// One thumbnail the computer sent: painted by the shell's bounded texture map, and kept beside
+    /// the mirror's own catalog so the next launch paints it without the wire.
+    fn land_wire_thumbnail(&mut self, ctx: &egui::Context, id: sortlens_core::PhotoId, bytes: &[u8]) {
+        match sortlens_thumbs::decode_image(bytes, send::REMOTE_THUMB_EDGE) {
+            Ok(thumb) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
+                let texture = ctx.load_texture(format!("remote-{}", id.value()), image, egui::TextureOptions::LINEAR);
+                self.ui.remember_remote_thumb(id.value(), texture);
+                if let Some((key, size)) = self.mirror_grid.remove(&id) {
+                    self.keep_mirror_picture(ctx, key, size, &thumb);
+                }
+            }
+            // Bytes this phone cannot read are a cell that says so, not one that waits for a
+            // picture which will not come.
+            Err(_) => {
+                if let Some((key, _)) = self.mirror_grid.remove(&id) {
+                    self.mirror_thumbs.remote_refused(key);
+                }
+            }
+        }
+    }
+
+    /// One answer to the viewer's read: painted, or the sentence the desktop gave, and either way
+    /// filed for the computer's library at the size the viewer asked for.
+    fn land_wire_preview(
+        &mut self,
+        ctx: &egui::Context,
+        answer: Result<(sortlens_core::PhotoId, Vec<u8>), (sortlens_core::PhotoId, String)>,
+    ) {
+        match answer {
+            Ok((id, bytes)) => match sortlens_thumbs::decode_image(&bytes, send::PREVIEW_EDGE) {
+                Ok(preview) => {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
+                    let texture = ctx.load_texture(format!("preview-{}", id.value()), image, egui::TextureOptions::LINEAR);
+                    self.ui.remote_preview(id.value(), Ok(texture));
+                    if let Some((key, size)) = self.mirror_focus.remove(&id) {
+                        self.keep_mirror_picture(ctx, key, size, &preview);
+                    }
+                }
+                Err(error) => {
+                    self.ui.remote_preview(id.value(), Err(error.to_string()));
+                    if let Some((key, _)) = self.mirror_focus.remove(&id) {
+                        self.mirror_thumbs.remote_refused(key);
+                    }
+                }
+            },
+            Err((id, reason)) => {
+                self.ui.remote_preview(id.value(), Err(reason));
+                if let Some((key, _)) = self.mirror_focus.remove(&id) {
+                    self.mirror_thumbs.remote_refused(key);
+                }
+            }
+        }
+    }
+
+    /// Keep one picture the computer sent: painted under the tier the cell asked for, written into
+    /// the mirror's folder, and the folder trimmed every so often so it stays bounded in bytes.
+    ///
+    /// A folder that could not be written still painted the picture — the answer is in hand, and
+    /// throwing it away would only make the cell ask again on the next frame.
+    fn keep_mirror_picture(&mut self, ctx: &egui::Context, key: u64, size: u32, picture: &sortlens_thumbs::Thumbnail) {
+        let _ = self.mirror_thumbs.put_remote(ctx, key, size, picture);
+        self.mirror_kept = self.mirror_kept.wrapping_add(1);
+        if self.mirror_kept.is_multiple_of(MIRROR_TRIM_EVERY) {
+            let _ = self.mirror_thumbs.cache().enforce_budget(mirror::THUMB_BUDGET);
+        }
+    }
+
     /// Say what the import did after the page's scans have said what they indexed, so the notices
     /// arrive in the order the work happened and the person's last message is the one about their
     /// tap. A scan running — or a folder still queued behind it — keeps the sentence waiting (and
@@ -1369,33 +1525,19 @@ impl App {
         while self.link.poll_page().is_some() {
             ctx.request_repaint();
         }
+        self.ask_mirror();
         // Thumbnails arrive one at a time on the paired wire. Each is decoded by the suite's own
         // decoder and handed to the shell's bounded texture map; a cell the person never scrolls
         // to is never asked for, because the screen asks as it paints.
         while let Some((id, bytes)) = self.link.poll_thumbnail() {
-            if let Ok(thumb) = sortlens_thumbs::decode_image(&bytes, send::REMOTE_THUMB_EDGE) {
-                let image = egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
-                let texture = ctx.load_texture(format!("remote-{}", id.value()), image, egui::TextureOptions::LINEAR);
-                self.ui.remember_remote_thumb(id.value(), texture);
-            }
+            self.land_wire_thumbnail(ctx, id, &bytes);
             ctx.request_repaint();
         }
         // The viewer's preview is a read of its own at the detail edge: the shell opens the row it
         // was tapped on, and the host hands back the decoded picture or the sentence the desktop
         // gave. A decode failure is the phone's refusal too, never a blank viewer.
         while let Some(answer) = self.link.poll_preview() {
-            match answer {
-                Ok((id, bytes)) => match sortlens_thumbs::decode_image(&bytes, send::PREVIEW_EDGE) {
-                    Ok(preview) => {
-                        let image =
-                            egui::ColorImage::from_rgba_unmultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
-                        let texture = ctx.load_texture(format!("preview-{}", id.value()), image, egui::TextureOptions::LINEAR);
-                        self.ui.remote_preview(id.value(), Ok(texture));
-                    }
-                    Err(error) => self.ui.remote_preview(id.value(), Err(error.to_string())),
-                },
-                Err((id, reason)) => self.ui.remote_preview(id.value(), Err(reason)),
-            }
+            self.land_wire_preview(ctx, answer);
             ctx.request_repaint();
         }
         // A remote rating or flag is the desktop's to confirm: the row the viewer shows only

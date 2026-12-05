@@ -113,6 +113,17 @@ pub const REMOTE_THUMB_CACHE: usize = 64;
 /// full-size frame would carry a camera's original over a LAN wire to fill a 402-point screen.
 pub const PREVIEW_EDGE: u32 = sortlens_thumbs::DETAIL;
 
+/// Which of the wire's two picture routes a painted cell needs (SL-J11.4).
+///
+/// The thumbnail route carries grid tiers one at a time; the preview route carries the viewer's
+/// large read. The boundary is the shell's own preview floor, so a cell the viewer would paint as a
+/// preview is the one fetched as a preview — a smaller cell on the preview route would spend the
+/// one big read the viewer is waiting for.
+#[must_use]
+pub fn wants_preview(size: u32) -> bool {
+    size >= sortlens_ui::PREVIEW_TIER_FLOOR
+}
+
 /// One thumbnail read in flight: the id it asked for and the worker's answer slot. It rides the
 /// same paired wire as the page and the send queue, one at a time, so a browse cannot open a
 /// connection per cell.
@@ -958,14 +969,17 @@ impl DesktopLink {
     /// Ask the desktop for one photograph's thumbnail, once per row. The screen calls this for
     /// every painted cell that has no picture yet; the request is ignored when it is already held,
     /// already in flight, or already refused, so a frame loop cannot become a request loop.
-    pub fn want_thumbnail(&mut self, id: PhotoId) {
+    ///
+    /// Returns whether the ask joined the queue: a host that files the answer by the ask it made
+    /// has to know which of its asks the wire took.
+    pub fn want_thumbnail(&mut self, id: PhotoId) -> bool {
         if self.token.is_none()
             || self.thumbs.iter().any(|(held, _)| *held == id)
             || self.thumb_failed.contains(&id)
             || self.thumb_wanted.contains(&id)
             || self.atlas.as_ref().is_some_and(|atlas| atlas.id == id)
         {
-            return;
+            return false;
         }
         // The queue is bounded too: a person who scrolls far faster than the wire answers leaves
         // a backlog, not a list that grows with every page they pass.
@@ -974,6 +988,13 @@ impl DesktopLink {
         }
         self.thumb_wanted.push_back(id);
         self.start_next_thumbnail();
+        true
+    }
+
+    /// Whether the desktop refused this picture, so a host can drop what it held for it.
+    #[must_use]
+    pub fn thumbnail_refused(&self, id: PhotoId) -> bool {
+        self.thumb_failed.contains(&id)
     }
 
     /// Start the oldest wanted thumbnail if nothing is in flight. One at a time on the paired
@@ -1045,11 +1066,11 @@ impl DesktopLink {
     /// time on the paired wire; a row already in flight asks for nothing, so a frame loop cannot
     /// become a request loop. A row the viewer has since left is replaced rather than queued: the
     /// picture on the glass is the only one the host needs.
-    pub fn read_preview(&mut self, id: PhotoId) {
+    pub fn read_preview(&mut self, id: PhotoId) -> bool {
         if self.token.is_none() || self.focus.as_ref().is_some_and(|focus| focus.id == id) {
-            return;
+            return false;
         }
-        let Some(token) = self.token.clone() else { return };
+        let Some(token) = self.token.clone() else { return false };
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
         let answer: Answer = Arc::new(Mutex::new(None));
@@ -1072,6 +1093,7 @@ impl DesktopLink {
         // Only one preview worker at a time, like the thumbnails: a new open replaces the old
         // read, and the answer carries the row it belongs to, so the viewer can drop a late one.
         self.focus = Some(Focus { id, answer });
+        true
     }
 
     /// Take a landed preview, if this frame had one. The answer keeps its row so the viewer can
@@ -3022,5 +3044,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("the annotation worker answered");
+    }
+
+    /// Which of the wire's two picture routes a painted cell needs (SL-J11.4): a grid tier is the
+    /// thumbnail route, and the viewer's tier is the preview route, which carries one read at a time.
+    #[test]
+    fn a_cell_at_or_above_the_preview_floor_is_a_preview_read() {
+        assert!(!wants_preview(sortlens_thumbs::GRID));
+        assert!(
+            !wants_preview(sortlens_ui::PREVIEW_TIER_FLOOR - 1),
+            "a tier below the floor is a cell, not a preview"
+        );
+        assert!(wants_preview(sortlens_ui::PREVIEW_TIER_FLOOR), "the floor itself is a preview");
+        assert!(wants_preview(sortlens_thumbs::DETAIL));
+        assert!(
+            wants_preview(sortlens_thumbs::DETAIL * 2),
+            "the viewer asks past the edge the route serves"
+        );
     }
 }
