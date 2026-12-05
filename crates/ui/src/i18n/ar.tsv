@@ -1307,3 +1307,11 @@
 	No restore has replaced this library yet	لم تستبدل هذه المكتبة أي استعادة بعد
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	أُعيد فتح {folder} — أصبح ذلك المجلد هو المكتبة المفتوحة؛ يُحتفظ بـ {previous} مجلد تراجع
 	No rollback folder is recorded; a restore that replaces this library records one	لا يوجد مجلد تراجع مسجَّل؛ الاستعادة التي تستبدل هذه المكتبة تسجّل واحدًا
+	Library source	مصدر المكتبة
+	This phone only	هذا الهاتف فقط
+	My computer only	حاسوبي فقط
+	My computer	حاسوبي
+	Pair a desktop first	اقترن بسطح مكتب أولًا
+	Reading now	يُقرأ الآن
+	Choose where this phone’s photos come from.	اختر من أين تأتي صور هذا الهاتف.
+	{library} is the open library now	{library} هي المكتبة المفتوحة الآن

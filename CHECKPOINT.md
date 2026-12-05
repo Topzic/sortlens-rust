@@ -11918,6 +11918,42 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** Unchanged: the rest of SL-J11 phase 2 (`SourceManager`), then phase 3's onboarding
   question and switcher.
 
+## 2026-12-04 (two-hundred-and-second) — the phone's library source is a page, not a hidden setting
+
+- **Slice.** SL-J11 phase 3, its Settings half: the phone's `More` menu gains `Library source`, a
+  page offering the owner's three modes and — when both are configured — the switch between the two
+  open libraries. The gap was read in the code: the prefs ids, the migration and `SourceManager` all
+  existed, but no surface raised the choice and no `Action` carried it.
+- **Shell.** `LibraryMode { Phone, Server, Both }` and `LibraryOpen { Phone, Server }` are the
+  shell's own copies with catalogue labels (`This phone only`, `My computer only`, `Both`,
+  `This phone`, `My computer`); `UiState` gains `phone_sources`, `library_mode` and
+  `library_open`; `Action::ChooseLibraryMode` and `Action::OpenLibrary` carry the answer out.
+  `phone_sources_page` paints a `Pair a desktop first` sentence and an unoffered
+  `My computer only` row while nothing is paired, and a `Reading now` pair of rows for `Both`.
+  Every row is one accessible radio; the desktop's layout and `More` menu are untouched.
+- **Host.** `prefs::record` writes `[sources] library` and, for a single-library mode, `active`;
+  `App::new` seeds the shell from the file and the manager; `follow_source_choice` reads the choice
+  back from the document and swaps the catalog with `SourceManager::switch`, saying
+  `{library} is the open library now` or the swap's refusal. A refused swap leaves the engine where
+  it was. The desktop's exhaustive `Action` match gains an arm that says the page is the phone's.
+- **Fail-then-pass.** `the_phones_library_source_page_chooses_the_mode_and_the_open_library` is red
+  with the `Reading now` row painted but inert ("the row hands the swap to the host, which owns the
+  engine: []") and green; `the_library_source_page_writes_down_its_mode_and_the_library_it_opens`
+  pins both ids through the real settings file, including a server-only mode outranking a stale
+  active id.
+- **Gates.** `cargo test -p sortlens-ui --lib` (406), `cargo test -p sortlens-mobile --lib` (137),
+  `cargo clippy -p sortlens-ui -p sortlens-mobile --all-targets -- -D warnings`, `cargo fmt --all --
+  --check`, the full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (every published output
+  unchanged) and `cargo xtask mobile ios`
+  (exit 0). Not run: `cargo xtask screenshots` (a Mac
+  has no lavapipe set; the committed frames are CI's renderer) and the Android half of
+  `cargo xtask mobile` (no NDK here — CI's runner is that check).
+- **Files.** `crates/ui/src/shell.rs`, `crates/ui/src/lib.rs`, the six `crates/ui/src/i18n/*.tsv`,
+  `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/lib.rs`, `apps/sortlens/src/main.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** Phase 3's first-run where-are-your-photos question, the connect flow behind
+  `My computer only`, and the source chip; the phone screenshots on the SL-J11.3 row stay owed.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

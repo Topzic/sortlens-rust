@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::{LoadReport, Settings, SettingsStore};
 use serde::{Deserialize, Serialize};
 use sortlens_engine::Sort;
-use sortlens_ui::{Action, Density, GridMode, Motion, ThemeKind, UiState, i18n};
+use sortlens_ui::{Action, Density, GridMode, LibraryMode, LibraryOpen, Motion, ThemeKind, UiState, i18n};
 
 use crate::appearance;
 
@@ -139,6 +139,16 @@ impl LibrarySource {
     pub const fn reads_server(self) -> bool {
         !matches!(self, Self::Phone)
     }
+
+    /// The shell's copy of the mode, so the Library source page can tick the chosen row.
+    #[must_use]
+    pub const fn mode(self) -> LibraryMode {
+        match self {
+            Self::Phone => LibraryMode::Phone,
+            Self::Server => LibraryMode::Server,
+            Self::Both => LibraryMode::Both,
+        }
+    }
 }
 
 /// Which configured library the shell is reading right now (SL-J11).
@@ -168,6 +178,15 @@ impl ActiveSource {
     #[must_use]
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|source| source.id() == id)
+    }
+
+    /// The shell's copy of the open library, so a page can name which one it is reading.
+    #[must_use]
+    pub const fn open(self) -> LibraryOpen {
+        match self {
+            Self::Phone => LibraryOpen::Phone,
+            Self::Server => LibraryOpen::Server,
+        }
     }
 }
 
@@ -318,6 +337,10 @@ impl PhonePrefs {
         ui.sort = sort;
         ui.library_sort = sort;
         ui.recent_searches = self.search.recents.clone();
+        // Which libraries are set up, and which one this launch reads (SL-J11): the page paints the
+        // choice from the file, and the host opens the catalog the second answer names.
+        ui.library_mode = self.library_source().mode();
+        ui.library_open = self.active_source().open();
         // A count another build wrote is not a step this one can paint, so it falls back to the
         // width's own answer rather than to a grid the pinch could not leave.
         ui.phone_columns = self
@@ -457,6 +480,32 @@ pub(crate) fn record(store: &mut SettingsStore<PhonePrefs>, action: &Action) -> 
         }
         Action::SetSort(sort) => {
             store.update(|prefs| prefs.library.sort = sort.id().to_owned());
+        }
+        Action::ChooseLibraryMode(mode) => {
+            let source = match mode {
+                LibraryMode::Phone => LibrarySource::Phone,
+                LibraryMode::Server => LibrarySource::Server,
+                LibraryMode::Both => LibrarySource::Both,
+            };
+            store.update(|prefs| {
+                prefs.sources.library = source.id().to_owned();
+                // A mode that names one library also opens it; `Both` keeps whichever of the two was
+                // last read, which is the whole point of having both configured.
+                if let Some(active) = match source {
+                    LibrarySource::Phone => Some(ActiveSource::Phone),
+                    LibrarySource::Server => Some(ActiveSource::Server),
+                    LibrarySource::Both => None,
+                } {
+                    prefs.sources.active = active.id().to_owned();
+                }
+            });
+        }
+        Action::OpenLibrary(library) => {
+            let active = match library {
+                LibraryOpen::Phone => ActiveSource::Phone,
+                LibraryOpen::Server => ActiveSource::Server,
+            };
+            store.update(|prefs| prefs.sources.active = active.id().to_owned());
         }
         _ => return false,
     }
@@ -964,5 +1013,63 @@ mod tests {
         assert!(shell.recent_searches.is_empty(), "a relaunch opens on the empty Recents page");
         assert_eq!(shell.sort, Sort::Natural, "and on the default order");
         assert!(shell.phone_columns.is_none(), "with the grid at the width's own count");
+    }
+
+    /// The Library source page's two questions become the file's two ids (SL-J11): the mode says
+    /// which libraries are set up, and the active id which of them the shell reads. The mode is the
+    /// floor — a server-only phone reads the desktop whatever the active id says — so the page's
+    /// switch only means something while both are configured.
+    #[test]
+    fn the_library_source_page_writes_down_its_mode_and_the_library_it_opens() {
+        let fixture = Fixture::new("phone-source-page");
+        let (mut store, _) = open(fixture.root());
+        store.set(PhonePrefs {
+            desktop: DesktopPrefs {
+                host: "192.0.2.10".into(),
+                port: 47_831,
+                token: String::new(),
+                device: "Sortlens phone".into(),
+                tls: String::new(),
+            },
+            ..PhonePrefs::default()
+        });
+        store.flush().expect("the settings file is writable");
+        let _ = migrate_sources(&mut store);
+
+        // Both set up, this phone's library open: which one is being read is the active id alone.
+        assert!(record(&mut store, &Action::ChooseLibraryMode(LibraryMode::Both)));
+        assert!(record(&mut store, &Action::OpenLibrary(LibraryOpen::Server)));
+        store.flush().expect("the settings file is writable");
+        let written = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
+        assert!(written.contains("library = \"both\""), "the mode is written down:\n{written}");
+        assert!(
+            written.contains("active = \"server\""),
+            "and so is the library it opens:\n{written}"
+        );
+        let (reopened, _) = open(fixture.root());
+        assert_eq!(reopened.get().library_source(), LibrarySource::Both);
+        assert_eq!(reopened.get().active_source(), ActiveSource::Server);
+        let shell = applied(&reopened);
+        assert_eq!(shell.library_mode, LibraryMode::Both, "the page ticks both configured");
+        assert_eq!(shell.library_open, LibraryOpen::Server, "and the desktop, which is the open one");
+
+        // A mode that names one library also opens it: choosing this phone's own library leaves no
+        // active id pointing at a desktop the mode no longer reads.
+        let mut store = reopened;
+        assert!(record(&mut store, &Action::ChooseLibraryMode(LibraryMode::Phone)));
+        store.flush().expect("the settings file is writable");
+        let (phone, _) = open(fixture.root());
+        assert_eq!(phone.get().library_source(), LibrarySource::Phone);
+        assert_eq!(phone.get().active_source(), ActiveSource::Phone);
+
+        // A server-only mode reads the desktop whatever the active id says, so the switch is the
+        // mode's answer rather than the page's.
+        let mut store = phone;
+        assert!(record(&mut store, &Action::ChooseLibraryMode(LibraryMode::Server)));
+        assert!(record(&mut store, &Action::OpenLibrary(LibraryOpen::Phone)));
+        store.flush().expect("the settings file is writable");
+        let (server, _) = open(fixture.root());
+        assert_eq!(server.get().active_source(), ActiveSource::Server, "the mode outranks the stale id");
+        assert_eq!(applied(&server).library_open, LibraryOpen::Server);
     }
 }

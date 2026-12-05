@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
 	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại
+	Library source	Nguồn thư viện
+	This phone only	Chỉ điện thoại này
+	My computer only	Chỉ máy tính của tôi
+	My computer	Máy tính của tôi
+	Pair a desktop first	Hãy ghép nối với máy tính trước
+	Reading now	Đang đọc
+	Choose where this phone’s photos come from.	Chọn nơi ảnh của điện thoại này đến từ.
+	{library} is the open library now	{library} hiện là thư viện đang mở

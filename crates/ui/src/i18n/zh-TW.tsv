@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	尚未有還原取代這個圖庫
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
 	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆
+	Library source	圖庫來源
+	This phone only	僅這台手機
+	My computer only	僅我的電腦
+	My computer	我的電腦
+	Pair a desktop first	請先與桌機配對
+	Reading now	目前讀取
+	Choose where this phone’s photos come from.	選擇這台手機的照片來自哪裡。
+	{library} is the open library now	{library} 現在是開啟的圖庫

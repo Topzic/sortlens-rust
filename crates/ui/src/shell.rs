@@ -263,6 +263,60 @@ fn suggestion_hover(tag: &str, source: sortlens_engine::SuggestionSource, percen
     )
 }
 
+/// The libraries the phone is set up to read (SL-J11): the choice onboarding and Settings ask.
+///
+/// The stored ids and the file format live in the phone host's settings; this is the shell's copy of
+/// the answer, so a page can paint which mode is chosen without knowing how settings are stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryMode {
+    /// This phone's own catalog only.
+    #[default]
+    Phone,
+    /// The paired desktop's catalog only.
+    Server,
+    /// Both configured, one of them open.
+    Both,
+}
+
+impl LibraryMode {
+    /// Every mode the page offers, in the order it asks them.
+    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
+
+    /// The mode's name in the reader's language.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Phone => tl!("This phone only"),
+            Self::Server => tl!("My computer only"),
+            Self::Both => tl!("Both"),
+        }
+    }
+}
+
+/// Which of the phone's configured libraries is open right now (SL-J11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibraryOpen {
+    /// This phone's own catalog.
+    #[default]
+    Phone,
+    /// The paired desktop's catalog, mirrored into a folder of its own.
+    Server,
+}
+
+impl LibraryOpen {
+    /// The two libraries a shell can read, this phone's first.
+    pub const ALL: [Self; 2] = [Self::Phone, Self::Server];
+
+    /// The library's name in the reader's language.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Phone => tl!("This phone"),
+            Self::Server => tl!("My computer"),
+        }
+    }
+}
+
 /// A request from the shell to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -315,6 +369,12 @@ pub enum Action {
     /// becomes the next rollback. The phone's own two-way swap; a desktop's restore already picks
     /// the destination folder.
     ReopenRollbackLibrary,
+    /// The library-source mode the person chose (SL-J11): this phone, the paired desktop, or both.
+    /// The host writes it down and opens what it names; the shell never decides it.
+    ChooseLibraryMode(LibraryMode),
+    /// Open the other configured library without changing the mode (SL-J11): the switch a `Both`
+    /// phone offers. The host swaps the catalog; the shell keeps reading one engine.
+    OpenLibrary(LibraryOpen),
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
@@ -1745,6 +1805,15 @@ pub struct UiState {
     /// desktop buttons, but a phone has no save or folder dialog; this page says where the file
     /// goes and that a restore always lands in a new folder beside it.
     pub phone_backup: bool,
+    /// Whether the phone's Library source page is up (SL-J11): where the photographs come from, and
+    /// — when both libraries are set up — which of them is open. Reached from `More`.
+    pub phone_sources: bool,
+    /// The mode the host's settings record (SL-J11), so the page ticks the row that is chosen.
+    /// The shell never decides it: a tap hands the choice to the host, which writes it down.
+    pub library_mode: LibraryMode,
+    /// The library the host has open right now (SL-J11), so a `Both` phone can say which one it is
+    /// reading. The host swaps the catalog; the shell keeps reading the one engine it was handed.
+    pub library_open: LibraryOpen,
     /// The folder the open library replaced, as its own name, or `None` when no verified restore has
     /// adopted one. The host reads the record this phone keeps and hands over the folder's last
     /// component, so the Backup page can name the row that reopens it without the shell touching the
@@ -1998,6 +2067,9 @@ impl UiState {
             phone_map_cluster: None,
             phone_stats: false,
             phone_backup: false,
+            phone_sources: false,
+            library_mode: LibraryMode::default(),
+            library_open: LibraryOpen::default(),
             phone_rollback: None,
             phone_place: None,
             phone_map_centre: None,
@@ -2774,6 +2846,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     // folder picker do not exist here, so the page names the folder and the safe destination.
     if state.phone_backup {
         phone_backup_page(ui, state, t, actions);
+    }
+    // The Library source page is where the whole shell's library is chosen (SL-J11), so it stands
+    // the shell down the way every other phone page does.
+    if state.phone_sources {
+        phone_sources_page(ui, state, t, actions);
     }
     // The paired desktop's library is its own screen rather than a page behind a Close: it names
     // the phone's library as the way back, so a visitor always knows whose photographs are on the
@@ -5325,6 +5402,25 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
                 actions.push(Action::SendBrowse);
                 ui.close();
             }
+        }
+        // Which library the app *is* (SL-J11) is its own question, beside the door that merely
+        // visits the desktop's: a phone with both libraries set up switches between them here.
+        ui.add_space(4.0);
+        ui.separator();
+        let row = ui.add(
+            Button::image_and_text(
+                crate::icons::image(crate::icons::Icon::Library, 13.0),
+                RichText::new(tl!("Library source")).size(12.0),
+            )
+            .image_tint_follows_text_color(true)
+            .min_size(vec2(width.max(170.0) - 8.0, 40.0))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE),
+        );
+        a11y::label_widget(ui, &row, egui::Role::Button, tl!("Library source"), false);
+        if row.clicked() {
+            state.phone_sources = true;
+            ui.close();
         }
         // The library is a page at a time, so the end of what the phone holds is a request, not a
         // dead end. A page in flight replaces the page rows with the one that stops it; a library
@@ -19370,6 +19466,70 @@ fn phone_places_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut 
 /// while that folder is still on disk the page offers `Reopen {folder}…`, whose action asks the
 /// host for the same swap in the other direction. The row is not painted when no restore has
 /// replaced this library, and the page says so rather than offering a button that opens nothing.
+/// The phone's Library source page (SL-J11 phase 3): where the photographs come from.
+///
+/// A phone's shell reads one catalog, so the question this page asks is not which door to open but
+/// which library the whole app *is*. The three modes are the owner's: this phone's own library, the
+/// paired desktop's, or both configured with one open at a time. The page switches nothing itself —
+/// the host owns the settings document and the open engine — so a tap raises the choice and the next
+/// frame paints what the host made of it. `My computer only` is named with the sentence that says
+/// what it still needs while no desktop is paired, rather than a row that would open a library this
+/// phone has never met.
+fn phone_sources_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !state.narrow {
+        return;
+    }
+    let mut open = state.phone_sources;
+    dialog_page(ui, t, tl!("Library source"), "phone_sources", &mut open, |ui| {
+        hint(ui, t, tl!("Choose where this phone’s photos come from."));
+        ui.add_space(10.0);
+        for mode in LibraryMode::ALL {
+            let chosen = state.library_mode == mode;
+            // The desktop's mode is a door this phone has to have opened first: a pairing is what
+            // makes the desktop's catalog a library the shell could read.
+            let offered = mode != LibraryMode::Server || state.send.paired;
+            let row = ui.add_enabled(
+                offered,
+                Button::new(RichText::new(mode.label()).size(13.0))
+                    .min_size(vec2(ui.available_width(), 40.0))
+                    .fill(if chosen { t.selection } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE),
+            );
+            a11y::label_widget(ui, &row, egui::Role::RadioButton, mode.label(), chosen);
+            if row.clicked() && !chosen {
+                actions.push(Action::ChooseLibraryMode(mode));
+            }
+            if !offered {
+                ui.label(RichText::new(tl!("Pair a desktop first")).size(10.5).color(t.text_faint));
+            }
+        }
+        // Both configured is two libraries, one open: the mode says both are set up, so which one is
+        // being read is the page's second question rather than something a person has to infer from
+        // the photographs on the grid.
+        if state.library_mode == LibraryMode::Both {
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.label(RichText::new(tl!("Reading now")).size(11.0).color(t.text_muted));
+            ui.add_space(4.0);
+            for library in LibraryOpen::ALL {
+                let chosen = state.library_open == library;
+                let row = ui.add(
+                    Button::new(RichText::new(library.label()).size(13.0))
+                        .min_size(vec2(ui.available_width(), 40.0))
+                        .fill(if chosen { t.selection } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE),
+                );
+                a11y::label_widget(ui, &row, egui::Role::RadioButton, library.label(), chosen);
+                if row.clicked() && !chosen {
+                    actions.push(Action::OpenLibrary(library));
+                }
+            }
+        }
+    });
+    state.phone_sources = open;
+}
+
 fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
     if !state.narrow {
         return;
@@ -42178,6 +42338,76 @@ mod tests {
         assert!(
             actions.contains(&Action::ReopenRollbackLibrary),
             "the row hands the swap to the host, which owns the record: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's Library source page (SL-J11 phase 3): where the photographs come from, and —
+    /// when both libraries are set up — which of the two is open.
+    ///
+    /// An unpaired phone has only its own catalog, so `My computer only` is painted with the sentence
+    /// that says what it needs and its tap asks for nothing: a phone cannot choose a library it has
+    /// never met. Once a desktop is paired the mode rows hand the choice to the host, and a `Both`
+    /// phone offers the switch between the two libraries it has configured.
+    #[test]
+    fn the_phones_library_source_page_chooses_the_mode_and_the_open_library() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-sources");
+        // The harness may run this test on a thread another test left in another language.
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        state.phone_sources = true;
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        for name in ["Library source", "This phone only", "My computer only", "Both"] {
+            assert!(spoken.iter().any(|label| label == name), "the page names {name}: {spoken:?}");
+        }
+        assert!(
+            spoken.iter().any(|label| label == "Pair a desktop first"),
+            "an unpaired phone says what the desktop row needs: {spoken:?}"
+        );
+        assert!(
+            spoken_node(&output, "This phone only").is_some_and(|node| node.is_selected() == Some(true)),
+            "the mode the settings record is the chosen row: {spoken:?}"
+        );
+        let at = middle(&output, "My computer only");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(actions.is_empty(), "a library this phone has never met is not chosen: {actions:?}");
+
+        // A paired phone with both libraries set up: the mode rows are the host's choice, and the
+        // page offers the open library as its own pair of rows.
+        state.send.paired = true;
+        state.library_mode = LibraryMode::Both;
+        state.library_open = LibraryOpen::Phone;
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&output);
+        assert!(
+            !spoken.iter().any(|label| label == "Pair a desktop first"),
+            "a paired phone offers the desktop mode: {spoken:?}"
+        );
+        assert!(
+            spoken.iter().any(|label| label == "Reading now"),
+            "a phone with both libraries says which one it is reading: {spoken:?}"
+        );
+        assert!(
+            spoken_node(&output, "This phone").is_some_and(|node| node.is_selected() == Some(true)),
+            "the library the host has open is the chosen one: {spoken:?}"
+        );
+
+        // The open library's row asks the host to swap the catalog, without changing the mode.
+        let at = middle(&output, "My computer");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::OpenLibrary(LibraryOpen::Server)),
+            "the row hands the swap to the host, which owns the engine: {actions:?}"
+        );
+
+        // A mode row is the other question: it asks the host to write the choice down.
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let at = middle(&output, "My computer only");
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(
+            actions.contains(&Action::ChooseLibraryMode(LibraryMode::Server)),
+            "the mode row is the settings choice, not a switch: {actions:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

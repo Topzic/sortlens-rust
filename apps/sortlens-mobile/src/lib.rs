@@ -236,6 +236,10 @@ impl App {
         // the settings (and a recorded pairing) name the desktop, with a failure kept as the
         // sentence Settings can show rather than a launch that refuses to start.
         let (mut sources, failure) = SourceManager::open(&data_dir, store.get().active_source());
+        // The Library source page's first frame (SL-J11): the mode the file records, and the library
+        // the manager actually has open — which is this phone's own when a folder could not be read.
+        ui.library_mode = store.get().library_source().mode();
+        ui.library_open = sources.active().open();
         if let Some(error) = failure {
             ui.notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
         }
@@ -743,6 +747,30 @@ impl App {
         }
     }
 
+    /// Make the open catalog the one the settings now name (SL-J11).
+    ///
+    /// The two questions are one answer: the mode says which libraries are configured, and the
+    /// active source which of them the shell reads. `prefs::record` has already written the choice
+    /// down before this runs, so the answer is read back from the document rather than from the
+    /// action — a file that keeps the choice is what the next launch opens. A swap the manager
+    /// refuses (a folder this app cannot open) leaves the engine where it was and says why; the
+    /// choice stays in the file, and the page paints the library that is really open.
+    fn follow_source_choice(&mut self) {
+        self.ui.library_mode = self.store.get().library_source().mode();
+        let wanted = self.store.get().active_source();
+        if wanted != self.sources.active() {
+            match self.sources.switch(wanted) {
+                Ok(report) => {
+                    let library = report.to.open().label();
+                    self.ui
+                        .notice(i18n::fmt("{library} is the open library now", &[("library", library)]));
+                }
+                Err(error) => self.ui.notice(error),
+            }
+        }
+        self.ui.library_open = self.sources.active().open();
+    }
+
     /// Unpack the newest verified backup, open the folder it unpacked as this phone's library,
     /// and keep the one that was open as the rollback folder; neither the previous library nor the
     /// archive is written.
@@ -942,6 +970,7 @@ impl App {
             Action::BackupNow => self.back_up_library(),
             Action::RestoreBackupNow => self.restore_library(),
             Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
+            Action::ChooseLibraryMode(_) | Action::OpenLibrary(_) => self.follow_source_choice(),
             Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;

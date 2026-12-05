@@ -4039,7 +4039,15 @@ the on-device Files/Documents round trip remains open.
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per
-    control, screenshots, desktop layout unchanged.
+    control, screenshots, desktop layout unchanged. **Part landed 2026-12-04:** the phone's `More` menu
+    has a `Library source` row opening a page with the owner's three modes (`This phone only`,
+    `My computer only`, `Both`), the desktop mode painted unoffered with `Pair a desktop first` until a
+    pairing exists, and — with `Both` — a `Reading now` pair of rows that switches the open library
+    through `SourceManager::switch`; the shell raises `Action::ChooseLibraryMode`/`Action::OpenLibrary`
+    and the host writes both ids through `prefs::record`, with one accessible radio per control, eight
+    strings in all six catalogues and the desktop layout untouched; two tests, red then green. Still
+    owed on this row: the first-run question, the connect flow, the source chip and the phone
+    screenshots.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,

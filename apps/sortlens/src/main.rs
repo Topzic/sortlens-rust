@@ -642,6 +642,10 @@ impl App {
             // Reopening the rollback folder is the phone's two-way swap: a desktop restore already
             // asks where the restored library goes, so this host keeps no rollback record to reopen.
             Action::ReopenRollbackLibrary => {}
+            // The library-source page is the phone's (SL-J11): a desktop reads the folders it was
+            // given and has no paired library of its own to switch between, so the rows are never
+            // painted on its shell and no choice arrives here.
+            Action::ChooseLibraryMode(_) | Action::OpenLibrary(_) => {}
         }
     }
 }

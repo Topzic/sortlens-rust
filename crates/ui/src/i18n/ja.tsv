@@ -1307,3 +1307,11 @@
 	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
 	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します
+	Library source	ライブラリのソース
+	This phone only	このiPhoneのみ
+	My computer only	自分のコンピュータのみ
+	My computer	自分のコンピュータ
+	Pair a desktop first	先にデスクトップとペアリングしてください
+	Reading now	表示中
+	Choose where this phone’s photos come from.	このiPhoneの写真の取得元を選択します。
+	{library} is the open library now	{library}が開いているライブラリになりました

@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
+	Library source	보관함 소스
+	This phone only	이 기기만
+	My computer only	내 컴퓨터만
+	My computer	내 컴퓨터
+	Pair a desktop first	먼저 데스크톱과 페어링하세요
+	Reading now	지금 읽는 중
+	Choose where this phone’s photos come from.	이 기기의 사진을 어디서 가져올지 선택하세요.
+	{library} is the open library now	{library}이(가) 이제 열린 보관함입니다
