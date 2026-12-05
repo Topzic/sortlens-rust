@@ -3630,8 +3630,11 @@ Read, not inferred — these are the pieces a whole-shell source has to move, an
 - **A mirror has its transport and store today, not its driver.** `Client::snapshot` reads
   `library.snapshot` under the read scope, `DesktopLink::read_snapshot` carries it on the paired wire,
   and `mirror::write` installs it as the catalog the Server source opens; no new endpoint is needed.
-  What is missing is the trigger (and the delta: `library.history` reports a `seq` but is a recent-change
-  log, not a replayable op stream, and `library.changed` is a disk-health check, not a change feed).
+  What is missing is the delta: `library.history` reports a `seq` but is a recent-change log, not a
+  replayable op stream, and `library.changed` is a disk-health check, not a change feed. **Amended
+  2026-12-05:** the trigger and driver landed — a launch and a switch to the computer's source start
+  `DesktopLink::read_snapshot`, and `SourceManager::replace_mirror` installs the answer over the open
+  mirror by closing it first — so the delta is the wire's only missing half.
 - **Dedupe has a cheap key, not a content hash.** `Photo.key` (a scan-time `u64` identity) is in every
   `library.page` row and in the snapshot; the perceptual hash lives only in the engine's similarity-
   pass cache, so phase 6 can dedupe on `key` and would need an engine-side answer for anything finer.
@@ -4029,6 +4032,28 @@ paired phone can fill the library the chip now opens. The lease could not be re-
 `update_scheduled_task` (with and without the project, and with `bindToCurrentThread: false`) and
 `run_scheduled_task_now` each answered `parent_not_active` — the calling provider no longer owns an
 active thread run — so the sources task remains disabled and one manual enable restores the loop.
+
+**Progress (2026-12-05, SL-J11.4's background sync keeps the computer's mirror current).** The audit's
+missing trigger is what this tick added: the mirror had a transport and a store, but nothing ever asked the
+paired wire for the catalogue, so the Server source opened an empty library for good.
+`apps/sortlens-mobile/src/sources.rs` gains `SourceManager::replace_mirror`. While this phone's library is
+open it hands the snapshot to `mirror::write` directly. While the computer's mirror is the open catalog it
+drops the engine first — `Engine::close` flushes the log but does not release the catalog's one writer —
+writes, and opens the new mirror before returning; a refused snapshot opens the previous mirror again, so
+a torn answer or one that would drop the mirror's held changes leaves the person reading the rows they had.
+The host (`apps/sortlens-mobile/src/lib.rs`) starts one read at launch and one after a switch opens the
+computer's source, both only when the recorded mode reads the computer; `poll_link` installs the answer and
+notices `Synced {n} photo(s) from the computer` or `The computer’s library could not be synced: {error}`,
+and a transport failure is left to the chip's `away`. The read is the existing
+`DesktopLink::read_snapshot` worker, so no frame waits on the wire. Two strings in all six catalogues. Red
+first: with `replace_mirror` removed the three new `sources` tests failed to compile (E0599) and pass now —
+the phone library stays open and unwritten while the mirror fills; the open mirror's engine reads the new
+rows (ratings 4 → 2, not the copy it held in memory); a torn snapshot and a held change each leave the old
+mirror readable. Files: `apps/sortlens-mobile/src/{sources,lib}.rs`, the six catalogues, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: fmt, clippy on `sortlens-mobile --all-targets -- -D
+warnings`, `cargo test -p sortlens-mobile --lib` (146), `cargo xtask layers`, full `cargo xtask ci`,
+`cargo xtask snapshot` and `cargo xtask mobile ios`. Next: SL-J11.4's `last synced` line and lazy
+byte-budgeted thumbnails and previews over the mirror, then the delta when the wire has one.
 
 ## Next slice and execution rules
 

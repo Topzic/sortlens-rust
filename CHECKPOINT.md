@@ -1,5 +1,35 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-twenty-sixth) — the computer's snapshot syncs itself into the Server library
+
+- **Slice.** SL-J11.4's trigger and driver: the mirror had a transport (`DesktopLink::read_snapshot`) and a
+  store (`mirror::write`), but nothing called them, so a paired phone's Server source opened an empty library
+  for good. A launch and a switch to the computer's source now start the read, and its answer replaces the
+  mirror.
+- **Swap.** `apps/sortlens-mobile/src/sources.rs` gains `SourceManager::replace_mirror`. While this phone's
+  library is open it writes the mirror directly. While the mirror is the open catalog it drops the engine
+  first — `Engine::close` flushes the log but does not release the catalog's one writer — installs the
+  snapshot, and opens the new mirror before returning; a refusal (torn JSON, or a valid snapshot that would
+  drop the mirror's held changes) opens the previous mirror again, so the shell keeps the rows it had.
+- **Host.** `apps/sortlens-mobile/src/lib.rs` starts one read in `App::new` and one after a
+  `SetLibrarySource` opens the computer's source, only while the recorded mode reads the computer;
+  `poll_link` installs the answer and notices `Synced {n} photo(s) from the computer` or
+  `The computer’s library could not be synced: {error}`. A transport failure stays the chip's `away`, and the
+  last mirror stays open. Two strings in all six catalogues.
+- **Fail-then-pass.** Red first: with `replace_mirror` absent the three new tests failed to compile (E0599) in
+  `sources.rs`. Pass now: a snapshot fills the mirror while the phone's library keeps its one row and its
+  bytes; the open mirror's engine reads the later desktop's ratings (4 → 2), proving it was reopened rather
+  than left in memory; torn JSON and a held change each leave the old mirror readable and keep the held
+  rating at 5.
+- **Gates.** fmt, clippy `-p sortlens-mobile --all-targets -- -D warnings`, `cargo test -p sortlens-mobile
+  --lib` (146), `cargo xtask layers`, full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five
+  published outputs unchanged), `cargo xtask mobile ios` (exit 0). Not run: Android — this host has no
+  SDK/NDK — and screenshots — no UI changed.
+- **Files.** `apps/sortlens-mobile/src/{sources,lib}.rs`, the six catalogues, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.4's `last synced` line and lazy byte-budgeted thumbnails/previews over the mirror, then the
+  delta when the wire has one. The sources lease was released after the push.
+
 ## 2026-12-04 (two-hundred-and-twenty-fifth) — the computer's snapshot becomes the Server source's catalogue
 
 - **Slice.** SL-J11 phase 4's first half: the paired computer's whole catalogue can now be read on the

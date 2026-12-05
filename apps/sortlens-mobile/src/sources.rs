@@ -131,6 +131,45 @@ impl SourceManager {
         })
     }
 
+    /// Replace the computer's mirror with a snapshot from the paired wire (SL-J11.4).
+    ///
+    /// The mirror is written while its engine is not open. When the shell is reading the computer,
+    /// the open engine is dropped first — closing a catalog is a flush, not a release of the
+    /// library's one writer — and the new mirror is opened before this call returns, so the shell
+    /// reads the rows the snapshot carried on the next frame. On a refusal the previous mirror is
+    /// opened again: the person keeps the rows they had rather than an empty catalog, and the
+    /// active source and the mirror's folder never move.
+    ///
+    /// # Errors
+    /// The snapshot is not a catalog this build can open, or the mirror holds changes that have
+    /// not gone to the computer. Both leave the previous mirror readable; a later I/O failure
+    /// names its step and the last readable mirror is opened again when it can be.
+    pub fn replace_mirror(&mut self, snapshot: &str) -> Result<crate::mirror::Synced, String> {
+        if self.active != ActiveSource::Server {
+            // The engine in hand is this phone's; the mirror's folder is not open anywhere, so the
+            // store's own temporary-file swap is the whole operation.
+            return crate::mirror::write(&self.data_dir, snapshot);
+        }
+        // The mirror is the open catalog. Its writer handle must be released before the file is
+        // replaced, and a refusal must not leave the shell holding an empty engine.
+        let previous = std::mem::replace(&mut self.engine, Engine::new());
+        drop(previous);
+        let written = crate::mirror::write(&self.data_dir, snapshot);
+        match Engine::open(&self.library) {
+            Ok(engine) => {
+                self.engine = engine;
+                written
+            }
+            Err(error) => {
+                let failure = format!("{}: {error}", self.library.display());
+                Err(match written {
+                    Ok(_) => failure,
+                    Err(write) => format!("{write}; {failure}"),
+                })
+            }
+        }
+    }
+
     /// Make a library a verified restore just opened the one the shell reads.
     ///
     /// A restore is this phone's own library page: it replaces the phone's catalog with the folder
@@ -483,5 +522,135 @@ mod tests {
             ActiveSource::Server,
             "and neither is the library it would have opened"
         );
+    }
+
+    /// The snapshot a background read brought lands in the mirror without touching the catalog the
+    /// shell has open: this phone's library keeps its rows and its bytes, and the next swap or
+    /// launch reads the computer's rows from the folder the mirror lives in.
+    #[test]
+    fn a_snapshot_fills_the_mirror_while_this_phones_library_is_open() {
+        let fixture = Fixture::new("phone-source-sync-phone");
+        fixture.jpeg("phone/one.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("photos/trip.jpg", [30, 70, 190], 48, 48);
+        fixture.jpeg("photos/sea.jpg", [30, 190, 70], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        desktop.rate(&[photo(&desktop).id], 4).expect("rate");
+        let snapshot = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None);
+        scan(sources.engine_mut(), &fixture.root().join("phone"));
+        assert_eq!(sources.engine().count(&Filter::default()), 1);
+        let phone = fingerprint(&crate::places::library_dir(&data_dir));
+
+        let synced = sources.replace_mirror(&snapshot).expect("the snapshot lands in the mirror");
+        assert_eq!(synced.photos, 2, "the computer's rows are what the mirror holds");
+        assert_eq!(sources.active(), ActiveSource::Phone, "a background sync does not switch the shell");
+        assert_eq!(sources.engine().count(&Filter::default()), 1, "the phone's catalog is still open");
+        assert_eq!(
+            fingerprint(&crate::places::library_dir(&data_dir)),
+            phone,
+            "the phone's own catalog is not written by a mirror sync"
+        );
+
+        let (server, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        assert_eq!(server.engine().count(&Filter::default()), 2, "the computer's rows are the mirror");
+        assert!(
+            server
+                .engine()
+                .page(&Filter::default(), Sort::Natural, 0, 2)
+                .photos
+                .iter()
+                .any(|photo| photo.rating == 4),
+            "the stars the desktop showed are the stars the mirror shows"
+        );
+    }
+
+    /// A sync while the computer's mirror is the open catalog swaps the engine: the new rows are
+    /// what the shell reads, rather than a snapshot written under a live library handle.
+    #[test]
+    fn a_snapshot_swaps_the_open_server_engine_to_the_new_rows() {
+        let fixture = Fixture::new("phone-source-sync-swap");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("photos/sea.jpg", [30, 70, 190], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        desktop.rate(&[photo(&desktop).id], 4).expect("rate");
+        let first = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+        crate::mirror::write(&data_dir, &first).expect("the first mirror lands");
+
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        assert_eq!(sources.engine().count(&Filter::default()), 2);
+        let library = sources.library().to_path_buf();
+
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop reopens");
+        for row in desktop.page(&Filter::default(), Sort::Natural, 0, 2).photos {
+            desktop.rate(&[row.id], 2).expect("the desktop changes");
+        }
+        let later = desktop.snapshot_json().expect("the later snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        let synced = sources.replace_mirror(&later).expect("the fresh snapshot swaps in");
+        assert_eq!(synced.photos, 2);
+        assert_eq!(sources.active(), ActiveSource::Server, "the sync does not change the chosen source");
+        assert_eq!(sources.library(), library, "the mirror keeps its folder");
+        let rows = sources.engine().page(&Filter::default(), Sort::Natural, 0, 2).photos;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|photo| photo.rating == 2),
+            "the reopened engine reads the new snapshot, not the rows it had in memory"
+        );
+    }
+
+    /// A refused snapshot — torn JSON, or a valid one that would drop changes the mirror still
+    /// holds — opens the previous mirror again, so the shell keeps reading the rows it had.
+    #[test]
+    fn a_refused_snapshot_leaves_the_open_server_engine_reading_the_last_mirror() {
+        let fixture = Fixture::new("phone-source-sync-refused");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("photos/sea.jpg", [30, 70, 190], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        desktop.rate(&[photo(&desktop).id], 4).expect("rate");
+        let first = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+        crate::mirror::write(&data_dir, &first).expect("the first mirror lands");
+
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        let refused = sources.replace_mirror("{ not a catalogue }").expect_err("torn JSON is refused");
+        assert!(refused.contains("unreadable"), "the sentence names the reason: {refused}");
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(sources.engine().count(&Filter::default()), 2, "the last mirror is open again");
+        assert!(
+            sources
+                .engine()
+                .page(&Filter::default(), Sort::Natural, 0, 2)
+                .photos
+                .iter()
+                .any(|photo| photo.rating == 4),
+            "the rows the refusal left are the rows the person had"
+        );
+
+        // A change made while the mirror is open sits in the mirror's log. Replacing the snapshot
+        // would drop it before the computer has it, so the store refuses and the engine is opened
+        // again with the change still its own.
+        let id = photo(sources.engine()).id;
+        sources.engine_mut().rate(&[id], 5).expect("a held change");
+        let refused = sources.replace_mirror(&first).expect_err("a held change is not dropped");
+        assert!(refused.contains("changes"), "the sentence names the held change: {refused}");
+        assert_eq!(photo(sources.engine()).rating, 5, "the change is still the mirror's");
     }
 }

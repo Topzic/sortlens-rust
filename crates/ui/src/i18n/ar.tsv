@@ -1327,3 +1327,5 @@
 	Open Settings	فتح الإعدادات
 	Library source: {label}. {action}	مصدر المكتبة: {label}. {action}
 	Connect your computer	اتصل بجهاز الكمبيوتر
+	Synced {n} photo(s) from the computer	تمت مزامنة {n} صورة من الحاسوب
+	The computer’s library could not be synced: {error}	تعذّرت مزامنة مكتبة الحاسوب: {error}

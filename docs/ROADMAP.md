@@ -4057,6 +4057,12 @@ the on-device Files/Documents round trip remains open.
     gate. Next: SL-J11.4's mirror driver.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
+    **Part landed 2026-12-05:** the trigger and driver — a launch and a switch to the computer's source
+    start the paired snapshot read, and `SourceManager::replace_mirror` swaps the open mirror (dropping
+    its engine first) or writes it while this phone's library is open; a torn snapshot or one that would
+    drop held changes reopens the last mirror. Three tests, red then green; two host strings in all six
+    catalogues. Still open: thumbnails and previews over the mirror, the `last synced` line and the
+    delta.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

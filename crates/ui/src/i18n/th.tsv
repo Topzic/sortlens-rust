@@ -1328,3 +1328,5 @@
 	Open Settings	เปิดการตั้งค่า
 	Library source: {label}. {action}	แหล่งที่มาของคลังภาพ: {label} {action}
 	Connect your computer	เชื่อมต่อคอมพิวเตอร์ของคุณ
+	Synced {n} photo(s) from the computer	ซิงค์รูปภาพ {n} รูปจากคอมพิวเตอร์แล้ว
+	The computer’s library could not be synced: {error}	ซิงค์คลังภาพของคอมพิวเตอร์ไม่ได้: {error}

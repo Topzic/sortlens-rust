@@ -1326,3 +1326,5 @@
 	Open Settings	설정 열기
 	Library source: {label}. {action}	라이브러리 소스: {label}. {action}
 	Connect your computer	컴퓨터 연결
+	Synced {n} photo(s) from the computer	컴퓨터에서 사진 {n}장을 동기화했습니다
+	The computer’s library could not be synced: {error}	컴퓨터의 라이브러리를 동기화하지 못했습니다: {error}

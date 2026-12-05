@@ -262,7 +262,7 @@ impl App {
         // phone's previous server token; a file from an older build mints it once, here.
         let install = prefs::ensure_install(&mut store);
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
-        Self {
+        let mut app = Self {
             sources,
             ui,
             store,
@@ -290,7 +290,22 @@ impl App {
             own_folders,
             appearance: appearance::Watch::new(style),
             back: back::Watch::new(),
+        };
+        // The computer’s copy can fill while this phone’s library is the one on screen (SL-J11.4).
+        // The read is a worker of the link’s own, so a launch never waits on the wire.
+        app.sync_mirror();
+        app
+    }
+
+    /// Start one background read of the paired computer’s catalogue when this setup can read it
+    /// (SL-J11.4). The answer lands in poll_link and becomes the mirror the Server source opens;
+    /// a setup that reads only this phone, or has no pairing, asks for nothing. The link refuses a
+    /// second read while one is in flight, so a launch and a switch cannot ask twice.
+    fn sync_mirror(&mut self) {
+        if !self.store.get().library_source().reads_server() {
+            return;
         }
+        self.link.read_snapshot();
     }
 
     /// Begin indexing the device's photographs. iOS asks PhotoKit for the library on this tap and
@@ -913,6 +928,10 @@ impl App {
                             ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
                             ActiveSource::Server => i18n::tr("Reading the computer’s library"),
                         });
+                        // The mirror the switch opened may be empty or older than the computer;
+                        // a read fills it and swaps the rows when it answers. A switch to this
+                        // phone's library asks for nothing.
+                        self.sync_mirror();
                         ctx.request_repaint();
                     }
                     Err(error) => self
@@ -1309,6 +1328,25 @@ impl App {
         if self.link.poll_discover().is_some() {
             ctx.request_repaint();
         }
+        // The computer's whole catalogue, read on a worker: the answer replaces the mirror the
+        // Server source opens, and a refusal leaves the copy the phone already had (SL-J11.4).
+        if let Some(answer) = self.link.poll_snapshot()
+            && let Ok(snapshot) = answer
+        {
+            match self.sources.replace_mirror(&snapshot) {
+                Ok(synced) => {
+                    let n = i18n::count(synced.photos as u64);
+                    self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
+                }
+                Err(error) => self.ui.notice(i18n::fmt(
+                    "The computer’s library could not be synced: {error}",
+                    &[("error", &error)],
+                )),
+            }
+            ctx.request_repaint();
+        }
+        // A transport failure is the chip's own answer — the computer is away — and the mirror
+        // the phone reads stays exactly as it was.
         if let Some(outcome) = self.link.take_outcome() {
             let removal = send::remove_from_phone(self.sources.engine_mut(), &outcome, sortlens_cull::trash::Mode::Trash);
             let mut text = send::sentence(&outcome);
@@ -1561,6 +1599,8 @@ mod tests {
         for key in [
             "Settings could not be read in full; defaults are in use",
             "The library could not be opened: {error}",
+            "The computer’s library could not be synced: {error}",
+            "Synced {n} photo(s) from the computer",
             "No photo folders on this device are readable yet",
             "Indexing {folder}…",
             "Rescanning {folder}…",
