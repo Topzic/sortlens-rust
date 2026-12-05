@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
+	Library source	라이브러리 소스
+	My computer	내 컴퓨터
+	Reading this phone	이 휴대폰 읽는 중
+	Reading my computer	내 컴퓨터 읽는 중
+	Pair your computer from Send to desktop first.	먼저 '데스크톱으로 보내기'에서 컴퓨터를 페어링하세요.
+	The computer’s library is a copy on this phone; it is empty until it has been synced.	컴퓨터의 라이브러리는 이 휴대폰의 사본이며, 동기화되기 전에는 비어 있을 수 있습니다.
+	Reading this phone’s library	이 휴대폰 라이브러리 읽는 중
+	Reading the computer’s library	컴퓨터 라이브러리 읽는 중

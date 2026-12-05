@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
 	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại
+	Library source	Nguồn thư viện
+	My computer	Máy tính của tôi
+	Reading this phone	Đang đọc điện thoại này
+	Reading my computer	Đang đọc máy tính của tôi
+	Pair your computer from Send to desktop first.	Hãy ghép nối máy tính của bạn trong “Gửi tới máy tính để bàn” trước.
+	The computer’s library is a copy on this phone; it is empty until it has been synced.	Thư viện của máy tính là một bản sao trên điện thoại này; nó có thể trống cho đến khi được đồng bộ.
+	Reading this phone’s library	Đang đọc thư viện của điện thoại này
+	Reading the computer’s library	Đang đọc thư viện của máy tính

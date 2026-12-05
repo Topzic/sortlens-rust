@@ -32,9 +32,9 @@ use std::path::{Path, PathBuf};
 use craft_settings::store::SettingsStore;
 use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
-use sortlens_ui::{Action, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
+use sortlens_ui::{Action, LibraryChoice, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
 
-use crate::prefs::PhonePrefs;
+use crate::prefs::{ActiveSource, LibrarySource, PhonePrefs};
 use crate::send::DesktopLink;
 use crate::sources::SourceManager;
 
@@ -779,6 +779,7 @@ impl App {
                 match backup::adopt(&self.data_dir, &report.directory) {
                     Ok(adopted) => {
                         self.sources.adopt_phone_library(engine);
+                        self.remember_restored_library();
                         // The library the restore replaced is the rollback the Backup page names,
                         // so the row that reopens it is offered on the frame after the restore.
                         self.ui.phone_rollback = rollback_name(&self.data_dir);
@@ -810,6 +811,7 @@ impl App {
             Ok(Some(reopened)) => {
                 let adopted = reopened.adopted;
                 self.sources.adopt_phone_library(reopened.engine);
+                self.remember_restored_library();
                 // The folder just left is what a second tap would reopen, so the row moves with it.
                 self.ui.phone_rollback = rollback_name(&self.data_dir);
                 let name = |path: &std::path::Path| places::folder_name(&path.to_string_lossy());
@@ -823,6 +825,30 @@ impl App {
             )),
             Err(error) => self.ui.notice(error),
         }
+    }
+
+    /// Keep the source choice in step with a verified restore or a rollback, which adopt this
+    /// phone's own library whatever was open before (SL-J11.3).
+    ///
+    /// The open library is this phone's one. A phone that was reading only the computer's library
+    /// now has two configured — the pairing it already had and the library it just opened — so its
+    /// mode becomes `Both`; an unpaired one is simply `Phone`. The pairing is not touched, and the
+    /// choice is written only when it changed.
+    fn remember_restored_library(&mut self) {
+        let mode = if self.store.get().desktop.paired() {
+            LibrarySource::Both
+        } else {
+            LibrarySource::Phone
+        };
+        if prefs::remember_sources(&mut self.store, mode, ActiveSource::Phone) {
+            let _ = self.store.flush();
+        }
+        self.ui.library_source = match mode {
+            LibrarySource::Phone => LibraryChoice::Phone,
+            LibrarySource::Server => LibraryChoice::Server,
+            LibrarySource::Both => LibraryChoice::Both,
+        };
+        self.ui.library_active = LibraryChoice::Phone;
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
@@ -850,6 +876,39 @@ impl App {
                 if kind != self.ui.theme {
                     self.ui.apply_theme(ctx, kind);
                     ctx.request_repaint();
+                }
+            }
+            Action::SetLibrarySource { mode, active } => {
+                // The mode is a choice, not a connection: the catalog it names is opened first and
+                // the choice written only once it opened, so a folder this app cannot read leaves
+                // the file's answer and the engine in hand where they were (SL-J11.3).
+                let (stored, open) = match mode {
+                    LibraryChoice::Phone => (LibrarySource::Phone, ActiveSource::Phone),
+                    LibraryChoice::Server => (LibrarySource::Server, ActiveSource::Server),
+                    LibraryChoice::Both => (
+                        LibrarySource::Both,
+                        match active {
+                            LibraryChoice::Server => ActiveSource::Server,
+                            LibraryChoice::Phone | LibraryChoice::Both => ActiveSource::Phone,
+                        },
+                    ),
+                };
+                match sources::choose_source(&mut self.sources, &mut self.store, stored, open) {
+                    Ok(report) => {
+                        self.ui.library_source = mode;
+                        self.ui.library_active = match report.to {
+                            ActiveSource::Phone => LibraryChoice::Phone,
+                            ActiveSource::Server => LibraryChoice::Server,
+                        };
+                        self.ui.notice(match report.to {
+                            ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
+                            ActiveSource::Server => i18n::tr("Reading the computer’s library"),
+                        });
+                        ctx.request_repaint();
+                    }
+                    Err(error) => self
+                        .ui
+                        .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)])),
                 }
             }
             Action::SetDensity(density) => {
@@ -962,6 +1021,14 @@ impl App {
                 let follows_system = self.ui.theme_follows_system;
                 PhonePrefs::default().apply(&mut self.ui);
                 self.ui.theme_follows_system = follows_system;
+                // The pairing is gone, so the computer's library is no longer a configured source:
+                // the shell reads this phone's own catalog again (SL-J11.3).
+                if self.sources.active() != ActiveSource::Phone
+                    && let Err(error) = self.sources.switch(ActiveSource::Phone)
+                {
+                    self.ui
+                        .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
+                }
                 // The shell's copy is what the two remember functions below compare against,
                 // so a count or a search list left in it would be written straight back.
                 self.ui.recent_searches.clear();

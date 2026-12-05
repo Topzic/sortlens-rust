@@ -11918,6 +11918,40 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** Unchanged: the rest of SL-J11 phase 2 (`SourceManager`), then phase 3's onboarding
   question and switcher.
 
+## 2026-12-04 (two-hundred-and-second) — the phone's Settings asks which library the shell reads
+
+- **Slice.** SL-J11.3's Settings half: the three-way library-source choice in the phone's Settings (the
+  onboarding question, the connect flow and the source chip remain).
+- **Shell.** `crates/ui/src/shell.rs` gains `LibraryChoice { Phone, Server, Both }`, the request
+  `Action::SetLibrarySource { mode, active }` and `library_source_section`, which the phone's
+  `settings_page` paints before `settings_body`'s sections (the desktop's window shares the body and
+  so never offers a choice it cannot make). A row naming the computer is disabled until a computer is
+  paired, with the note that says to pair one first; `Both` adds the pair that says which of its two
+  libraries is open; a paired setup that reads the computer is told the library is a copy that can be
+  empty until synced.
+- **Host.** `sources::choose_source` opens the named catalog and only then writes
+  `prefs::remember_sources`'s two ids, so a folder this app cannot read leaves the file's answer and the
+  engine in hand alone; `PhonePrefs::apply` seeds the two shell fields from the stored choice; a restore
+  or rollback that adopts this phone's library and Clear local data re-record the choice; the desktop
+  answers the request with a no-op arm.
+- **Fail-then-pass.** `the_phones_settings_choose_which_library_the_shell_reads` did not compile against
+  the previous tree (no `SetLibrarySource`, no `UiState.library_source`) and now paints the section and
+  checks all three taps, including the disabled row;
+  `a_library_source_choice_opens_its_catalog_and_is_written_down_only_then` proves the swap writes both
+  ids and keeps the pairing, and that an unopenable mirror writes nothing.
+- **Gates.** The full `cargo xtask ci` (exit 0); clippy on `sortlens-ui`, `sortlens-mobile` and
+  `sortlens` with `--all-targets -- -D warnings`; `cargo test -p sortlens-ui --lib` (406);
+  `cargo test -p sortlens-mobile --lib` (137); `cargo xtask layers`; `cargo xtask snapshot` (exit 0,
+  five goldens); `cargo xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` — 24 of
+  30 scenes fail on this Mac, whose renderer is not CI's lavapipe; no baseline was written, and the five
+  `snapshot` goldens (the desktop Settings pair among them) are unchanged. Not run: the Android half of
+  `cargo xtask mobile` (no NDK on this machine) — CI's runners are those gates.
+- **Files.** `crates/ui/src/{shell,lib}.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`,
+  `apps/sortlens-mobile/src/{lib,sources,prefs}.rs`, `apps/sortlens/src/main.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11 phase 3's onboarding question (`Set up later` falls back to `Phone`), the connect
+  flow's surfaces and the source chip with connection state, then phase 4's mirror driver.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

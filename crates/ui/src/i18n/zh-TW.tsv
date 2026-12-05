@@ -1306,3 +1306,11 @@
 	No restore has replaced this library yet	尚未有還原取代這個圖庫
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
 	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆
+	Library source	圖庫來源
+	My computer	我的電腦
+	Reading this phone	正在讀取此手機
+	Reading my computer	正在讀取我的電腦
+	Pair your computer from Send to desktop first.	請先在「傳送到電腦」中配對您的電腦。
+	The computer’s library is a copy on this phone; it is empty until it has been synced.	電腦的圖庫是本機上的副本，在同步完成前可能為空。
+	Reading this phone’s library	正在讀取此手機的圖庫
+	Reading the computer’s library	正在讀取電腦的圖庫

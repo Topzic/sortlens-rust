@@ -3878,6 +3878,51 @@ than the harness's zero-failed-pixel tolerance, so the committed frames are the 
 and the next CI run is that gate's proof. Next: SL-J11 phase 3's onboarding question, Settings row and
 source chip, which now call `SourceManager::switch`.
 
+**Progress (2026-12-04, phase 3's Settings → Library source).** The phone's Settings now opens with the
+question the whole shell answers from: which catalog it reads. The shell (`crates/ui/src/shell.rs`) gains
+`LibraryChoice { Phone, Server, Both }` with the three catalogue words and `opened`, the request
+`Action::SetLibrarySource { mode, active }`, and `library_source_section`, painted by the phone's
+`settings_page` before `settings_body`'s sections — not in the body the desktop's window shares, so a
+desktop never offers a choice it cannot make. Three radios — `This phone`, `My computer`, `Both` — and, in `Both`, a
+`Reading this phone`/`Reading my computer` pair, because both keeps one of its two libraries open and the mode
+alone does not say which; choosing a mode never moves the person's place on its own. A row that names the
+computer is disabled while `SendSurface::paired` is false and the section says `Pair your computer from Send to
+desktop first.`; a paired setup that reads the computer gets the copy's note, `The computer's library is a copy on
+this phone; it is empty until it has been synced.` The host half: `apps/sortlens-mobile/src/sources.rs`'s
+`choose_source` opens the target catalog first and writes `prefs::remember_sources`'s two ids only after it
+opened, so a folder this app cannot read leaves the file's mode, the engine in hand and the next launch where
+they were; the `SetLibrarySource` arm in `lib.rs` maps the shell's words to the stored ids, applies it, notices
+which library is open and repaints (a failure is the existing `The library could not be opened: {error}`
+sentence), and `PhonePrefs::apply` seeds `ui.library_source`/`ui.library_active` from `library_source()`/
+`active_source()` so the ticked row and the open catalog cannot disagree. Two state changes that could have
+left the section lying are repaired with it: a verified restore or a rollback that adopts this phone's own
+library re-records the choice (mode `Both` when a pairing exists, else `Phone`, always reading this phone), and
+Clear local data, which forgets the pairing, switches a shell that was reading the computer's library back to
+this phone's own. The desktop's `apps/sortlens/src/main.rs` answers the new request with a no-op arm: a desktop
+reads only the library its window opened, and no desktop surface paints the rows. Red first:
+`the_phones_settings_choose_which_library_the_shell_reads` did not compile against the previous tree (`no
+variant named SetLibrarySource`, `no field library_source`) and now paints the section, taps `My computer` for
+`SetLibrarySource { mode: Server, active: Server }`, taps `Reading my computer` in `Both` for `{ Both, Server }`,
+and proves an unpaired phone's `My computer` row emits nothing while the pairing note is up;
+`a_library_source_choice_opens_its_catalog_and_is_written_down_only_then` proves the host swap writes both ids
+and leaves the pairing alone, and that an unopenable mirror writes nothing. Eight new strings, in all six
+catalogues: `Library source`, `My computer`, `Reading this phone`, `Reading my computer`, `Pair your computer
+from Send to desktop first.`, the copy note, and the two notices `Reading this phone's library` and `Reading the
+computer's library`. Known limits, said rather than promised: the onboarding question, the connect flow and the
+source chip are SL-J11.3's remaining surfaces, and the computer's library stays empty until SL-J11.4's mirror
+driver fills it — the section's note says exactly that. Files: `crates/ui/src/shell.rs`, `crates/ui/src/lib.rs`,
+`crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `apps/sortlens-mobile/src/{lib,sources,prefs}.rs`,
+`apps/sortlens/src/main.rs`, this section and `docs/ROADMAP.md`.
+Gates: the full `cargo xtask ci` (exit 0), clippy on `sortlens-ui`, `sortlens-mobile` and `sortlens` with `--all-targets -- -D warnings`,
+`cargo test -p sortlens-ui --lib` (406), `cargo test -p sortlens-mobile --lib` (137), `cargo xtask layers` (ok),
+`cargo xtask snapshot` (exit 0, five goldens) and `cargo xtask mobile ios` (exit 0). Not passed here:
+`cargo xtask screenshots` — 24 of its 30 scenes fail on this Mac, whose renderer is not CI's lavapipe and is
+further from the committed frames than the harness's zero-failed-pixel tolerance; no baseline was written
+(`git status` shows no PNG), and `snapshot`'s five goldens, the desktop Settings pair among them, are
+unchanged — the evidence that the desktop layout did not move. Not run: the Android half of `cargo xtask
+mobile` (no NDK on this machine). Next: SL-J11 phase 3's onboarding question (where are your photos, with `Set up later` falling back to
+`Phone`), the connect flow's surfaces and the source chip with connection state; the Settings row is this tick's.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

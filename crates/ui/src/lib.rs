@@ -21,8 +21,8 @@ pub mod theme;
 pub mod thumbs;
 
 pub use shell::{
-    Action, DeviceRow, PHONE_GRID_COLUMNS, PHONE_GRID_STEPS, REMOTE_THUMB_LIMIT, RemoteBrowse, RemoteRow, RemoteSaved, RightTab,
-    SendAttempt, SendCandidate, SendSurface, ServerSurface, Source, UiState, View, phone_grid_step, phone_pinch_columns, show,
+    Action, DeviceRow, LibraryChoice, PHONE_GRID_COLUMNS, PHONE_GRID_STEPS, REMOTE_THUMB_LIMIT, RemoteBrowse, RemoteRow, RemoteSaved,
+    RightTab, SendAttempt, SendCandidate, SendSurface, ServerSurface, Source, UiState, View, phone_grid_step, phone_pinch_columns, show,
     toggle_compare,
 };
 pub use theme::{Density, GridMode, Motion, ThemeKind, Tokens, apply};

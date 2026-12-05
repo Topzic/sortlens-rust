@@ -1308,3 +1308,11 @@
 	No restore has replaced this library yet	ยังไม่มีการกู้คืนใดแทนที่คลังภาพนี้
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	เปิด {folder} อีกครั้งแล้ว — โฟลเดอร์นั้นเป็นคลังภาพที่เปิดอยู่แล้ว และ {previous} ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
 	No rollback folder is recorded; a restore that replaces this library records one	ยังไม่ได้บันทึกโฟลเดอร์ย้อนกลับ การกู้คืนที่แทนที่คลังภาพนี้จะบันทึกไว้
+	Library source	แหล่งที่มาของคลังภาพ
+	My computer	คอมพิวเตอร์ของฉัน
+	Reading this phone	กำลังอ่านโทรศัพท์นี้
+	Reading my computer	กำลังอ่านคอมพิวเตอร์ของฉัน
+	Pair your computer from Send to desktop first.	กรุณาจับคู่คอมพิวเตอร์จาก "ส่งไปยังเดสก์ท็อป" ก่อน
+	The computer’s library is a copy on this phone; it is empty until it has been synced.	คลังภาพของคอมพิวเตอร์เป็นสำเนาบนโทรศัพท์นี้ และอาจว่างจนกว่าจะซิงค์แล้ว
+	Reading this phone’s library	กำลังอ่านคลังภาพของโทรศัพท์นี้
+	Reading the computer’s library	กำลังอ่านคลังภาพของคอมพิวเตอร์

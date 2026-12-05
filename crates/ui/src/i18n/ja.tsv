@@ -1307,3 +1307,11 @@
 	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
 	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します
+	Library source	ライブラリのソース
+	My computer	自分のコンピュータ
+	Reading this phone	この iPhone を読み込み中
+	Reading my computer	自分のコンピュータを読み込み中
+	Pair your computer from Send to desktop first.	先に「デスクトップへ送る」でコンピュータをペアリングしてください。
+	The computer’s library is a copy on this phone; it is empty until it has been synced.	コンピュータのライブラリはこの iPhone のコピーです。同期が終わるまでは空のことがあります。
+	Reading this phone’s library	この iPhone のライブラリを読み込み中
+	Reading the computer’s library	自分のコンピュータのライブラリを読み込み中

@@ -288,6 +288,9 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
+            // A desktop reads only the library its window opened: the library-source choice is
+            // the phone's (SL-J11.3), and no desktop surface paints the rows that send it.
+            Action::SetLibrarySource { .. } => {}
             Action::SetDensity(density) => {
                 self.store.update(|prefs| prefs.appearance.density = density.id().to_owned());
             }

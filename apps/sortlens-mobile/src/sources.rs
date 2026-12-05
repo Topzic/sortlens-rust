@@ -6,9 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use craft_settings::SettingsStore;
 use sortlens_engine::Engine;
 
-use crate::prefs::ActiveSource;
+use crate::prefs::{self, ActiveSource, LibrarySource, PhonePrefs};
 
 /// The folder one library source's catalog lives in.
 ///
@@ -143,6 +144,26 @@ impl SourceManager {
     }
 }
 
+/// Apply a library-source choice from Settings (SL-J11.3): open the catalog it names, then write
+/// the choice down.
+///
+/// The order is the whole point. A catalog this app cannot open answers `Err` before anything is
+/// recorded, so the old mode and the library this shell is still reading stay the file's answer
+/// and the next launch opens what the person can actually see. Opening the target is the only
+/// write a swap makes; neither catalog's contents change.
+pub(crate) fn choose_source(
+    sources: &mut SourceManager,
+    store: &mut SettingsStore<PhonePrefs>,
+    mode: LibrarySource,
+    active: ActiveSource,
+) -> Result<SwitchReport, String> {
+    let report = sources.switch(active)?;
+    if prefs::remember_sources(store, mode, active) {
+        let _ = store.flush();
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -150,8 +171,8 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::SourceManager;
-    use crate::prefs::ActiveSource;
+    use super::{SourceManager, choose_source};
+    use crate::prefs::{ActiveSource, LibrarySource};
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
     /// scan queue does.
@@ -397,5 +418,70 @@ mod tests {
         );
         assert_eq!(photo(sources.engine()).rating, 4, "the restored state is on screen");
         assert_eq!(crate::backup::open_library(&data_dir), restored.directory);
+    }
+
+    /// A choice made in Settings opens the catalog it names and is written down only once that
+    /// catalog opened (SL-J11.3). A mirror folder this app cannot open leaves the file's mode and
+    /// the open library exactly as they were, so the next launch opens what the person can see.
+    #[test]
+    fn a_library_source_choice_opens_its_catalog_and_is_written_down_only_then() {
+        let fixture = Fixture::new("phone-source-choice");
+        let data_dir = fixture.root().join("data");
+        let (mut store, _) = crate::prefs::open(&data_dir);
+        store.update(|prefs| {
+            prefs.desktop.host = "192.0.2.10".into();
+            prefs.desktop.port = 4711;
+            prefs.desktop.device = "Studio Mac".into();
+        });
+        store.flush().expect("the pairing is written");
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None);
+
+        let report =
+            choose_source(&mut sources, &mut store, LibrarySource::Both, ActiveSource::Server).expect("the computer's mirror opens");
+        assert_eq!(report.from, ActiveSource::Phone);
+        assert_eq!(report.to, ActiveSource::Server);
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(
+            sources.library(),
+            crate::places::active_library_dir(&data_dir, ActiveSource::Server)
+        );
+        let (reopened, _) = crate::prefs::open(&data_dir);
+        assert_eq!(reopened.get().library_source(), LibrarySource::Both, "the mode is kept");
+        assert_eq!(
+            reopened.get().active_source(),
+            ActiveSource::Server,
+            "and so is the library it opened"
+        );
+        assert_eq!(
+            reopened.get().desktop.host,
+            "192.0.2.10",
+            "a mode is a choice, not a connection: the pairing is not touched"
+        );
+
+        // A mirror that cannot be opened is refused before anything is written down.
+        sources.switch(ActiveSource::Phone).expect("this phone's catalog opens again");
+        drop(sources);
+        let mirror = crate::places::active_library_dir(&data_dir, ActiveSource::Server);
+        std::fs::remove_dir_all(&mirror).expect("the empty mirror is removable");
+        std::fs::write(&mirror, b"not a folder").expect("a file where the mirror goes");
+        let (mut sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None);
+        assert!(
+            choose_source(&mut sources, &mut store, LibrarySource::Server, ActiveSource::Server).is_err(),
+            "a folder this app cannot read is a sentence, not a mode"
+        );
+        assert_eq!(sources.active(), ActiveSource::Phone, "a refused choice changes no catalog");
+        let (unchanged, _) = crate::prefs::open(&data_dir);
+        assert_eq!(
+            unchanged.get().library_source(),
+            LibrarySource::Both,
+            "the refused mode is not written down"
+        );
+        assert_eq!(
+            unchanged.get().active_source(),
+            ActiveSource::Server,
+            "and neither is the library it would have opened"
+        );
     }
 }

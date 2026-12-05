@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::{LoadReport, Settings, SettingsStore};
 use serde::{Deserialize, Serialize};
 use sortlens_engine::Sort;
-use sortlens_ui::{Action, Density, GridMode, Motion, ThemeKind, UiState, i18n};
+use sortlens_ui::{Action, Density, GridMode, LibraryChoice, Motion, ThemeKind, UiState, i18n};
 
 use crate::appearance;
 
@@ -324,6 +324,17 @@ impl PhonePrefs {
             .library
             .columns
             .and_then(|columns| sortlens_ui::phone_grid_step(usize::from(columns)));
+        // The library-source choice (SL-J11.3), parsed through the same two answers the launch
+        // opens its catalog from, so the ticked row and the open library cannot disagree.
+        ui.library_source = match self.library_source() {
+            LibrarySource::Phone => LibraryChoice::Phone,
+            LibrarySource::Server => LibraryChoice::Server,
+            LibrarySource::Both => LibraryChoice::Both,
+        };
+        ui.library_active = match self.active_source() {
+            ActiveSource::Phone => LibraryChoice::Phone,
+            ActiveSource::Server => LibraryChoice::Server,
+        };
     }
 }
 
@@ -347,6 +358,25 @@ pub(crate) fn migrate_sources(store: &mut SettingsStore<PhonePrefs>) -> bool {
         prefs.sources.active = active.id().to_owned();
     });
     store.flush().is_ok()
+}
+
+/// Write down the library-source choice the shell made in Settings (SL-J11.3).
+///
+/// Both ids are written together: the mode is the whole choice and the active id is which of its
+/// catalogs is open, so a file holding one without the other would open a library the person did
+/// not choose. The pairing is not touched — a mode is a choice, not a connection — and the caller
+/// writes only after the catalog opened, so a refused switch leaves the old answer on disk.
+///
+/// Returns whether the document changed.
+pub(crate) fn remember_sources(store: &mut SettingsStore<PhonePrefs>, mode: LibrarySource, active: ActiveSource) -> bool {
+    if store.get().library_source() == mode && store.get().active_source() == active {
+        return false;
+    }
+    store.update(|prefs| {
+        prefs.sources.library = mode.id().to_owned();
+        prefs.sources.active = active.id().to_owned();
+    });
+    true
 }
 
 /// The installation id this phone pairs with, minted once and kept in the settings document.

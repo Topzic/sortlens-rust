@@ -315,6 +315,12 @@ pub enum Action {
     /// becomes the next rollback. The phone's own two-way swap; a desktop's restore already picks
     /// the destination folder.
     ReopenRollbackLibrary,
+    /// The library-source choice was made in Settings (SL-J11.3): the host records the mode and
+    /// opens the catalog it names. Two fields, because `Both` keeps one of its two libraries open.
+    SetLibrarySource {
+        mode: LibraryChoice,
+        active: LibraryChoice,
+    },
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
@@ -1271,6 +1277,63 @@ pub enum PhoneAlbumPage {
     DeleteAll,
 }
 
+/// Which libraries the phone is set up to read (SL-J11.3): its own, the paired computer's mirror,
+/// or both configured with one open at a time.
+///
+/// A mode is a choice, not a connection: `Both` says both were set up, never that the computer is
+/// reachable or synced. The host owns the persisted ids; this type carries the person's words and
+/// the shell's question, and [`UiState::library_active`] names the catalog actually open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryChoice {
+    /// This phone's own catalog only.
+    Phone,
+    /// The paired computer's catalog only.
+    Server,
+    /// Both configured; [`UiState::library_active`] names the one being read.
+    Both,
+}
+
+impl LibraryChoice {
+    /// Every mode, in the order Settings asks them: the two libraries first, both last.
+    pub const ALL: [Self; 3] = [Self::Phone, Self::Server, Self::Both];
+
+    /// Whether a shell in this mode may read this phone's own catalog.
+    #[must_use]
+    pub const fn reads_phone(self) -> bool {
+        !matches!(self, Self::Server)
+    }
+
+    /// Whether a shell in this mode may read the computer's catalog.
+    #[must_use]
+    pub const fn reads_server(self) -> bool {
+        !matches!(self, Self::Phone)
+    }
+
+    /// The library this mode opens: its own answer for the one-library modes, and — for `Both` —
+    /// whichever of the two the shell was already reading.
+    #[must_use]
+    pub const fn opened(self, reading: Self) -> Self {
+        match self {
+            Self::Phone => Self::Phone,
+            Self::Server => Self::Server,
+            Self::Both => match reading {
+                Self::Server => Self::Server,
+                Self::Phone | Self::Both => Self::Phone,
+            },
+        }
+    }
+
+    /// The row that names the mode in Settings.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Phone => tl!("This phone"),
+            Self::Server => tl!("My computer"),
+            Self::Both => tl!("Both"),
+        }
+    }
+}
+
 /// Everything the shell remembers between frames.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -1284,6 +1347,11 @@ pub struct UiState {
     /// `Match phone appearance` only where this is true, so no build promises a reading it cannot
     /// take.
     pub system_appearance: bool,
+    /// The library-source mode the host recorded (SL-J11.3): which catalogs this phone is set up
+    /// to read. Only a phone paints it; a desktop always reads the library its window opened.
+    pub library_source: LibraryChoice,
+    /// Which of the configured libraries the shell is reading; `Phone` or `Server`, never `Both`.
+    pub library_active: LibraryChoice,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1853,6 +1921,8 @@ impl UiState {
             theme,
             theme_follows_system: false,
             system_appearance: false,
+            library_source: LibraryChoice::Phone,
+            library_active: LibraryChoice::Phone,
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -20362,6 +20432,56 @@ fn info_note(ui: &mut Ui, t: &Tokens, text: &str) {
     crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
 }
 
+/// Settings → Library source (SL-J11.3): which catalog the whole shell reads.
+///
+/// A phone can hold two libraries — its own catalog and a paired computer's mirror — and exactly
+/// one is open at a time. The three modes are a choice the host records, not a live connection: a
+/// mode that names the computer is offered only once a computer is paired, because an unpaired
+/// phone has no second library to open. The note under the rows says which step comes first
+/// rather than a row switching the shell to an empty catalog.
+fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    ui.label(RichText::new(tl!("Library source")).size(11.0).color(t.text_muted));
+    for choice in LibraryChoice::ALL {
+        let selected = state.library_source == choice;
+        let enabled = !choice.reads_server() || state.send.paired;
+        let response = ui.add_enabled(enabled, egui::RadioButton::new(selected, choice.word()));
+        if response.clicked() && !selected {
+            actions.push(Action::SetLibrarySource {
+                mode: choice,
+                active: choice.opened(state.library_active),
+            });
+        }
+    }
+    // Both keeps one of the two open; the rows say which, so choosing the mode never moves the
+    // person's place by itself.
+    if state.library_source == LibraryChoice::Both {
+        for choice in [LibraryChoice::Phone, LibraryChoice::Server] {
+            let selected = state.library_active == choice;
+            let word = match choice {
+                LibraryChoice::Server => tl!("Reading my computer"),
+                LibraryChoice::Phone | LibraryChoice::Both => tl!("Reading this phone"),
+            };
+            if ui.radio(selected, word).clicked() && !selected {
+                actions.push(Action::SetLibrarySource {
+                    mode: LibraryChoice::Both,
+                    active: choice,
+                });
+            }
+        }
+    }
+    if !state.send.paired {
+        info_note(ui, t, tl!("Pair your computer from Send to desktop first."));
+    } else if state.library_source.reads_server() {
+        // The computer's library is read from the copy this phone keeps, so a mode that names it
+        // must not read as a live connection — and the copy can be empty before its first sync.
+        info_note(
+            ui,
+            t,
+            tl!("The computer’s library is a copy on this phone; it is empty until it has been synced."),
+        );
+    }
+}
+
 /// The phone's Settings, as a page of its own instead of a floating desktop window.
 ///
 /// The body is the same [`settings_body`] the window hosts — no section is a phone-only copy that
@@ -20370,6 +20490,12 @@ fn settings_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     let mut open = state.settings_open;
     let scroll = state.settings_scroll.take();
     dialog_page_at(ui, t, tl!("Settings"), "phone_settings", &mut open, scroll, |ui| {
+        // Which catalog the shell reads comes before every other row (SL-J11.3): they all apply to
+        // the library this one names, and only a phone has a second library to choose from — which
+        // is why this sits in the page and not in the body the desktop's window shares.
+        library_source_section(ui, state, t, actions);
+        ui.add_space(8.0);
+        ui.separator();
         settings_body(ui, state, t, engine, actions);
     });
     state.settings_open = open;
@@ -37273,6 +37399,108 @@ mod tests {
                 if text.galley.text() == "Match phone appearance")),
             "a build that cannot read the phone's appearance must not offer to follow it"
         );
+    }
+
+    /// Settings → Library source (SL-J11.3): the phone's whole shell reads one catalog, and this
+    /// is where the person says which. A computer that was never paired has no library to read,
+    /// so its row is disabled rather than switching the shell to an empty catalog, and the note
+    /// under the rows says what to do first.
+    #[test]
+    fn the_phones_settings_choose_which_library_the_shell_reads() {
+        let dir = std::env::temp_dir().join("sortlens-ui-phone-library-source");
+        let engine_cell = std::cell::RefCell::new(Engine::open(&dir).expect("open"));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.settings_open = true;
+        state.narrow = true;
+        state.send.paired = true;
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let frame = |state: &mut UiState, mut input: egui::RawInput| {
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0)));
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_page(ui, state, &tokens, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let press = |at: egui::Pos2, pressed: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0))),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        let tap = |state: &mut UiState, at: egui::Pos2| {
+            frame(state, press(at, true));
+            frame(state, press(at, false));
+        };
+        let at = |state: &mut UiState, word: &str| {
+            for _ in 0..4 {
+                let _ = frame(state, egui::RawInput::default());
+            }
+            let output = frame(state, egui::RawInput::default());
+            let found = word_rects(&output, word);
+            assert_eq!(found.len(), 1, "{word:?} is painted once: {found:?}");
+            found[0]
+        };
+
+        let heading = at(&mut state, "Library source");
+        assert!(heading.width() > 0.0, "the section heads the library-source choice");
+        let row = at(&mut state, "My computer");
+        tap(&mut state, row.center());
+        assert!(
+            actions_cell.borrow().contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Server,
+                active: LibraryChoice::Server,
+            }),
+            "the computer's row asks the host to read the computer's library: {:?}",
+            actions_cell.borrow()
+        );
+
+        // In Both, the rows say which of the two configured libraries is being read.
+        actions_cell.borrow_mut().clear();
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+        let row = at(&mut state, "Reading my computer");
+        tap(&mut state, row.center());
+        assert!(
+            actions_cell.borrow().contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Server,
+            }),
+            "both keeps its mode and opens the computer's library: {:?}",
+            actions_cell.borrow()
+        );
+
+        // An unpaired phone has no computer library: the row is disabled and the note says why.
+        actions_cell.borrow_mut().clear();
+        state.send.paired = false;
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let note = at(&mut state, "Pair your computer from Send to desktop first.");
+        assert!(note.width() > 0.0, "the note names the step that comes first");
+        let row = at(&mut state, "My computer");
+        tap(&mut state, row.center());
+        assert!(
+            !actions_cell
+                .borrow()
+                .iter()
+                .any(|action| matches!(action, Action::SetLibrarySource { .. })),
+            "an unpaired phone reads only its own library, so the row asks for nothing"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The host's half of that swap: the preset has to land in the state the panels paint from,
