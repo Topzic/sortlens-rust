@@ -1,5 +1,39 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-fifth) — the computer's snapshot becomes the Server source's catalogue
+
+- **Slice.** SL-J11 phase 4's first half: the paired computer's whole catalogue can now be read on the
+  wire and stored as the mirror the Server library opens. This is not the background driver yet; it is
+  the transport and the store that driver will call.
+- **Transport.** `DesktopLink::read_snapshot` runs one `library.snapshot` over `/api` on a worker with
+  the pairing's token, address and pinned certificate — the same wire the page uses — and
+  `poll_snapshot` hands back the snapshot string or the sentence the desktop gave. The read updates the
+  source chip's reachable/away fact and refuses to start when the link is unpaired.
+- **Store.** `apps/sortlens-mobile/src/mirror.rs` opens the snapshot in memory *before* touching disk, so
+  torn JSON or a newer schema leaves the last mirror byte for byte. It writes
+  `Server/Library/snapshot.json` through a temporary file and a rename, clears the old op log, and
+  reopens the exact folder the next launch opens, checking the photo count it holds. The existing
+  `SourceManager` opens that folder unchanged; `last_synced` is the file's own date.
+- **Safety.** A mirror whose log holds local operations is refused rather than replaced: those are the
+  person's changes and the computer has not answered for them. The driver that reconciles them is the
+  next slice, so no change is silently dropped now.
+- **Fail-then-pass.** First run: all three mirror tests failed with `the mirror is not written yet`.
+  With the store, they pass: a desktop's two photos and four stars become the Server source's rows; a
+  read-only mirror is replaced by a later snapshot; torn JSON and a schema-999 snapshot leave the old
+  bytes and the old rows; a mirror rated to five stars refuses replacement and still reads five. The
+  wire test's first build failed on a moved `snapshot` string; cloning it into the fake server fixed
+  the test, and the request is asserted as `POST /api`, bearer `tok-snapshot`, body `library.snapshot`.
+- **Gates.** fmt, clippy `-p sortlens-mobile --all-targets -- -D warnings`, `cargo test -p sortlens-mobile
+  --lib` (143), full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (exit 0, five published outputs
+  unchanged), `cargo xtask mobile ios` (exit 0). Not run: Android — this host has no SDK/NDK, so
+  `aarch64-linux-android-clang` is absent; screenshots — no UI changed.
+- **Files.** `apps/sortlens-mobile/src/mirror.rs` (new), `apps/sortlens-mobile/src/send.rs`,
+  `apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.4's trigger and background driver: sync while the phone library is being read, swap
+  to the fresh mirror without writing the folder under an open engine, then lazy byte-budgeted
+  thumbnails and previews and the `last synced` label. The sources lease was disabled for this manual
+  tick and re-enabled after the commit.
+
 ## 2026-12-04 (two-hundred-and-twenty-fourth) — the first run's computer answer opens the pairing form
 
 - **Slice.** SL-J11 phase 3's connect flow: the first-run question's disabled computer rows now lead to

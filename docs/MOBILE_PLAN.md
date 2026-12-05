@@ -3627,10 +3627,11 @@ Read, not inferred — these are the pieces a whole-shell source has to move, an
   `library.snapshot`, `tag.keywords`, `tag.registry`, `collection.search` and `memories.list`; the
   annotate and cull scopes reach the writes the shell already makes. No second API is needed for the
   read path.
-- **A mirror has its transport today, not its driver.** `Client::snapshot` reads `library.snapshot`
-  under the read scope and `Engine::open_memory` opens that JSON, so a phone-side mirror needs no new
-  endpoint. What is missing is the delta: `library.history` reports a `seq` but is a recent-change log,
-  not a replayable op stream, and `library.changed` is a disk-health check, not a change feed.
+- **A mirror has its transport and store today, not its driver.** `Client::snapshot` reads
+  `library.snapshot` under the read scope, `DesktopLink::read_snapshot` carries it on the paired wire,
+  and `mirror::write` installs it as the catalog the Server source opens; no new endpoint is needed.
+  What is missing is the trigger (and the delta: `library.history` reports a `seq` but is a recent-change
+  log, not a replayable op stream, and `library.changed` is a disk-health check, not a change feed).
 - **Dedupe has a cheap key, not a content hash.** `Photo.key` (a scan-time `u64` identity) is in every
   `library.page` row and in the snapshot; the perceptual hash lives only in the engine's similarity-
   pass cache, so phase 6 can dedupe on `key` and would need an engine-side answer for anything finer.
@@ -3677,6 +3678,13 @@ is not a root and must not be scanned, watched or imported from.
 - **4 — Server read path.** Background mirror sync on the phone (snapshot first, a delta when the wire
   has one), lazy byte-budgeted thumbnails and previews, and offline reads from the last mirror with a
   `last synced` label.
+  **Bootstrapped 2026-12-04:** the mirror's transport and store land. `DesktopLink::read_snapshot` reads
+  `library.snapshot` on the paired wire (one `/api` command, the same token, address and pin as the
+  page), and `mirror::write` opens the snapshot in memory before touching disk, writes
+  `Server/Library/snapshot.json` through a temporary file and a rename, clears the old log and reopens
+  the folder as the catalog the Server source already opens. A mirror whose log holds local operations is
+  refused rather than silently replaced, so a sync cannot drop a change the computer has not answered
+  for. The trigger and background driver, thumbnails, previews and the `last synced` label remain.
 - **5 — Server write path.** Rate, flag, label, tag and collection through the allow-list and
   `pending.rs`, optimistic apply, reconcile on `StaleRevision`; staged cull syncing; the server-side
   delete scope behind its own confirmation, audit entry and undo receipt.

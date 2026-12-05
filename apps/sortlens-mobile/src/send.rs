@@ -87,6 +87,13 @@ struct Shelf {
     answer: Arc<Mutex<Option<Result<RemotePage, String>>>>,
 }
 
+/// One read of the paired desktop's whole catalogue in flight (SL-J11.4): the worker's answer
+/// slot. The snapshot is the mirror's source; a read is one command on the same paired wire the
+/// page uses, never a second, unpinned connection or a second API.
+struct SnapshotRead {
+    answer: Arc<Mutex<Option<Result<String, String>>>>,
+}
+
 /// How many rows one page of the desktop's library asks for. A phone grid shows about a dozen
 /// at once, so a window this size fills a screen and then keeps a scroll's worth in reserve.
 pub const REMOTE_PAGE_LIMIT: usize = 24;
@@ -216,6 +223,8 @@ pub struct DesktopLink {
     found: Vec<Found>,
     /// The read of the desktop's library in flight, if there is one.
     shelf: Option<Shelf>,
+    /// The read of the desktop's whole catalogue in flight, if there is one (SL-J11.4's mirror).
+    snapshot: Option<SnapshotRead>,
     /// The query the page held above answers. Opening the desktop again after a filter or a
     /// sort change reads the new question instead of painting rows from the old one.
     page_query: Option<(sortlens_engine::Filter, sortlens_engine::Sort)>,
@@ -277,6 +286,7 @@ impl DesktopLink {
             discovering: None,
             found: Vec::new(),
             shelf: None,
+            snapshot: None,
             page: None,
             page_query: None,
             page_error: None,
@@ -672,6 +682,57 @@ impl DesktopLink {
             self.flush_edits();
         }
         Some(answer)
+    }
+
+    /// Read the paired desktop's whole catalogue as the snapshot JSON the mirror stores
+    /// (SL-J11.4). It is one `library.snapshot` on the same paired wire as the page, on its own
+    /// worker, so a large library is read off the frame thread; poll
+    /// [`DesktopLink::poll_snapshot`] for the answer.
+    ///
+    /// The read is refused before a thread exists when the link is unpaired: a snapshot with no
+    /// desktop behind it would be an empty mirror the phone could mistake for the computer's.
+    pub fn read_snapshot(&mut self) {
+        if self.snapshot.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-snapshot".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let result = client.snapshot().map_err(|error| error.to_string());
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.snapshot = Some(SnapshotRead { answer });
+    }
+
+    /// Take the snapshot the last read produced, if it landed this frame. A transport failure is
+    /// the chip's fact too: the computer that did not answer is away, and the mirror the phone
+    /// already holds stays the one it reads.
+    pub fn poll_snapshot(&mut self) -> Option<Result<String, String>> {
+        let read = self.snapshot.as_ref()?;
+        let answer = read.answer.lock().ok()?.take()?;
+        self.snapshot = None;
+        self.link = if answer.is_ok() { LinkState::Reachable } else { LinkState::Away };
+        Some(answer)
+    }
+
+    /// A snapshot read is in flight, for the host that paints progress rather than starting a
+    /// second read of the same catalogue.
+    #[must_use]
+    pub fn reading_snapshot(&self) -> bool {
+        self.snapshot.is_some()
     }
 
     /// Keep an answered first page for the next launch.
@@ -1843,6 +1904,88 @@ mod tests {
             break;
         }
         (fixture, engine)
+    }
+
+    /// The phone reads the desktop's whole catalogue on the paired wire: one `library.snapshot`
+    /// with the token, answered as the JSON the mirror stores. The snapshot the desktop answers
+    /// is the snapshot the caller gets, and the chip learns the computer was reached.
+    #[test]
+    fn the_phone_reads_the_desktops_whole_catalogue_on_the_paired_wire() {
+        use std::io::{Read as _, Write as _};
+        let (_fixture, mut desktop) = scanned("phone-snapshot-wire", 2);
+        let snapshot = desktop.snapshot_json().expect("the desktop's snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the snapshot port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured = Arc::clone(&seen);
+        let sent = snapshot.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the snapshot client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the request body");
+            if let Ok(mut slot) = captured.lock() {
+                slot.push((head.clone(), String::from_utf8_lossy(&body).into_owned()));
+            }
+            let answer = serde_json::json!({ "ok": true, "result": { "snapshot": sent } }).to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(answer.as_bytes()).expect("the answer body");
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-snapshot", DEVICE);
+        assert!(!link.reading_snapshot(), "nothing is in flight before the tap");
+        link.read_snapshot();
+        assert!(link.reading_snapshot(), "the read says it is in flight");
+        let mut got = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_snapshot() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        server.join().expect("the fake desktop finishes");
+        let got = got.expect("the snapshot read answers").expect("the snapshot is a catalogue");
+        assert_eq!(got, snapshot, "the bytes the desktop answered are the mirror's source");
+        assert_eq!(link.surface().link, LinkState::Reachable, "an answer is the chip's fact");
+        assert!(!link.reading_snapshot(), "the answer ends the read");
+
+        let seen = seen.lock().expect("the request was captured");
+        let (head, body) = seen.first().expect("one request");
+        assert_eq!(head.lines().next(), Some("POST /api HTTP/1.1"));
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case("authorization: Bearer tok-snapshot")),
+            "the paired token rides the read"
+        );
+        assert!(
+            body.contains("\"library.snapshot\""),
+            "the registry command is the snapshot: {body}"
+        );
     }
 
     /// The send items come from the engine's own catalog: name, path and the batch's one

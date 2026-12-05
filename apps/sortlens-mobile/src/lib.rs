@@ -15,6 +15,7 @@ pub mod back;
 pub mod backup;
 pub mod entry;
 pub mod launch;
+pub mod mirror;
 pub mod page_cache;
 pub mod pending;
 pub mod photos;

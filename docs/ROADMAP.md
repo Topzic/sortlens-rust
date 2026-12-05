@@ -4057,6 +4057,11 @@ the on-device Files/Documents round trip remains open.
     gate. Next: SL-J11.4's mirror driver.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
+    **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
+    `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
+    `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;
+    a mirror holding local changes is refused rather than replaced. The background trigger, thumbnails,
+    previews and the `last synced` label remain.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
     optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
     behind a confirmation naming the count and destination, an audit entry and an undo receipt.

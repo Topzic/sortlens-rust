@@ -1,0 +1,289 @@
+//! The phone-side mirror of the paired computer's catalogue (SL-J11.4).
+//!
+//! The mirror is a catalogue, not a second data provider: the desktop's `library.snapshot` is
+//! written as the snapshot of a catalog in [`crate::places::active_library_dir`]'s Server folder,
+//! which is the folder [`crate::sources::SourceManager`] already opens when the person reads the
+//! computer's library. The wire's own snapshot is the whole state, so this module only has to
+//! make its arrival safe: a snapshot the engine cannot open must never replace the last mirror
+//! the phone could read.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use sortlens_engine::{Engine, Filter};
+
+use crate::prefs::ActiveSource;
+
+/// Where the mirror's snapshot lives: the Server source's own folder, in the name and shape the
+/// catalog opens. It is never the phone's library, so clearing one cannot take the other.
+#[must_use]
+pub fn snapshot_path(data_dir: &Path) -> PathBuf {
+    crate::places::active_library_dir(data_dir, ActiveSource::Server).join(sortlens_catalog::store::SNAPSHOT_NAME)
+}
+
+/// What one mirror write holds, for the sentence the next slice paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Synced {
+    /// Photographs in the snapshot.
+    pub photos: usize,
+    /// Collections the snapshot carries.
+    pub collections: usize,
+    /// Bytes of snapshot JSON written.
+    pub bytes: usize,
+}
+
+/// When the mirror was last written, if it exists. This is the file's own date, not a second
+/// record the write could forget to update.
+#[must_use]
+pub fn last_synced(data_dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(snapshot_path(data_dir)).ok()?.modified().ok()
+}
+
+/// Replace the mirror with the computer's `snapshot`.
+///
+/// The snapshot is opened in memory before anything on disk is touched: a torn read or a schema
+/// newer than this build leaves the phone's last mirror exactly where it was. The write itself
+/// is a temporary file beside the target and a rename over it, so a process that ends mid-write
+/// leaves the old snapshot rather than half of the new one on the platforms this app ships.
+///
+/// A mirror with operations in its own log is refused rather than replaced. Those operations are
+/// the person's changes, and the computer has not answered for them yet; the driver that syncs
+/// must reconcile them first, or a snapshot from the computer would silently drop them. Until
+/// that driver lands, a mirror this app has only read is the one a sync may replace.
+///
+/// The caller must not replace a mirror the running engine has open: the sync runs while the
+/// phone's library is the active source, or closes the Server engine before it writes. The file
+/// swap itself cannot close an engine's handle on every platform.
+///
+/// # Errors
+/// The snapshot is not a catalogue this build can open, or the mirror holds changes that have not
+/// gone to the computer. Both are refused before the folder is touched, so the previous mirror
+/// stays the one a launch opens. A later I/O failure names its step; after the rename the new
+/// file is what a launch would read, so the caller must treat the mirror as unproven rather than
+/// as the old one.
+pub fn write(data_dir: &Path, snapshot: &str) -> Result<Synced, String> {
+    let path = snapshot_path(data_dir);
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("the mirror path {} has no folder", path.display()))?;
+    let log = dir.join(sortlens_catalog::store::LOG_NAME);
+    if std::fs::metadata(&log).is_ok_and(|metadata| metadata.len() > 0) {
+        return Err("the mirror has changes that have not gone to the computer; sync them before replacing it".to_owned());
+    }
+
+    // The engine's memory open parses the same snapshot the disk open will read, so a snapshot it
+    // refuses is refused before the mirror folder is touched at all.
+    let desktop = Engine::open_memory(Some(snapshot)).map_err(|error| format!("the computer’s snapshot is unreadable ({error})"))?;
+    let photos = desktop.count(&Filter::default());
+    let collections = desktop.collections().len();
+    drop(desktop);
+
+    std::fs::create_dir_all(dir).map_err(|error| format!("the mirror folder could not be made: {error}"))?;
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, snapshot).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        format!("the mirror snapshot could not be written: {error}")
+    })?;
+    if let Err(error) = replace(&temp, &path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("the mirror snapshot could not replace the last one: {error}"));
+    }
+
+    // The snapshot is the whole state the computer sent. An empty log is removed so nothing can
+    // replay beside it; a non-empty one was refused above, before the snapshot was replaced.
+    match std::fs::remove_file(&log) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("the mirror's old log could not be cleared: {error}"));
+        }
+    }
+
+    // Open the exact folder the next launch opens, so a file that is on disk but not a catalogue
+    // is reported as a failed sync rather than painted as an empty library.
+    let mirror = Engine::open(dir).map_err(|error| format!("the mirror could not be reopened: {error}"))?;
+    let held = mirror.count(&Filter::default());
+    if held != photos {
+        return Err(format!(
+            "the mirror reopened with {held} photos, not the {photos} the snapshot held"
+        ));
+    }
+    Ok(Synced {
+        photos,
+        collections,
+        bytes: snapshot.len(),
+    })
+}
+
+/// Replace `path` with `temp`.
+///
+/// Unix renames over an existing file, so a reader sees the old snapshot or the new one, never
+/// half of either. Windows refuses to rename over an existing file, so the old file is removed and
+/// the rename retried; that retry is not atomic, and it is the platform's rule rather than a
+/// choice this module makes.
+fn replace(temp: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::rename(temp, path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists || error.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::remove_file(path)?;
+            std::fs::rename(temp, path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use sortlens_engine::{Engine, Filter, Sort};
+    use sortlens_testkit::Fixture;
+
+    use super::{last_synced, snapshot_path, write};
+    use crate::prefs::ActiveSource;
+    use crate::sources::SourceManager;
+
+    /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
+    /// scan queue does.
+    fn scan(engine: &mut Engine, folder: &Path) {
+        engine
+            .run("library.addFolder", &serde_json::json!({ "path": folder.to_string_lossy() }))
+            .expect("scan starts");
+        loop {
+            if engine.poll().is_some() {
+                continue;
+            }
+            if engine.scan_progress().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn photo(engine: &Engine) -> sortlens_catalog::Photo {
+        engine
+            .page(&Filter::default(), Sort::Natural, 0, 1)
+            .photos
+            .into_iter()
+            .next()
+            .expect("one photo")
+    }
+
+    /// The desktop's snapshot becomes the catalog the Server source opens: the same rows, the
+    /// same stars, in the folder of its own that a swap already reads.
+    #[test]
+    fn the_mirror_is_the_desktops_snapshot_where_the_server_source_opens() {
+        let fixture = Fixture::new("phone-mirror-write");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("photos/sea.jpg", [30, 70, 190], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        desktop.rate(&[photo(&desktop).id], 4).expect("rate");
+        let snapshot = desktop.snapshot_json().expect("the snapshot the wire carries");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        assert_eq!(last_synced(&data_dir), None, "a fresh phone has no mirror to date");
+        let synced = write(&data_dir, &snapshot).expect("the snapshot becomes the mirror");
+        assert_eq!(synced.photos, 2, "both photographs crossed the snapshot");
+        assert_eq!(synced.collections, 0);
+        assert_eq!(synced.bytes, snapshot.len());
+        assert_eq!(
+            snapshot_path(&data_dir),
+            crate::places::active_library_dir(&data_dir, ActiveSource::Server).join("snapshot.json")
+        );
+        assert!(snapshot_path(&data_dir).is_file(), "the catalog's own file is on disk");
+        assert!(last_synced(&data_dir).is_some(), "the write dates the mirror");
+
+        let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None, "the next launch opens the mirror");
+        assert_eq!(sources.active(), ActiveSource::Server);
+        assert_eq!(sources.engine().count(&Filter::default()), 2);
+        assert!(
+            sources
+                .engine()
+                .page(&Filter::default(), Sort::Natural, 0, 2)
+                .photos
+                .iter()
+                .any(|photo| photo.rating == 4),
+            "the stars the desktop showed are the stars the mirror shows"
+        );
+        drop(sources);
+
+        // A mirror the app has only read carries no held changes, so the next snapshot replaces
+        // it: the phone reads the computer's current stars, not the first sync's stars forever.
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop reopens");
+        desktop.rate(&[photo(&desktop).id], 2).expect("the desktop changes");
+        let later = desktop.snapshot_json().expect("the next snapshot");
+        desktop.close().expect("close");
+        write(&data_dir, &later).expect("a read-only mirror is replaced");
+        let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        assert_eq!(photo(sources.engine()).rating, 2, "the second sync's state is what the phone reads");
+    }
+
+    /// A snapshot this build cannot open is refused before the folder is touched: the last
+    /// mirror a person could read stays readable, byte for byte.
+    #[test]
+    fn a_snapshot_the_engine_refuses_never_replaces_the_mirror() {
+        let fixture = Fixture::new("phone-mirror-refused");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        let snapshot = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        write(&data_dir, &snapshot).expect("the first mirror lands");
+        let held = std::fs::read(snapshot_path(&data_dir)).expect("the mirror is readable");
+
+        let refused = write(&data_dir, "{ this is not a catalogue }").expect_err("torn JSON is refused");
+        assert!(refused.contains("unreadable"), "the sentence names the reason: {refused}");
+        assert_eq!(
+            std::fs::read(snapshot_path(&data_dir)).expect("the mirror is still readable"),
+            held,
+            "the refused write did not touch the snapshot"
+        );
+
+        // A newer schema is valid JSON and still not a catalogue this build may replace a
+        // readable mirror with; `Engine::open_memory` refuses it, so the write never starts.
+        write(&data_dir, "{\"schema\": 999}").expect_err("a newer schema is refused");
+        assert_eq!(std::fs::read(snapshot_path(&data_dir)).expect("still readable"), held);
+        let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        assert_eq!(sources.engine().count(&Filter::default()), 1, "the old mirror still opens");
+    }
+
+    /// A mirror the person has written to holds their changes in its log. Replacing the snapshot
+    /// would drop them before the computer has them, so the store refuses and leaves both the
+    /// snapshot and the log alone.
+    #[test]
+    fn a_mirror_with_local_changes_is_not_replaced() {
+        let fixture = Fixture::new("phone-mirror-changed");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        let snapshot = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        write(&data_dir, &snapshot).expect("the first mirror lands");
+
+        let mut mirror = Engine::open(crate::places::active_library_dir(&data_dir, ActiveSource::Server)).expect("the mirror opens");
+        mirror
+            .rate(&[photo(&mirror).id], 5)
+            .expect("a local change is held in the mirror's log");
+        mirror.close().expect("close");
+        let log = crate::places::active_library_dir(&data_dir, ActiveSource::Server).join(sortlens_catalog::store::LOG_NAME);
+        assert!(
+            std::fs::metadata(&log).expect("the log exists").len() > 0,
+            "the change was recorded"
+        );
+
+        let refused = write(&data_dir, &snapshot).expect_err("the held change is not silently dropped");
+        assert!(refused.contains("changes"), "the sentence names the held change: {refused}");
+        let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert_eq!(failure, None);
+        assert_eq!(photo(sources.engine()).rating, 5, "the change is still the mirror's");
+    }
+}
