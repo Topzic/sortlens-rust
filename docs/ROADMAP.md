@@ -4046,7 +4046,10 @@ the on-device Files/Documents round trip remains open.
     hand; a verified restore or rollback and Clear local data keep the recorded choice in step. The first
     run now asks where the photos are, before the shell opens a chosen library, with the same three modes
     and `Set up later` (and the close) falling back to Phone; the question is asked once per settings
-    document. The connect flow and the source chip remain.
+    document. The source chip now names the open library above the canvas title, says `not checked yet`, `reachable`
+    or `away` from the host's last wire answer, holds the switch between the two configured libraries in `Both`, and
+    opens Settings when only the computer is configured; a phone-only setup and every desktop paint nothing. The
+    connect flow remains.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,

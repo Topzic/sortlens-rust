@@ -1318,3 +1318,11 @@
 	Where are your photos?	أين صورك؟
 	Sortlens can read this phone’s library, your computer’s, or both. You can change this later in Settings.	يمكن لـ Sortlens قراءة مكتبة هذا الهاتف أو مكتبة حاسوبك أو كلتيهما. يمكنك تغيير ذلك لاحقًا في الإعدادات.
 	Set up later	الإعداد لاحقًا
+	{library} · {state}	{library} · {state}
+	not paired	غير مقترن
+	not checked yet	لم يُفحص بعد
+	reachable	يمكن الوصول إليه
+	away	غير متاح
+	Switch to {library}	التبديل إلى {library}
+	Open Settings	فتح الإعدادات
+	Library source: {label}. {action}	مصدر المكتبة: {label}. {action}

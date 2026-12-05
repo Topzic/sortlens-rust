@@ -1317,3 +1317,11 @@
 	Where are your photos?	사진은 어디에 있나요?
 	Sortlens can read this phone’s library, your computer’s, or both. You can change this later in Settings.	Sortlens는 이 휴대폰의 라이브러리, 컴퓨터의 라이브러리 또는 둘 다를 읽을 수 있습니다. 나중에 설정에서 변경할 수 있습니다.
 	Set up later	나중에 설정
+	{library} · {state}	{library} · {state}
+	not paired	페어링 안 됨
+	not checked yet	아직 확인 안 됨
+	reachable	응답 있음
+	away	응답 없음
+	Switch to {library}	전환: {library}
+	Open Settings	설정 열기
+	Library source: {label}. {action}	라이브러리 소스: {label}. {action}

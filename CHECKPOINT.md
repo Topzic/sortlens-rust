@@ -1,5 +1,46 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-third) — the phone's canvas names the library it reads and holds the switch
+
+- **Slice.** SL-J11 phase 3's source chip: a phone reading its paired computer's library now names that
+  library above the canvas title, with the last answer the phone got from it, and with both sources
+  configured the chip is the switch between them. (The first-run question and the Settings row landed in
+  the two-hundred-and-twenty-second and two-hundred-and-second entries; the connect flow remains.)
+- **Shell.** `crates/ui/src/shell.rs` gains `LinkState { Unpaired, Paired, Reachable, Away }` on
+  `SendSurface.link` and `library_source_chip`, which paints only `on_phone` and only in a mode that
+  `reads_server` — a phone-only setup and every desktop width paint nothing, so the desktop layout and the
+  existing phone goldens do not move. The label is `LibraryChoice::opened`'s word, followed by
+  `not paired`/`not checked yet`/`reachable`/`away` when it is the computer's, so a stored pairing is never
+  painted as a connection nobody heard from. With `Both` a tap emits `SetLibrarySource { mode: Both,
+  active: other }`; with only the computer configured it opens Settings' Library source section. The chip
+  is one accesskit Button named `Library source: {label}. {action}`, not a label beside a control.
+- **Host.** `apps/sortlens-mobile/src/send.rs` fills the state from answers the wire already gives:
+  `open` starts Unpaired/Paired; a pairing, an answered page, a stored write and a refused write are
+  Reachable; a read nothing answered, a held write and a failed health test of the paired address are Away;
+  a test of another address says nothing about the pairing, and `forget` is Unpaired. Eight strings in all
+  six catalogues (`{library} · {state}`, the four states, `Switch to {library}`, `Open Settings` and the
+  accessible `Library source: {label}. {action}`).
+- **Fail-then-pass.** `the_phones_canvas_header_names_the_library_it_reads_and_switches_it` did not compile
+  against the previous tree (no `SendSurface.link`, no `LinkState`); its first painted run found no chip
+  because the test had not reported the home-indicator inset `on_phone` asks for, and with
+  `safe_bottom = 34.0` it walks Both/Phone → Server, Server/Away → Phone, Server-only → Settings, and
+  phone-only and desktop → no chip. `the_surface_says_reachable_only_after_the_computer_answered` walks
+  Paired → an answered page Reachable → a closed port Away → another address leaves Paired → `forget`
+  Unpaired.
+- **Gates.** `cargo fmt --all -- --check`, clippy on `sortlens-ui` and `sortlens-mobile` with
+  `--all-targets -- -D warnings`, `cargo test -p sortlens-ui --lib` (408), `cargo test -p
+  sortlens-mobile --lib` (139), `cargo xtask layers`, the full `cargo xtask ci` (exit 0) and
+  `cargo xtask snapshot` (exit 0, five goldens, the desktop Settings pair among them). Not passed here:
+  `cargo xtask screenshots` — 24 of 30 scenes fail on this Mac, whose renderer is not CI's lavapipe; no
+  baseline was written (`git status` shows no PNG). Failed on the machine: `cargo xtask mobile ios` —
+  `cargo check --target aarch64-apple-ios` stopped with `No space left on device` (the disk was at 100%,
+  122 MB free); no cache another loop uses was deleted. Not run: Android's half of `mobile` (no NDK).
+- **Files.** `crates/ui/src/{shell,lib}.rs`, `apps/sortlens-mobile/src/send.rs`,
+  `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11 phase 3's connect flow (discover, fingerprint, code, test, done) from the first-run
+  question and the Settings source section, then phase 4's mirror driver. The lease is released this tick.
+
 ## 2026-12-04 (two-hundred-and-twenty-second) — the phone's first run asks where the photos are
 
 - **Slice.** SL-J11 phase 3's onboarding question: a phone with no settings document asks where its

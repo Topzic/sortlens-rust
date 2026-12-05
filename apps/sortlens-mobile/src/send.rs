@@ -22,7 +22,7 @@ use sortlens_remote::client::{Client, ClientError, RemotePage, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
-use sortlens_ui::{RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
+use sortlens_ui::{LinkState, RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
 use crate::page_cache;
 use crate::pending;
@@ -193,6 +193,9 @@ pub struct DesktopLink {
     host: String,
     port: u16,
     token: Option<String>,
+    /// What the phone last learned about reaching the paired desktop (SL-J11.3's source chip): a
+    /// stored token names a computer, and only an answer says it is there.
+    link: LinkState,
     device: String,
     /// A random, non-secret id for this app installation, sent with a pairing so the server can
     /// revoke the token an earlier pairing from the same installation left behind.
@@ -264,6 +267,7 @@ impl DesktopLink {
             host: host.to_owned(),
             port,
             token: (!token.is_empty()).then(|| token.to_owned()),
+            link: if token.is_empty() { LinkState::Unpaired } else { LinkState::Paired },
             device: device.to_owned(),
             install: String::new(),
             pin: None,
@@ -422,6 +426,8 @@ impl DesktopLink {
             // for by a digest the desktop just did not present.
             self.pin = pin;
             self.last = None;
+            // The pairing's own answer is the first thing this phone knows about the computer.
+            self.link = LinkState::Reachable;
             // The pairing's own answer is now the truth about this address; the check's
             // sentence would only contradict it.
             self.check_last = None;
@@ -479,6 +485,11 @@ impl DesktopLink {
         let host = check.host.clone();
         let port = check.port;
         self.check = None;
+        // A test only speaks for the pairing when it asked the paired address: the section also
+        // tests addresses a person is still typing, and those say nothing about the stored link.
+        if self.token.is_some() && self.host == host && self.port == port {
+            self.link = if answer.is_ok() { LinkState::Reachable } else { LinkState::Away };
+        }
         // The address is a wire value, not a count: its digits stay the ones a person types,
         // whatever the interface's own digits are.
         let port = port.to_string();
@@ -606,6 +617,8 @@ impl DesktopLink {
         let query = (shelf.filter.clone(), shelf.sort);
         self.shelf = None;
         self.page_read = true;
+        // A transport answer is the fact the chip wants, even when the window is refused below.
+        let reached = answer.is_ok();
         let answer = match answer {
             Ok(page) if page.offset != asked => Err(format!("the desktop answered offset {} for a request at {asked}", page.offset)),
             other => other,
@@ -652,6 +665,7 @@ impl DesktopLink {
                 }
             }
         }
+        self.link = if reached { LinkState::Reachable } else { LinkState::Away };
         if answer.is_ok() {
             self.page_query = Some(query);
             // The desktop answered: a change the phone held while it was away may go now.
@@ -782,6 +796,7 @@ impl DesktopLink {
         self.host.clear();
         self.port = 0;
         self.token = None;
+        self.link = LinkState::Unpaired;
         self.device.clear();
         self.pin = None;
         self.last = None;
@@ -818,6 +833,7 @@ impl DesktopLink {
         let report = self.queue.as_ref().map(SendQueue::report).unwrap_or_default();
         SendSurface {
             paired: self.token.is_some(),
+            link: self.link,
             host: self.host.clone(),
             port: self.port,
             sending: report.running,
@@ -1128,8 +1144,13 @@ impl DesktopLink {
         let (id, kind, queued) = (annotation.id, annotation.kind.clone(), annotation.queued);
         self.annotation = None;
         let outcome = match answer {
-            Ok(()) => AnnotationOutcome::Stored,
+            Ok(()) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Stored
+            }
             Err(AnnotationFailure::Held(_)) => {
+                // The wire was asked and nothing answered, which is what the chip says.
+                self.link = LinkState::Away;
                 if queued {
                     self.restore_edit(id, kind.clone());
                 } else {
@@ -1137,7 +1158,11 @@ impl DesktopLink {
                 }
                 AnnotationOutcome::Held
             }
-            Err(AnnotationFailure::Refused(reason)) => AnnotationOutcome::Refused(reason),
+            // A refusal is the computer answering: it is there, and it said no.
+            Err(AnnotationFailure::Refused(reason)) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Refused(reason)
+            }
         };
         if outcome == AnnotationOutcome::Stored {
             if queued && self.edits.front().is_some_and(|edit| edit.id == id && edit.kind == kind) {
@@ -2284,6 +2309,75 @@ mod tests {
         assert!(link.page().is_none(), "no rows are invented");
         assert_eq!(link.page_error(), Some(error.as_str()));
         assert!(!link.reading_page(), "the read is over");
+    }
+
+    /// The source chip's connection state (SL-J11.3): a stored pairing is not an answer, the
+    /// surface says reachable only after the desktop answered a page, and away after a read
+    /// nothing answered. A health test aimed at another address does not speak for the pairing,
+    /// and forgetting the computer is the unpaired state the chip's words follow.
+    #[test]
+    fn the_surface_says_reachable_only_after_the_computer_answered() {
+        let answer = serde_json::json!({
+            "ok": true,
+            "result": { "total": 1, "offset": 0, "sort": "natural", "photos": [] }
+        });
+        let (addr, _request, server) = fake_api_server(answer);
+        let filter = sortlens_engine::Filter::default();
+        let sort = sortlens_engine::Sort::Natural;
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-state", DEVICE);
+        assert_eq!(link.surface().link, LinkState::Paired, "a stored token is not an answer");
+        link.read_page(0, 2, &filter, sort);
+        let mut landed = None;
+        for _ in 0..20_000 {
+            if let Some(result) = link.poll_page() {
+                landed = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(landed.expect("the read answers").is_ok(), "the fake desktop serves the page");
+        server.join().expect("the fake server finishes");
+        assert_eq!(link.surface().link, LinkState::Reachable, "an answered page is a verified answer");
+
+        // The same address with the listener gone: the pairing is unchanged, the answer is away.
+        let mut away = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-state", DEVICE);
+        away.read_page(0, 2, &filter, sort);
+        let mut refused = None;
+        for _ in 0..20_000 {
+            if let Some(result) = away.poll_page() {
+                refused = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(refused.expect("the read answers").is_err(), "a closed port is a refusal");
+        assert_eq!(away.surface().link, LinkState::Away, "a read nothing answered is away");
+
+        // A test of another address is no answer about the paired one.
+        let mut stranger = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-state", DEVICE);
+        stranger.test("127.0.0.1", 1, None);
+        let mut answered = None;
+        for _ in 0..20_000 {
+            if let Some(sentence) = stranger.poll_test() {
+                answered = Some(sentence);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(answered.expect("the test answers").contains("No answer"), "the closed port says so");
+        assert_eq!(
+            stranger.surface().link,
+            LinkState::Paired,
+            "another address says nothing about the paired one"
+        );
+
+        away.forget();
+        assert_eq!(
+            away.surface().link,
+            LinkState::Unpaired,
+            "forgetting the computer leaves nothing to name"
+        );
     }
 
     /// Thumbnails ride the paired wire one at a time and the link's cache is bounded: a browse

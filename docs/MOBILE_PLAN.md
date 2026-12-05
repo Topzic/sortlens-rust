@@ -3953,6 +3953,40 @@ PNG), and the next CI run is that gate's proof. Not run: the Android half of `ca
 machine). Next: SL-J11 phase 3's connect flow (`discover`, fingerprint, code, test, done) and the source chip with
 connection state, then phase 4's mirror driver.
 
+**Progress (2026-12-04, phase 3's source chip names the open library and what the phone knows).** The phone's
+canvas now carries the switcher the UX promised above the title: `library_source_chip` paints one line only in a
+mode that `reads_server` and only `on_phone` — a phone-only setup and every desktop width paint nothing, so the
+desktop layout and the existing phone goldens do not move. The label is `LibraryChoice::opened`'s word and, when that
+is the computer's, the phone's last answer: `SendSurface::link` is a new `LinkState { Unpaired, Paired, Reachable,
+Away }`, so a stored pairing with nothing asked this launch reads `My computer · not checked yet` rather than a
+reachable computer nobody heard from. With `Both` the chip is the switch — a tap emits
+`SetLibrarySource { mode: Both, active: other }`, and its hover and accesskit name say `Switch to …` — and with only
+the computer configured it opens Settings' Library source section (`Open Settings`), where the setup can change. The
+host (`apps/sortlens-mobile/src/send.rs`) fills the state from answers the wire already gives: `open` starts
+Unpaired/Paired; a successful pairing, an answered page, a stored write and a refused write are Reachable; a read
+nothing answered, a held write and a failed health test of the paired address are Away; a test of another address is
+no answer about the pairing, and `forget` is Unpaired. A pairing is never painted as a connection on its own: until
+SL-J11.4's sync asks the mirror, `not checked yet` is the honest line. Eight strings in all six catalogues
+(`{library} · {state}`, the four states, `Switch to {library}`, `Open Settings` and the accessible
+`Library source: {label}. {action}`); the chip is one Button in the accesskit tree, not a label beside a control.
+Red first: `the_phones_canvas_header_names_the_library_it_reads_and_switches_it` did not compile against the
+previous tree (no `SendSurface.link`, no `LinkState`); after the API existed its first painted run found no chip
+because the test had not reported the home-indicator inset `on_phone` asks for, and with `safe_bottom = 34.0` it
+walks Both/Phone → switch to Server, Server/Away → switch to Phone, Server-only → Settings, phone-only and desktop
+→ no chip. `the_surface_says_reachable_only_after_the_computer_answered` pins the host: Paired → an answered page
+Reachable → a closed port Away → another address leaves Paired → `forget` Unpaired. Files: `crates/ui/src/{shell,lib}.rs`,
+`apps/sortlens-mobile/src/send.rs`, the six catalogues, this section and `docs/ROADMAP.md`. Gates: `cargo test -p
+sortlens-ui --lib` (408), `cargo test -p sortlens-mobile --lib` (139), clippy on both with `--all-targets -- -D
+warnings`, `cargo xtask layers`, the full `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (exit 0, five goldens,
+the desktop Settings pair among them). Not passed here: `cargo xtask screenshots` — 24 of its 30 scenes fail on this
+Mac, whose renderer is not CI's lavapipe and is further from the committed frames than the harness's zero-failed-pixel
+tolerance; no baseline was written (`git status` shows no PNG), and the five `snapshot` goldens are unchanged, which
+is the evidence the desktop layout did not move. Failed on the machine: `cargo xtask mobile ios` — its
+`cargo check -p sortlens-mobile --target aarch64-apple-ios` stopped with `No space left on device` while the disk
+was at 100% (122 MB free); that is the machine, not the diff, and no cache another loop uses was deleted. Next: phase
+3's connect flow — the first-run question's computer rows and Settings' source section should lead through discover,
+fingerprint, code, test, done — then phase 4's mirror driver.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

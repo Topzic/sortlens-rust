@@ -492,6 +492,24 @@ pub struct DeviceRow {
     pub since: String,
 }
 
+/// What the phone last learned about reaching its paired computer (SL-J11.3's source chip).
+///
+/// A pairing is a stored token, not a live connection: `Paired` says a computer is set up and
+/// nothing has asked it anything this launch, so the chip can say "not checked yet" rather than
+/// paint the lie that the computer is there. `Reachable` and `Away` are answers the wire gave.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LinkState {
+    /// No computer is paired.
+    #[default]
+    Unpaired,
+    /// A computer is paired; nothing has asked it anything this launch.
+    Paired,
+    /// The computer answered the phone (a page, a health test, a pairing, a stored write).
+    Reachable,
+    /// The phone asked and the computer did not answer (a read, a test, a held write).
+    Away,
+}
+
 /// What the host knows about the phone's link to a paired desktop, fed every frame the Settings
 /// dialog is open (SL-J04/J05 from the app). The phone holds the token and drives the send queue;
 /// the shell only paints what it is told.
@@ -502,6 +520,8 @@ pub struct DeviceRow {
 pub struct SendSurface {
     /// A desktop is paired: the phone holds a token from a code the desktop printed.
     pub paired: bool,
+    /// What the phone last learned about reaching that desktop, for the phone's source chip.
+    pub link: LinkState,
     /// The host the link is bound to, as the person typed it (empty when unpaired).
     pub host: String,
     /// The port the link is bound to (0 when unpaired).
@@ -7919,6 +7939,9 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 keyboard(ui, state, engine, actions);
                 return;
             }
+            // The source chip rides above the title: a phone reading a computer names which library
+            // is open, and what the phone last knew about reaching it, before it names the view.
+            library_source_chip(ui, state, t, actions);
             // The view's name and the row of controls share one line, and the controls decide how much
             // room the name has. Laid out as a plain `horizontal`, the right block is handed whatever the
             // left block left over — and when that number ran small the right-to-left row was laid out
@@ -20499,6 +20522,59 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
             tl!("The computer’s library is a copy on this phone; it is empty until it has been synced."),
         );
     }
+}
+
+/// The phone's source chip (SL-J11.3): the canvas header names the library that is open and, when
+/// it is the computer's, the last thing the phone learned about reaching it.
+///
+/// With both configured the chip is the switch between the two; with only the computer configured
+/// it opens the Settings section that holds the setup. It never paints a computer as reachable on
+/// the strength of a stored token: a pairing with no answer this launch says "not checked yet",
+/// and a read nothing answered says "away". A phone-only setup and every desktop paint nothing.
+fn library_source_chip(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !on_phone(state) || !state.library_source.reads_server() {
+        return;
+    }
+    let active = state.library_source.opened(state.library_active);
+    let state_word = match (active, state.send.link) {
+        (LibraryChoice::Server, LinkState::Unpaired) => Some(tl!("not paired")),
+        (LibraryChoice::Server, LinkState::Paired) => Some(tl!("not checked yet")),
+        (LibraryChoice::Server, LinkState::Reachable) => Some(tl!("reachable")),
+        (LibraryChoice::Server, LinkState::Away) => Some(tl!("away")),
+        (LibraryChoice::Phone | LibraryChoice::Both, _) => None,
+    };
+    let label = match state_word {
+        Some(word) => crate::i18n::fmt("{library} · {state}", &[("library", active.word()), ("state", word)]),
+        None => active.word().to_owned(),
+    };
+    let other = match active {
+        LibraryChoice::Server => LibraryChoice::Phone,
+        LibraryChoice::Phone | LibraryChoice::Both => LibraryChoice::Server,
+    };
+    // Both is the only setup with somewhere to switch to; one source's chip is the way to the
+    // Settings section that holds the setup, where a second library is chosen.
+    let switch = state.library_source == LibraryChoice::Both;
+    let action = if switch {
+        crate::i18n::fmt("Switch to {library}", &[("library", other.word())])
+    } else {
+        tl!("Open Settings").to_owned()
+    };
+    let name = crate::i18n::fmt("Library source: {label}. {action}", &[("label", &label), ("action", &action)]);
+    ui.add_space(2.0);
+    let response = chip(ui, t, Some(crate::icons::Icon::Library), &label, false);
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, &name, false);
+    let response = response.on_hover_text(action.as_str());
+    if response.clicked() {
+        if switch {
+            actions.push(Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: other,
+            });
+        } else {
+            state.settings_open = true;
+        }
+    }
+    ui.add_space(6.0);
 }
 
 /// The first-run question (SL-J11.3): which library the whole shell should read.
@@ -37660,6 +37736,93 @@ mod tests {
                 active: LibraryChoice::Server,
             }),
             "a paired computer is a library the question can open: {actions:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.3's source chip: a phone that reads a computer names the library in the canvas
+    /// header, with what the phone last knew about reaching it, and holds the switch between the
+    /// two configured libraries. With one source the chip opens Settings instead; a phone-only
+    /// setup and a desktop paint nothing.
+    #[test]
+    fn the_phones_canvas_header_names_the_library_it_reads_and_switches_it() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-chip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.send.paired = true;
+        state.send.link = LinkState::Reachable;
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+
+        // Both configured, reading this phone: the chip names the phone, and the tap opens the
+        // computer without changing the mode.
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "This phone");
+        assert_eq!(chip.len(), 1, "one source chip names the open library: {chip:?}");
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Server,
+            }),
+            "the chip holds the switch: {actions:?}"
+        );
+
+        // Reading the computer while it is away: the chip says so, in one line, and the same tap
+        // comes back to this phone.
+        actions.clear();
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Away;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "My computer · away");
+        assert_eq!(chip.len(), 1, "the chip names the computer and its state: {chip:?}");
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Phone,
+            }),
+            "the same chip switches back: {actions:?}"
+        );
+
+        // One configured source is no switch: the chip opens the Settings section that holds the
+        // setup, where the second source is chosen.
+        actions.clear();
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Paired;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "My computer · not checked yet");
+        assert_eq!(chip.len(), 1, "a source with no answer yet says exactly that: {chip:?}");
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.settings_open, "the one-source chip opens Settings");
+        assert!(actions.is_empty(), "nothing changed the library by itself: {actions:?}");
+        state.settings_open = false;
+
+        // This phone alone is not a choice to show, and a desktop window has no second library.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            word_rects(&painted, "This phone").is_empty(),
+            "a phone-only setup paints no source chip"
+        );
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Reachable;
+        state.safe_bottom = 0.0;
+        let desktop = paint_shell(&ctx, vec2(1280.0, 800.0), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            word_rects(&desktop, "My computer · reachable").is_empty(),
+            "a desktop window paints no source chip"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

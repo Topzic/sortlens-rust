@@ -1317,3 +1317,11 @@
 	Where are your photos?	Ảnh của bạn ở đâu?
 	Sortlens can read this phone’s library, your computer’s, or both. You can change this later in Settings.	Sortlens có thể đọc thư viện của điện thoại này, thư viện trên máy tính của bạn, hoặc cả hai. Bạn có thể thay đổi sau trong Cài đặt.
 	Set up later	Thiết lập sau
+	{library} · {state}	{library} · {state}
+	not paired	chưa ghép nối
+	not checked yet	chưa kiểm tra
+	reachable	có phản hồi
+	away	không phản hồi
+	Switch to {library}	Chuyển sang {library}
+	Open Settings	Mở Cài đặt
+	Library source: {label}. {action}	Nguồn thư viện: {label}. {action}
