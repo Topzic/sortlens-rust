@@ -1382,6 +1382,13 @@ pub struct UiState {
     /// Whether the first-run connect page is up (SL-J11.3): the pairing form the source question
     /// leads to. Shell-only, and only a phone opens it.
     pub connect_open: bool,
+    /// When the computer's copy was last written, in seconds since the Unix epoch (SL-J11.4).
+    ///
+    /// The host reads it from the mirror file's own date — at launch, and again after every sync —
+    /// so the source chip and Settings say how old the copy is without asking the wire anything.
+    /// `None` is a phone that has never synced: the chip keeps `not checked yet` and Settings keeps
+    /// the sentence about a copy that is empty until it is.
+    pub library_synced: Option<i64>,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1955,6 +1962,7 @@ impl UiState {
             library_active: LibraryChoice::Phone,
             library_asked: true,
             connect_open: false,
+            library_synced: None,
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -20530,16 +20538,22 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
     } else if state.library_source.reads_server() {
         // The computer's library is read from the copy this phone keeps, so a mode that names it
         // must not read as a live connection — and the copy can be empty before its first sync.
-        info_note(
-            ui,
-            t,
-            tl!("The computer’s library is a copy on this phone; it is empty until it has been synced."),
-        );
+        // Once it has one, the note dates it (SL-J11.4) instead of describing an empty copy.
+        match state.library_synced {
+            Some(at) => info_note(ui, t, &crate::i18n::fmt("Last synced {age}", &[("age", &age_label(at))])),
+            None => info_note(
+                ui,
+                t,
+                tl!("The computer’s library is a copy on this phone; it is empty until it has been synced."),
+            ),
+        }
     }
 }
 
 /// The phone's source chip (SL-J11.3): the canvas header names the library that is open and, when
-/// it is the computer's, the last thing the phone learned about reaching it.
+/// it is the computer's, the last thing the phone learned about reaching it. Once the copy has been
+/// synced the chip dates it (SL-J11.4) — `synced 3 min ago` — because the age of the copy is the fact
+/// the person needs; a computer that is away still says so, and Settings carries the age there.
 ///
 /// With both configured the chip is the switch between the two; with only the computer configured
 /// it opens the Settings section that holds the setup. It never paints a computer as reachable on
@@ -20550,15 +20564,21 @@ fn library_source_chip(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &m
         return;
     }
     let active = state.library_source.opened(state.library_active);
+    // A copy with a sync behind it says when (SL-J11.4): the host reads the mirror file's own date,
+    // so the chip never claims a sync this phone has not made. A computer that is away outranks the
+    // date — that warning is about now — and Settings carries the copy's age in that state.
+    let synced = state
+        .library_synced
+        .map(|at| crate::i18n::fmt("synced {age}", &[("age", &age_label(at))]));
     let state_word = match (active, state.send.link) {
-        (LibraryChoice::Server, LinkState::Unpaired) => Some(tl!("not paired")),
-        (LibraryChoice::Server, LinkState::Paired) => Some(tl!("not checked yet")),
-        (LibraryChoice::Server, LinkState::Reachable) => Some(tl!("reachable")),
-        (LibraryChoice::Server, LinkState::Away) => Some(tl!("away")),
+        (LibraryChoice::Server, LinkState::Unpaired) => Some(tl!("not paired").to_owned()),
+        (LibraryChoice::Server, LinkState::Away) => Some(tl!("away").to_owned()),
+        (LibraryChoice::Server, LinkState::Reachable) => Some(synced.unwrap_or_else(|| tl!("reachable").to_owned())),
+        (LibraryChoice::Server, LinkState::Paired) => Some(synced.unwrap_or_else(|| tl!("not checked yet").to_owned())),
         (LibraryChoice::Phone | LibraryChoice::Both, _) => None,
     };
     let label = match state_word {
-        Some(word) => crate::i18n::fmt("{library} · {state}", &[("library", active.word()), ("state", word)]),
+        Some(word) => crate::i18n::fmt("{library} · {state}", &[("library", active.word()), ("state", word.as_str())]),
         None => active.word().to_owned(),
     };
     let other = match active {
@@ -38008,6 +38028,125 @@ mod tests {
             word_rects(&desktop, "My computer · reachable").is_empty(),
             "a desktop window paints no source chip"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.4's last-synced line: the source chip dates the computer's copy from the mirror file's
+    /// own date, so a phone that has synced says when, and one that has never synced keeps the honest
+    /// `not checked yet` rather than inventing a date. A computer that is away outranks the date — that
+    /// warning is about now — and Settings carries the copy's age in that state.
+    #[test]
+    fn the_source_chip_dates_the_computers_copy() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-synced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.send.paired = true;
+        state.send.link = LinkState::Paired;
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+
+        // A pairing with no sync behind it is no date to paint.
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "My computer · not checked yet").len(),
+            1,
+            "a phone that has never synced says exactly that"
+        );
+
+        // The host's reading of the mirror's date becomes the chip's words.
+        state.library_synced = Some(now - 180);
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "My computer · synced 3 min ago").len(),
+            1,
+            "the chip dates the copy it is reading"
+        );
+
+        // The computer answering this launch does not outrank the copy's own date.
+        state.send.link = LinkState::Reachable;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "My computer · synced 3 min ago").len(),
+            1,
+            "reachable does not replace the date the copy carries"
+        );
+
+        // A computer that is away is the state to say now; the age is Settings' line.
+        state.send.link = LinkState::Away;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(word_rects(&painted, "My computer · away").len(), 1, "away is the state now");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.4's last-synced line in Settings: the note under the source rows dates the computer's
+    /// copy once the phone has one, and keeps the sentence about an empty copy until then. The date is
+    /// the host's reading of the mirror's own file, so Settings never claims a sync the phone has not
+    /// made.
+    #[test]
+    fn the_source_note_dates_the_computers_copy_once_it_has_synced() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine_cell = std::cell::RefCell::new(Engine::open(&dir).expect("open"));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.settings_open = true;
+        state.narrow = true;
+        state.send.paired = true;
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let frame = |state: &mut UiState| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0))),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_page(ui, state, &tokens, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+
+        // Nothing synced yet: the copy is empty until it has been, and that is what the note says.
+        let painted = frame(&mut state);
+        assert!(
+            label_at(&painted, "empty until it has been synced").is_some(),
+            "an unsynced copy says so"
+        );
+        assert!(label_at(&painted, "Last synced").is_none(), "no sync is no date to paint");
+
+        // One sync: the note dates the copy, at the precision someone would say it out loud.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+        state.library_synced = Some(now - 180);
+        let painted = frame(&mut state);
+        assert!(label_at(&painted, "Last synced 3 min ago").is_some(), "the note dates the copy");
+        assert!(
+            label_at(&painted, "empty until it has been synced").is_none(),
+            "a copy with a sync behind it is not described as empty"
+        );
+
+        state.library_synced = Some(now - 7_200);
+        let painted = frame(&mut state);
+        assert!(label_at(&painted, "Last synced 2 h ago").is_some(), "an older sync reads in hours");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

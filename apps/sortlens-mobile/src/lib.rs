@@ -225,6 +225,10 @@ impl App {
         // The Backup page's way back: the folder the last verified restore replaced, named while it
         // is still on disk. A record naming a folder deleted in Files is no folder to reopen.
         ui.phone_rollback = rollback_name(&data_dir);
+        // The computer's copy dates itself (SL-J11.4): the source chip and Settings word the age of
+        // the copy this launch opened from the mirror file's own date, before the wire is asked
+        // anything — so a phone that has not reached the computer still says how old its copy is.
+        ui.library_synced = mirror::synced_at(&data_dir);
         // The trait handler runs outside a frame, so the context it should wake is kept where the
         // host's call can find it. The edge-back recognizer needs the same kind of door.
         appearance::remember(&cc.egui_ctx);
@@ -1337,6 +1341,9 @@ impl App {
                 Ok(synced) => {
                     let n = i18n::count(synced.photos as u64);
                     self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
+                    // The write dates the copy, and the chip and Settings read that date rather than
+                    // the sentence this frame raised (SL-J11.4).
+                    self.ui.library_synced = mirror::synced_at(&self.data_dir);
                 }
                 Err(error) => self.ui.notice(i18n::fmt(
                     "The computer’s library could not be synced: {error}",

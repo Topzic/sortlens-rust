@@ -39,6 +39,17 @@ pub fn last_synced(data_dir: &Path) -> Option<SystemTime> {
     std::fs::metadata(snapshot_path(data_dir)).ok()?.modified().ok()
 }
 
+/// When the mirror was last written, in the clock's own unit: seconds since the Unix epoch.
+///
+/// The shell paints an age, not a filesystem time, so the host reads this rather than formatting
+/// `last_synced` twice. A clock set before 1970 has no epoch answer and reads as no mirror yet,
+/// which is the same sentence a phone with no copy sees.
+#[must_use]
+pub fn synced_at(data_dir: &Path) -> Option<i64> {
+    let since = last_synced(data_dir)?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
+}
+
 /// Replace the mirror with the computer's `snapshot`.
 ///
 /// The snapshot is opened in memory before anything on disk is touched: a torn read or a schema
@@ -139,7 +150,7 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::{last_synced, snapshot_path, write};
+    use super::{last_synced, snapshot_path, synced_at, write};
     use crate::prefs::ActiveSource;
     use crate::sources::SourceManager;
 
@@ -222,6 +233,28 @@ mod tests {
         let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
         assert_eq!(failure, None);
         assert_eq!(photo(sources.engine()).rating, 2, "the second sync's state is what the phone reads");
+    }
+
+    /// The host paints an age, so the mirror answers with the clock's own unit: epoch seconds from the
+    /// file it just wrote. A phone with no mirror has no date to paint, and a second sync moves it on.
+    #[test]
+    fn the_mirror_dates_itself_in_epoch_seconds() {
+        let fixture = Fixture::new("phone-mirror-dated");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        let snapshot = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+
+        assert_eq!(synced_at(&data_dir), None, "a phone with no mirror has no date to paint");
+        write(&data_dir, &snapshot).expect("the snapshot becomes the mirror");
+        let at = synced_at(&data_dir).expect("the write dates the mirror");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .expect("the test runs after 1970");
+        assert!((now - at).abs() <= 5, "the date is the clock's own: wrote at {at}, now {now}");
     }
 
     /// A snapshot this build cannot open is refused before the folder is touched: the last

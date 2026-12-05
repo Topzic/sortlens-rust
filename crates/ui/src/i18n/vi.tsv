@@ -1328,3 +1328,5 @@
 	Connect your computer	Kết nối máy tính của bạn
 	Synced {n} photo(s) from the computer	Đã đồng bộ {n} ảnh từ máy tính
 	The computer’s library could not be synced: {error}	Không thể đồng bộ thư viện của máy tính: {error}
+	synced {age}	Đã đồng bộ {age}
+	Last synced {age}	Đồng bộ lần cuối {age}

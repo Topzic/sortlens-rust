@@ -4061,8 +4061,12 @@ the on-device Files/Documents round trip remains open.
     start the paired snapshot read, and `SourceManager::replace_mirror` swaps the open mirror (dropping
     its engine first) or writes it while this phone's library is open; a torn snapshot or one that would
     drop held changes reopens the last mirror. Three tests, red then green; two host strings in all six
-    catalogues. Still open: thumbnails and previews over the mirror, the `last synced` line and the
-    delta.
+    catalogues.
+    **Part landed 2026-12-05:** the `last synced` line — `mirror::synced_at` dates the copy in epoch seconds,
+    the host fills `UiState.library_synced` at launch and after every successful sync, the source chip reads
+    `My computer · synced 3 min ago` (`away` still outranks the date) and Settings' note reads
+    `Last synced …` once a copy exists. Three tests, red then green; two strings in all six catalogues. Still
+    open: lazy byte-budgeted thumbnails and previews over the mirror, and the delta when the wire has one.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

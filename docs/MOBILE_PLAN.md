@@ -4055,6 +4055,37 @@ warnings`, `cargo test -p sortlens-mobile --lib` (146), `cargo xtask layers`, fu
 `cargo xtask snapshot` and `cargo xtask mobile ios`. Next: SL-J11.4's `last synced` line and lazy
 byte-budgeted thumbnails and previews over the mirror, then the delta when the wire has one.
 
+**Progress (2026-12-05, the chip and Settings date the computer's copy).** SL-J11.4's `last synced` line: the
+copy the phone reads now says how old it is, from the mirror file's own date rather than a second record a
+write could forget. `mirror::synced_at` answers the snapshot's modification time in the clock's own unit —
+epoch seconds, so the shell never parses a filesystem time, and a clock set before 1970 reads as no mirror
+yet. The host reads it at launch and again after every `SourceManager::replace_mirror` that succeeded, and
+`UiState.library_synced` carries it to the shell, so a phone that has not reached the computer still says how
+old its copy is. The source chip says `My computer · synced 3 min ago` where it said `not checked yet` or
+`reachable`: the copy's age is the fact a person needs, and a pairing on its own has no date to paint.
+`away` still wins over the date — that warning is about now — and Settings carries the copy's age in that
+state. Settings' source note becomes `Last synced 3 min ago` once there is a copy, and keeps "The computer’s
+library is a copy on this phone; it is empty until it has been synced." until then, so an unsynced phone never
+reads a date it has not earned. Two strings in all six catalogues (`synced {age}`, `Last synced {age}`). Red
+first: with `UiState.library_synced` and `mirror::synced_at` absent the three new tests did not compile
+(E0609 on the field, E0432 on the function) and pass now —
+`the_source_chip_dates_the_computers_copy` (a pairing with no sync is still `not checked yet`, a dated copy
+reads `synced 3 min ago`, `reachable` does not replace the date, and `away` outranks it),
+`the_source_note_dates_the_computers_copy_once_it_has_synced` (the empty-copy sentence until a sync, then
+`Last synced 3 min ago` and `Last synced 2 h ago`) and `the_mirror_dates_itself_in_epoch_seconds` (no mirror
+is no date; one write dates it within the clock's second). Files: `crates/ui/src/shell.rs`, the six
+catalogues, `apps/sortlens-mobile/src/{lib,mirror}.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+Gates: `cargo fmt --all` clean, clippy on `sortlens-ui` and `sortlens-mobile` with
+`--all-targets -- -D warnings` (exit 0), the full `cargo xtask ci` (exit 0 — `cargo test -p sortlens-ui
+--lib` 411, `cargo test -p sortlens-mobile --lib` 147, `cargo xtask layers` and the rest of that run
+green), `cargo xtask snapshot` (exit 0, five goldens unchanged) and `cargo xtask mobile ios` (exit 0). Not
+passed here: `cargo xtask screenshots` — 24 of its 30 scenes fail on this Mac, whose renderer is not CI's
+lavapipe and is further from the committed frames than the harness's pixel tolerance; no baseline was
+written (`git status` shows no PNG). Not run: the Android half of `cargo xtask mobile` (no NDK on this
+machine).
+Next: SL-J11.4's lazy byte-budgeted thumbnails and previews over the mirror, then the delta when the wire has
+one.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

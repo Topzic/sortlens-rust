@@ -1329,3 +1329,5 @@
 	Connect your computer	コンピューターに接続
 	Synced {n} photo(s) from the computer	コンピュータから {n} 枚の写真を同期しました
 	The computer’s library could not be synced: {error}	コンピュータのライブラリを同期できませんでした: {error}
+	synced {age}	{age}に同期済み
+	Last synced {age}	最終同期 {age}

@@ -1328,3 +1328,5 @@
 	Connect your computer	連接你的電腦
 	Synced {n} photo(s) from the computer	已從電腦同步 {n} 張照片
 	The computer’s library could not be synced: {error}	無法同步電腦的圖庫：{error}
+	synced {age}	已於 {age}同步
+	Last synced {age}	上次同步 {age}

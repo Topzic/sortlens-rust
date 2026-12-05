@@ -12119,6 +12119,38 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11 phase 3's onboarding question (`Set up later` falls back to `Phone`), the connect
   flow's surfaces and the source chip with connection state, then phase 4's mirror driver.
 
+## 2026-12-05 (two-hundred-and-third) — the phone's chip dates the computer's copy
+
+- **Slice.** SL-J11.4's `last synced` line: the copy the shell reads now says how old it is, from the
+  mirror file's own date rather than a second record a write could forget.
+- **Store.** `apps/sortlens-mobile/src/mirror.rs` gains `synced_at`, the snapshot's own modification time
+  as epoch seconds — the unit the shell words an age from — with a clock set before 1970 reading as no
+  mirror yet.
+- **Host.** `App::new` fills `UiState.library_synced` before anything paints, and the `replace_mirror`
+  answer fills it again after every sync, so a launch that cannot reach the computer still dates the copy
+  it opened.
+- **Shell.** `crates/ui/src/shell.rs` puts that age in the source chip — `My computer · synced 3 min ago`
+  where it read `not checked yet`/`reachable`, with `away` still outranking the date — and in Settings'
+  source note (`Last synced …`), which keeps "empty until it has been synced" until there is a copy. Two
+  new rows in all six catalogues (`synced {age}`, `Last synced {age}`).
+- **Fail-then-pass.** With the field and the function absent the three new tests did not compile (E0609 on
+  `UiState.library_synced`, E0432 on `mirror::synced_at`) and pass now:
+  `the_source_chip_dates_the_computers_copy` (no sync is still `not checked yet`, a dated copy reads
+  `synced 3 min ago`, `reachable` does not replace the date, `away` outranks it),
+  `the_source_note_dates_the_computers_copy_once_it_has_synced` (the empty-copy sentence until a sync, then
+  `Last synced 3 min ago` and `Last synced 2 h ago`) and `the_mirror_dates_itself_in_epoch_seconds` (no
+  mirror is no date; one write dates it within the clock's second).
+- **Gates.** Full `cargo xtask ci` (exit 0; `sortlens-ui --lib` 411, `sortlens-mobile --lib` 147,
+  `cargo xtask layers` green); clippy on `sortlens-ui` and `sortlens-mobile` with
+  `--all-targets -- -D warnings`; `cargo xtask snapshot` (exit 0, five goldens unchanged);
+  `cargo xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` — 24 of 30 scenes fail on
+  this Mac, whose renderer is not CI's lavapipe; no baseline was written. Not run: the Android half of
+  `cargo xtask mobile` (no NDK on this machine).
+- **Files.** `crates/ui/src/shell.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`,
+  `apps/sortlens-mobile/src/{lib,mirror}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.4's lazy byte-budgeted thumbnails and previews over the mirror, then the delta when the
+  wire has one.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

@@ -1329,3 +1329,5 @@
 	Connect your computer	اتصل بجهاز الكمبيوتر
 	Synced {n} photo(s) from the computer	تمت مزامنة {n} صورة من الحاسوب
 	The computer’s library could not be synced: {error}	تعذّرت مزامنة مكتبة الحاسوب: {error}
+	synced {age}	تمت المزامنة {age}
+	Last synced {age}	آخر مزامنة {age}
