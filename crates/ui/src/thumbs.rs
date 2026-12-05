@@ -110,6 +110,8 @@ pub struct Thumbnails {
     /// Whether the pictures belong to another machine's library: there is no file here to decode,
     /// so a painted cell becomes an ask the host carries over the wire.
     remote: bool,
+    /// The largest tier the wire's picture route serves, for a remote library (SL-J11.4).
+    remote_max: u32,
     /// The cells asked for that have not been answered yet, oldest first.
     wanted: VecDeque<RemoteWant>,
     textures: HashMap<(u64, u32), TextureHandle>,
@@ -134,6 +136,7 @@ impl Thumbnails {
             service: Service::new(cache.clone(), 2),
             cache,
             remote: false,
+            remote_max: u32::MAX,
             wanted: VecDeque::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
@@ -156,9 +159,15 @@ impl Thumbnails {
     /// The folder is written and read back on the next launch: a tier that is on disk is decoded by
     /// the workers, off the frame, so the launch after a sync paints what the last one paid for
     /// without asking the wire again.
-    pub fn remote(cache_dir: PathBuf) -> Self {
+    ///
+    /// `wire_edge` is the largest edge that machine's picture route serves. The shell asks its own
+    /// 2000 px preview of every library; the route serves at most 1024, so the edge is the top tier
+    /// this cache can hold and a larger ask is the edge's picture rather than a refusal — or worse,
+    /// a 1024 file kept under a 2000 px name.
+    pub fn remote(cache_dir: PathBuf, wire_edge: u32) -> Self {
         let mut thumbs = Self::new(cache_dir);
         thumbs.remote = true;
+        thumbs.remote_max = wire_edge.max(1);
         thumbs
     }
 
@@ -172,6 +181,7 @@ impl Thumbnails {
             service: Service::with_capacity(cache.clone(), workers, capacity),
             cache,
             remote: false,
+            remote_max: u32::MAX,
             wanted: VecDeque::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
@@ -181,6 +191,16 @@ impl Thumbnails {
             histograms: HashMap::new(),
             read_back: HashMap::new(),
         }
+    }
+
+    /// The tier this cache can actually hold for a requested size.
+    ///
+    /// A local library decodes whatever it is asked for. The computer's picture route serves at
+    /// most its own largest edge, so a remote cache treats that edge as its top tier: the viewer's
+    /// 2000 px ask is the edge's picture, filed under the edge, rather than a file the folder names
+    /// 2000 while it holds 1024.
+    fn tier(&self, size: u32) -> u32 {
+        if self.remote { size.min(self.remote_max) } else { size }
     }
 
     /// Whether this cache holds another machine's library.
@@ -210,6 +230,7 @@ impl Thumbnails {
     /// Returns whether the folder took the copy. A folder that cannot be written still paints the
     /// picture — the answer is in hand, and dropping it would only make the cell ask again.
     pub fn put_remote(&mut self, ctx: &egui::Context, key: u64, size: u32, thumbnail: &sortlens_thumbs::Thumbnail) -> bool {
+        let size = self.tier(size);
         if !thumbnail.is_consistent() {
             return false;
         }
@@ -255,6 +276,7 @@ impl Thumbnails {
 
     /// The texture for a photo at a given size, requesting it if needed.
     pub fn get(&mut self, ctx: &egui::Context, photo: &Photo, size: u32) -> Option<&TextureHandle> {
+        let size = self.tier(size);
         let key = (photo.key, size);
         if self.textures.contains_key(&key) {
             return self.textures.get(&key);
@@ -299,6 +321,7 @@ impl Thumbnails {
     /// 128 tier the grid already made is in memory, and painting it scaled is the difference between a soft
     /// photograph and a "Loading preview…" line for a second.
     pub fn sharp_or_blur(&mut self, ctx: &egui::Context, photo: &Photo, size: u32) -> Option<(TextureHandle, u32)> {
+        let size = self.tier(size);
         if let Some(texture) = self.textures.get(&(photo.key, size)) {
             return Some((texture.clone(), size));
         }
@@ -350,6 +373,7 @@ impl Thumbnails {
     /// library-wide pass waits behind it. A refusal at the queue bound is not an error and need not be
     /// reported: the caller asks again when the photo is actually shown.
     pub fn prefetch(&mut self, photo: &Photo, size: u32) {
+        let size = self.tier(size);
         if self.textures.contains_key(&(photo.key, size)) || self.failed.contains_key(&photo.key) {
             return;
         }
@@ -695,7 +719,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         assert!(
             thumbs.get(&ctx, &photo, GRID_SIZE).is_none(),
             "nothing has arrived on the first frame"
@@ -728,7 +752,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sortlens-remote-bound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         let mut photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         for index in 0..600_u64 {
             photo.key = index + 1;
@@ -750,7 +774,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         let picture = sortlens_thumbs::Thumbnail {
             width: 2,
             height: 2,
@@ -794,7 +818,7 @@ mod tests {
             rgba: vec![40, 80, 120, 255, 40, 80, 120, 255, 40, 80, 120, 255, 40, 80, 120, 255],
         };
         // The first launch receives the picture and keeps it beside the mirror's catalogue.
-        let mut first = Thumbnails::remote(dir.join("cache"));
+        let mut first = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         assert!(
             first.put_remote(&ctx, photo.key, GRID_SIZE, &picture),
             "the copy reached the folder"
@@ -802,7 +826,7 @@ mod tests {
         drop(first);
 
         // The launch after it has the folder and no wire: the cell is painted from the kept copy.
-        let mut second = Thumbnails::remote(dir.join("cache"));
+        let mut second = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         assert!(
             second.get(&ctx, &photo, GRID_SIZE).is_none(),
             "the folder's copy is decoded off the frame, not read on it"
@@ -837,6 +861,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The viewer asks its own 2000 px tier of every library, but the computer's picture route
+    /// serves at most 1024. A remote cache is told that edge, so the ask becomes the largest picture
+    /// the wire can send — not a 2000 px request the route refuses, and not a 1024 file kept under a
+    /// 2000 px name for the next launch to trust.
+    #[test]
+    fn a_tier_above_the_wires_edge_is_asked_and_filed_at_the_edge() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-edge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), 1024);
+        assert!(thumbs.sharp_or_blur(&ctx, &photo, 2000).is_none(), "nothing has arrived yet");
+        assert_eq!(
+            thumbs.take_remote_wants(8),
+            vec![RemoteWant {
+                id: photo.id,
+                key: photo.key,
+                size: 1024
+            }],
+            "the wire is asked for the largest edge its route serves, not a tier it would refuse"
+        );
+        let picture = sortlens_thumbs::Thumbnail {
+            width: 2,
+            height: 2,
+            rgba: vec![90; 16],
+        };
+        assert!(thumbs.put_remote(&ctx, photo.key, 2000, &picture), "the answer reached the folder");
+        let (_texture, tier) = thumbs
+            .sharp_or_blur(&ctx, &photo, 2000)
+            .expect("the viewer paints the edge the computer sent");
+        assert_eq!(tier, 1024, "the viewer is told the tier it actually paints");
+        assert!(thumbs.take_remote_wants(8).is_empty(), "the answer is not asked for again");
+        let cache = sortlens_thumbs::Cache::new(dir.join("cache"));
+        assert!(cache.get(photo.key, 1024).is_some(), "the folder holds the edge");
+        assert!(
+            cache.get(photo.key, 2000).is_none(),
+            "and never claims pixels the route did not send"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A kept copy that no longer reads (a trim took it, or the file was damaged) asks the wire
     /// again instead of pinning a badge on a picture the computer would still send.
     #[test]
@@ -848,7 +913,7 @@ mod tests {
         let path = sortlens_thumbs::Cache::new(dir.join("cache")).path(photo.key, GRID_SIZE);
         std::fs::create_dir_all(path.parent().expect("a bucket folder")).expect("the bucket");
         std::fs::write(&path, b"not a picture").expect("the broken copy");
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         assert!(
             thumbs.get(&ctx, &photo, GRID_SIZE).is_none(),
             "nothing is painted from a broken copy"
@@ -882,7 +947,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         assert!(thumbs.histogram(&ctx, &photo).is_none(), "nothing has been measured yet");
         assert!(
             thumbs.histogram_pending(&photo),
@@ -914,7 +979,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         thumbs.remote_refused(photo.key);
         assert!(thumbs.histogram(&ctx, &photo).is_none(), "there are no pixels to count");
         assert!(
@@ -932,7 +997,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         thumbs.remote_refused(photo.key);
         assert!(
             thumbs.failure(photo.key).is_some(),
@@ -954,7 +1019,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let photo = photo_for(std::path::Path::new("/nowhere/the-computer/IMG_0001.jpg"));
         let ctx = egui::Context::default();
-        let mut thumbs = Thumbnails::remote(dir.join("cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
         let picture = sortlens_thumbs::Thumbnail {
             width: 2,
             height: 2,

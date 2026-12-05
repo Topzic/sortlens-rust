@@ -297,7 +297,7 @@ impl App {
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
-            mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir)),
+            mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir), send::PREVIEW_EDGE),
             mirror_grid: std::collections::HashMap::new(),
             mirror_focus: std::collections::HashMap::new(),
             mirror_kept: 0,

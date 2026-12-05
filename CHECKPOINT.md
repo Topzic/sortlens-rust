@@ -1,5 +1,36 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirtieth) — a preview above the wire's edge is asked and filed at the edge
+
+- **Slice.** SL-J11.4's last named item. The shell's viewer asks its 2000 px `PREVIEW_TIER` of every library,
+  but the computer's `/thumb` route serves at most 1024 (`THUMB_MAX_EDGE = sortlens_thumbs::DETAIL`, the
+  phone's `PREVIEW_EDGE`). The preview read already asked the wire at 1024, yet `land_wire_preview` filed the
+  answer under the size the cell asked for, so `Server/Cache/thumbs` kept a 1024 px picture under a 2000 px
+  name and the next launch's read-back trusted it as a tier the wire never sent. `Thumbnails::remote` now
+  takes the route's edge and clamps every ask and every answer to it: the `RemoteWant` the host carries is
+  1024, `put_remote` files at 1024, and `get`/`prefetch`/`sharp_or_blur` look up the edge, so the viewer's
+  2000 ask paints the edge's texture and reports the tier it actually holds. A local library still decodes
+  whatever it is asked for; the clamp is remote-only. The host passes `send::PREVIEW_EDGE`. No new string.
+- **Fail-then-pass.** Red first against the real previous build. With `tier` reduced to `size`,
+  `a_tier_above_the_wires_edge_is_asked_and_filed_at_the_edge` failed at `the wire is asked for the largest
+  edge its route serves, not a tier it would refuse`: left `[RemoteWant { id: PhotoId(1), key: 42, size:
+  2000 }]`, right `size: 1024`; it passes now, asking 1024, filing a 2000-sized answer at 1024, painting it at
+  1024, and proving the folder holds 1024 and not 2000. The `sortlens-ui` lib suite reads 422, from 421.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui -p sortlens-mobile
+  --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib` (422 passed); the full `cargo
+  xtask ci` (exit 0, its `xtask docs`, `layers`, `a11y`, `templates` and `workflows` gates included);
+  `cargo xtask snapshot` (exit 0, five published outputs unchanged) and `cargo xtask mobile ios` (exit 0).
+  Not passed: `cargo xtask screenshots` — 6 passed, 24 failed and 1 ignored on this Mac's renderer (the known
+  gap), and no baseline was written. Not run: the Android half of `cargo xtask mobile` (no NDK on this
+  machine).
+- **Files.** `crates/ui/src/{thumbs,shell}.rs`, `apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.5's write path: rate, flag, label, tag and collection through the allow-list and
+  `pending.rs`, then the staged cull sync and the server-side delete scope. The delta waits on a change feed
+  the wire does not have, so the launch/switch snapshot is SL-J11.4's sync.
+
+# Checkpoint
+
 ## 2026-12-05 (two-hundred-and-twenty-ninth) — the mirror's kept picture is read back on the launch after it was paid for
 
 - **Slice.** SL-J11.4's read-back: the computer's every picture was filed into `Server/Cache/thumbs`, but the shell

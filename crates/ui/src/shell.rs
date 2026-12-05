@@ -46745,7 +46745,7 @@ mod tests {
         crate::icons::install(&ctx);
 
         // The computer's cache: it holds no files of this phone's, so every tier comes over the wire.
-        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"));
+        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"), crate::thumbs::DETAIL_SIZE);
         let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
         state.safe_bottom = 34.0;
         state.selection.replace(photo.id);

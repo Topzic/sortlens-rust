@@ -4055,7 +4055,7 @@ the on-device Files/Documents round trip remains open.
     the person. The code half of this row is complete; the screenshot baseline is the only named item left,
     and this Mac's renderer fails 24 of 30 scenes and writes no PNG, so CI's committed frames remain that
     gate. Next: SL-J11.4's mirror driver.
-  - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
+  - [x] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
     **Part landed 2026-12-05:** the trigger and driver — a launch and a switch to the computer's source
     start the paired snapshot read, and `SourceManager::replace_mirror` swaps the open mirror (dropping
@@ -4080,7 +4080,13 @@ the on-device Files/Documents round trip remains open.
     (one stat on the frame, the read off it), so the launch after a sync paints what the last one paid for and keeps
     its histogram, and only a tier the folder does not hold is asked of the wire; a kept copy that no longer reads
     is deleted and re-asked instead of becoming a badge. Two tests red then green; no new string. Still open: the
-    delta when the wire has one and a tier above the route's own edge.
+    delta when the wire has one.
+    **Landed 2026-12-05:** the wire's own edge — a remote cache is told the largest edge the paired route serves
+    (`sortlens_thumbs::DETAIL`, the server's `THUMB_MAX_EDGE` and the phone's `PREVIEW_EDGE`), so the viewer's
+    2000 px ask becomes the route's 1024 and both the ask and the answer are filed at 1024; `put_remote` clamps
+    too, so the folder never keeps a smaller picture under a larger name. One test, red then green; no new string.
+    The read path is complete for the wire as it exists: a delta needs a change feed the server does not have,
+    so the launch/switch snapshot is the sync.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

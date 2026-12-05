@@ -3581,14 +3581,17 @@ this doc and `docs/ROADMAP.md`.
 ## Library sources (SL-J11)
 
 **Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
-2026-12-04, and phase 2's model, settings and host manager are done: the shell opens the catalog the
+2026-12-04, phase 2's model, settings and host manager are done — the shell opens the catalog the
 active source names at launch, and a swap opens the target before adopting it without writing the
-catalog it leaves. The switcher itself is phase 3. The phone can already *open* the paired desktop's
-library on a screen of its own, but the shell around that screen — the grid, Search, Albums,
-collections, keywords, cull, stats and the viewer — reads only the catalog the host opened, and
-nothing fills that catalog from the desktop until phase 4. SL-J11 is the work that makes the whole
-shell run on either library, chosen in onboarding and switchable later, with `Both` meaning both
-configured and one active at a time (product decision 2 above: never silently merge identities).
+catalog it leaves — and phase 3's code is complete: first run asks where the photos are, Settings and
+the chip switch, and the connect flow pairs. Phase 3 is not ticked because its screenshot baseline
+still has no frame from this Mac (24 of 31 scenes, the known renderer gap). Phase 4's read path landed
+2026-12-05: a launch or a switch fills `Server/Library` from the paired snapshot, the copy is dated by
+its own file, the computer's cells and the viewer read the wire and are kept in `Server/Cache/thumbs`
+within a byte budget, the launch after that reads the kept files back instead of asking again, and a
+tier above the route's own edge is asked and filed at the edge. The whole shell therefore reads either
+library today; the writes (rate, flag, label, tag, collection, staged cull) are phase 5. `Both` means
+both configured, one active at a time (product decision 2 above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -3687,7 +3690,16 @@ is not a root and must not be scanned, watched or imported from.
   `Server/Library/snapshot.json` through a temporary file and a rename, clears the old log and reopens
   the folder as the catalog the Server source already opens. A mirror whose log holds local operations is
   refused rather than silently replaced, so a sync cannot drop a change the computer has not answered
-  for. The trigger and background driver, thumbnails, previews and the `last synced` label remain.
+  for.
+  **Done 2026-12-05:** the trigger is a launch or a switch to the computer's source, and
+  `SourceManager::replace_mirror` swaps or writes the mirror without touching the other library; the
+  copy is dated by `mirror::synced_at` in epoch seconds and the chip and Settings say `Last synced …`;
+  the computer's cells and viewer read the paired wire and are kept in `Server/Cache/thumbs` under
+  `Cache::enforce_budget`; a kept tier is decoded back on the next launch (a damaged copy is re-asked);
+  and a remote cache is told the route's largest edge, so the viewer's 2000 px ask is the 1024 the wire
+  serves, filed under 1024. The delta is not a slice until the wire grows a change feed the server does
+  not have; the launch/switch snapshot is the sync this phase specified. Evidence in the progress notes
+  below.
 - **5 — Server write path.** Rate, flag, label, tag and collection through the allow-list and
   `pending.rs`, optimistic apply, reconcile on `StaleRevision`; staged cull syncing; the server-side
   delete scope behind its own confirmation, audit entry and undo receipt.
@@ -4199,6 +4211,33 @@ five published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run he
 paints no mirror library, so no frame this slice changed is in it. Not run: the Android half of
 `cargo xtask mobile`, this machine having no NDK. Next: the delta when the wire has one, and a tier above the
 route's own edge, then the rest of SL-J11.5's write path.
+
+**Progress (2026-12-05, a preview above the wire's edge is asked and filed at the edge).** SL-J11.4's
+last named item: the shell's viewer asks `PREVIEW_TIER` (2000) of every library, but the computer's
+`/thumb` route serves at most 1024 (`THUMB_MAX_EDGE = sortlens_thumbs::DETAIL`), which is also the phone's
+`PREVIEW_EDGE`. The preview read already asked the wire at 1024, but the answer was filed under the size
+the cell asked for, so the mirror's folder kept a 1024 px picture under a 2000 px name and the next
+launch read it back as a tier the wire never sent. `Thumbnails::remote` now takes that edge and clamps
+every ask and every answer to it: the want the host carries is `size: 1024`, `put_remote` files the
+answer at 1024, and the viewer's 2000 ask is painted from the edge's texture with the tier it actually
+holds, so a second ask finds it instead of asking the wire again. A local library still decodes whatever
+it is asked for — the clamp is remote-only. The host passes `send::PREVIEW_EDGE`, the same
+`sortlens_thumbs::DETAIL` the server's route bounds itself by, so one constant remains the wire's edge.
+No new string. Fail-then-pass: with the clamp reduced to `size`,
+`a_tier_above_the_wires_edge_is_asked_and_filed_at_the_edge` failed at `the wire is asked for the
+largest edge its route serves, not a tier it would refuse` (left `RemoteWant { id: PhotoId(1), key: 42,
+size: 2000 }`, right `size: 1024`) and passes now — it asks 1024, files a 2000-sized answer at 1024, paints
+it at 1024, and proves the folder holds 1024 and not 2000. The `sortlens-ui` lib suite reads 422, from 421.
+Files: `crates/ui/src/{thumbs,shell}.rs`, `apps/sortlens-mobile/src/lib.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy
+`-p sortlens-ui -p sortlens-mobile --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui
+--lib` (422); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`, `a11y`, `templates` and
+`workflows` gates included); `cargo xtask snapshot` (exit 0, five published outputs unchanged); `cargo
+xtask mobile ios` (exit 0). Not passed here: `cargo xtask screenshots` — 6 passed, 24 failed and 1 ignored
+on this Mac's renderer, the long-recorded gap, and no baseline was written. Not run: the Android half of
+`cargo xtask mobile`, this machine having no NDK. Next: SL-J11.5's write path (rate, flag, label, tag,
+collection through the allow-list and `pending.rs`); the delta waits on a change feed the wire does not
+have, so the launch/switch snapshot is SL-J11.4's sync.
 
 ## Next slice and execution rules
 
