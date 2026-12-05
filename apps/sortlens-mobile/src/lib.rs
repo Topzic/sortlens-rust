@@ -34,7 +34,7 @@ use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
 use sortlens_ui::{Action, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
 
-use crate::prefs::PhonePrefs;
+use crate::prefs::{ActiveSource, LibrarySource, PhonePrefs};
 use crate::send::DesktopLink;
 use crate::sources::SourceManager;
 
@@ -190,6 +190,23 @@ fn rescan_roots(watch: &mut places::FolderWatch, roots: Vec<PathBuf>) -> Vec<Pat
     watch.changed(roots)
 }
 
+/// Whether an action belongs to the phone's own catalog rather than a mirror (SL-J11.3). Scanning,
+/// adding folders, backup and restore all name local files the mirror does not own; while the paired
+/// desktop's catalog is open the host answers them with a sentence instead of writing the mirror.
+fn phone_library_only(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::PickFolder
+            | Action::Rescan(_)
+            | Action::RemoveRoot(_)
+            | Action::Backup
+            | Action::BackupNow
+            | Action::RestoreBackup
+            | Action::RestoreBackupNow
+            | Action::ReopenRollbackLibrary
+    )
+}
+
 impl App {
     /// Open the library and the settings under `data_dir` and style the context. The shell's own
     /// title inset is zero: a phone has no traffic lights to clear.
@@ -254,6 +271,10 @@ impl App {
         // phone's previous server token; a file from an older build mints it once, here.
         let install = prefs::ensure_install(&mut store);
         let own_folders = places::FolderWatch::open(places::photo_roots(), places::folder_stamps(&data_dir));
+        // Settings' Library source row paints what the host is acting on: the library just opened
+        // and the mode the migrated document asks for, so the first frame already agrees.
+        ui.library_source = sources.active().id().to_owned();
+        ui.library_source_mode = store.get().library_source().id().to_owned();
         Self {
             sources,
             ui,
@@ -826,6 +847,15 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        // A mirror is not a local library (SL-J11.3): scanning it, adding a folder to it, backing it
+        // up or restoring over it would write files the desktop owns. Those actions answer with the
+        // way back instead, so a phone reading the desktop never treats its mirror as a root.
+        if self.sources.active() == ActiveSource::Server && phone_library_only(&action) {
+            self.ui.notice(i18n::tr(
+                "Scanning, backup and restore use this phone’s library; choose it in Settings → Library source",
+            ));
+            return;
+        }
         // Every appearance or order choice is written to the document before it is shown, so the
         // next launch opens the way this one ended: the OS may end the process at any moment, and
         // `tick` is what saves on a debounce (the desktop's own rule).
@@ -935,9 +965,22 @@ impl App {
             Action::SendForget => {
                 self.link.forget();
                 self.save_link();
+                // Forgetting the desktop forgets the library it offered (SL-J11.3): the mode no
+                // longer names a catalog that can be read, so the question is asked again rather
+                // than answered with this phone's and the desktop's both.
+                self.forget_server_library();
                 self.ui
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
+            // Settings → Library source (SL-J11.3): the whole shell moves to the other library,
+            // or says why it cannot. A mode is chosen outright; in `Both`, the row beneath picks
+            // which of the two is open. The target is opened before it is adopted, so a refusal
+            // leaves the library on screen and its recorded choice exactly as they were.
+            Action::SetLibraryPhoneOnly => self.choose_library(LibrarySource::Phone),
+            Action::SetLibraryDesktopOnly => self.choose_library(LibrarySource::Server),
+            Action::SetLibraryBoth => self.choose_library(LibrarySource::Both),
+            Action::UsePhoneLibrary => self.use_library(ActiveSource::Phone),
+            Action::UseServerLibrary => self.use_library(ActiveSource::Server),
             Action::Backup => self.ui.phone_backup = true,
             Action::BackupNow => self.back_up_library(),
             Action::RestoreBackupNow => self.restore_library(),
@@ -967,6 +1010,10 @@ impl App {
                 self.ui.recent_searches.clear();
                 self.ui.phone_columns = None;
                 self.ui.send = self.link.surface();
+                // The pairing went with it, so the choice that named it did too: the shell says so
+                // now rather than after a restart, and a phone that was reading the mirror comes
+                // back to its own library, which is the only one the cleared file can open.
+                self.forget_server_library();
                 self.ui.settings_open = false;
                 self.ui.notice(i18n::tr("Cleared this phone’s caches and saved choices"));
             }
@@ -1211,6 +1258,116 @@ impl App {
         });
     }
 
+    /// Say which library the shell reads and which the settings document asks for (SL-J11.3), so
+    /// Settings' Library source row paints the answer the host is acting on rather than a guess.
+    ///
+    /// The document is asked, not the manager: the pairing can be forgotten by Settings' own
+    /// Remove without the library changing, and what a mode is allowed to offer is the file's
+    /// answer — a phone whose choice named a desktop it no longer records offers only its own.
+    fn sync_library_source(&mut self) {
+        self.ui.library_source = self.sources.active().id().to_owned();
+        self.ui.library_source_mode = self.store.get().library_source().id().to_owned();
+    }
+
+    /// Forget the desktop's library with the desktop itself (SL-J11.3): the choice that named it
+    /// goes, and a phone reading it comes back to its own library, which is always open-able.
+    ///
+    /// A phone already set up for its own library keeps that answer: forgetting the pairing does
+    /// not ask the question again.
+    fn forget_server_library(&mut self) {
+        prefs::forget_server(&mut self.store);
+        if self.sources.active() == ActiveSource::Server {
+            // The pair is already gone, so the link can no longer read it; the note says the way
+            // back rather than leaving a person on a library with no photographs in it.
+            if self.sources.switch(ActiveSource::Phone).is_ok() {
+                self.ui.notice(i18n::tr(
+                    "The desktop is forgotten, so the shell is reading this phone’s library again",
+                ));
+            }
+        }
+        self.sync_library_source();
+    }
+
+    /// Set up the whole library choice from Settings → Library source (SL-J11.3).
+    ///
+    /// Each mode names the library (or libraries) this phone reads from now on. Two of them read
+    /// the desktop, so both need the pairing the section has already required of the row before it
+    /// could be tapped; a mode that does, and whose catalog opens, is the person's answer and is
+    /// written down with the library it argues for. `Both` keeps the library already on screen, so
+    /// choosing it never swaps a catalog nobody asked to leave; a target that could not be opened
+    /// leaves the open library, its mode and the file exactly as they were.
+    fn choose_library(&mut self, mode: LibrarySource) {
+        if mode != LibrarySource::Both && !self.store.get().desktop.paired() {
+            self.sync_library_source();
+            return;
+        }
+        let target = match mode {
+            LibrarySource::Phone => ActiveSource::Phone,
+            LibrarySource::Server => ActiveSource::Server,
+            LibrarySource::Both => match self.sources.active() {
+                ActiveSource::Phone => ActiveSource::Phone,
+                ActiveSource::Server => ActiveSource::Server,
+            },
+        };
+        match self.sources.switch(target) {
+            Ok(_) => {
+                self.store.update(|prefs| {
+                    prefs.sources.library = mode.id().to_owned();
+                    prefs.sources.active = target.id().to_owned();
+                });
+                self.sync_library_source();
+            }
+            Err(error) => {
+                self.ui
+                    .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
+                self.sync_library_source();
+            }
+        }
+    }
+
+    /// Read the other library in a `Both` setup (SL-J11.3): this phone's, or the paired desktop's
+    /// mirror.
+    ///
+    /// The swap opens the target first and nothing is written to the document until it has landed,
+    /// so a mirror that cannot be opened leaves the library on screen, its recorded choice and the
+    /// page the person was on exactly as they were. A mode that offers only one library cannot be
+    /// left by this tap either: the row is disabled in Settings, and the host does not honour a
+    /// swap the file's own answer forbids.
+    fn use_library(&mut self, target: ActiveSource) {
+        let saved = self.store.get().clone();
+        let mode = saved.library_source();
+        let offers = match target {
+            ActiveSource::Phone => mode.reads_phone(),
+            ActiveSource::Server => mode.reads_server() && saved.desktop.paired(),
+        };
+        if !offers {
+            self.sync_library_source();
+            return;
+        }
+        match self.sources.switch(target) {
+            Ok(report) => {
+                // `Both` keeps the mode and moves the active id; a mode that reads one library is
+                // the same library it already offers, so nothing in the document changes there.
+                prefs::remember_source(&mut self.store, report.to);
+                self.sync_library_source();
+                if report.reopened {
+                    let sentence = match report.to {
+                        ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
+                        ActiveSource::Server => i18n::tr("Reading the desktop’s library; it is re-read on each launch, not followed live"),
+                    };
+                    self.ui.notice(sentence);
+                }
+            }
+            Err(error) => {
+                // The target is opened before it is adopted, so the open library is untouched; the
+                // sentence names the folder the engine could not read, the way a launch's does.
+                self.ui
+                    .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
+                self.sync_library_source();
+            }
+        }
+    }
+
     /// The link's own answers between frames: a pairing that landed (its token is kept on the
     /// device, its reason is said), a finished run (its remove decisions handed to the library's
     /// audited delete path), and the surface the Settings section paints.
@@ -1333,10 +1490,35 @@ mod tests {
     use egui::{Rect, SafeAreaInsets, epaint::MarginF32, pos2, vec2};
     use sortlens_engine::{Engine, Filter};
     use sortlens_testkit::Fixture;
-    use sortlens_ui::i18n;
+    use sortlens_ui::{Action, i18n};
 
-    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, places, rescan_roots, safe_bands};
+    use super::{PageNotice, content_rect, forget_previous_containers, page_notice, phone_library_only, places, rescan_roots, safe_bands};
 
+    /// A mirror is not a root (SL-J11.3): the actions that scan, add, back up or restore local files
+    /// are kept off the desktop's catalog, while the library choice itself still reaches the host.
+    #[test]
+    fn the_phone_only_library_actions_never_apply_to_the_mirror() {
+        for (name, action) in [
+            ("adding a folder", Action::PickFolder),
+            ("scanning", Action::Rescan("/photos".into())),
+            ("removing a root", Action::RemoveRoot("/photos".into())),
+            ("opening backup", Action::Backup),
+            ("writing a backup", Action::BackupNow),
+            ("opening a restore", Action::RestoreBackup),
+            ("restoring", Action::RestoreBackupNow),
+            ("reopening the rollback", Action::ReopenRollbackLibrary),
+        ] {
+            assert!(phone_library_only(&action), "{name} needs this phone's library");
+        }
+        for (name, action) in [
+            ("choosing this phone", Action::SetLibraryPhoneOnly),
+            ("choosing the desktop", Action::SetLibraryDesktopOnly),
+            ("reading this phone", Action::UsePhoneLibrary),
+            ("reading the desktop", Action::UseServerLibrary),
+        ] {
+            assert!(!phone_library_only(&action), "{name} is the way back, not a local write");
+        }
+    }
     /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
     /// window is the whole screen, but nothing readable may be painted in the bands iOS reserves.
     #[test]

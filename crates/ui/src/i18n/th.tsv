@@ -1308,3 +1308,18 @@
 	No restore has replaced this library yet	ยังไม่มีการกู้คืนใดแทนที่คลังภาพนี้
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	เปิด {folder} อีกครั้งแล้ว — โฟลเดอร์นั้นเป็นคลังภาพที่เปิดอยู่แล้ว และ {previous} ถูกเก็บไว้เป็นโฟลเดอร์ย้อนกลับ
 	No rollback folder is recorded; a restore that replaces this library records one	ยังไม่ได้บันทึกโฟลเดอร์ย้อนกลับ การกู้คืนที่แทนที่คลังภาพนี้จะบันทึกไว้
+	Library source	แหล่งที่มาของไลบรารี
+	This phone only	เฉพาะโทรศัพท์เครื่องนี้
+	Desktop only	เฉพาะเดสก์ท็อป
+	Both libraries	ไลบรารีทั้งสอง
+	Reading from	อ่านจาก
+	Reads and culls stay on this phone	การดูและการคัดเลือกอยู่ในโทรศัพท์เครื่องนี้
+	The paired desktop's library, mirrored to this phone	ไลบรารีของเดสก์ท็อปที่จับคู่ไว้ ซึ่งสำเนามายังโทรศัพท์เครื่องนี้
+	Keeps both libraries and reads the one chosen below	เก็บไลบรารีทั้งสองไว้และอ่านไลบรารีที่เลือกด้านล่าง
+	The photographs this phone holds; reads and culls stay on this phone	รูปถ่ายที่โทรศัพท์เครื่องนี้เก็บไว้ การดูและการคัดเลือกอยู่ในเครื่องนี้
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line} สำเนานี้จะอ่านเดสก์ท็อปใหม่ทุกครั้งที่เปิดแอป ไม่ได้ติดตามการเปลี่ยนแปลงแบบทันที
+	The desktop is forgotten, so the shell is reading this phone’s library again	ลืมเดสก์ท็อปแล้ว แอปจึงอ่านไลบรารีของโทรศัพท์เครื่องนี้อีกครั้ง
+	Reading this phone’s library	กำลังอ่านไลบรารีของโทรศัพท์เครื่องนี้
+	Reading the desktop’s library; it is re-read on each launch, not followed live	กำลังอ่านไลบรารีของเดสก์ท็อป จะอ่านใหม่ทุกครั้งที่เปิดแอป ไม่ได้ติดตามการเปลี่ยนแปลงแบบทันที
+	The library source is the phone app's; this desktop reads the folder its window shows	แหล่งที่มาของไลบรารีเป็นของการตั้งค่าแอป iPhone ส่วนเดสก์ท็อปอ่านโฟลเดอร์ที่หน้าต่างแสดงอยู่
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	การสแกน การสำรองข้อมูล และการกู้คืนใช้ไลบรารีของโทรศัพท์เครื่องนี้ เลือกได้ในตั้งค่า → แหล่งที่มาของไลบรารี

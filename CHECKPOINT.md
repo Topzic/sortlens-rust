@@ -1,5 +1,47 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twenty-first) — the phone's Settings choose the library the whole shell reads
+
+- **Slice.** SL-J11.3's Settings → Library source: the one place a phone changes which library the whole
+  shell runs on. Phase 2's `SourceManager` could swap catalogs, but nothing asked the person.
+- **What shipped.** Three modes — `This phone only`, `Desktop only`, `Both libraries` — write the
+  settings document's `library`; under `Both`, a second pair of radios picks the catalog read now, and
+  the section names the paired computer and says the mirror is re-read on each launch rather than
+  followed live. Without a pairing the desktop's two rows are disabled with `Pair with the desktop
+  first`, and a host that has not said the mode leaves every row disabled rather than guessing. Five
+  actions reach the host, whose `choose_library`/`use_library` call `SourceManager::switch` **before**
+  writing `prefs.sources.library`/`active`, so a refusal leaves the engine, the open library and the
+  document as they were; `Both` keeps the library on screen instead of swapping a catalog nobody asked
+  to leave. Forget desktop and Clear local data also forget the mode that named it and bring a phone
+  reading the mirror back to its own library. Scanning, adding a folder, backup and restore are refused
+  while the mirror is open, with a sentence pointing back to this phone's library, so the desktop's
+  catalog is never treated as a local root. The section paints only at phone width, so the desktop
+  dialog is untouched; the desktop host answers the five phone actions with its own sentence instead of
+  dropping them. Fifteen new strings have rows in all six catalogues.
+- **Fail-then-pass.** The four Settings tests (`the_phone_settings_choose_the_library_the_shell_reads`,
+  `both_libraries_name_which_one_is_being_read`,
+  `a_phone_set_up_for_the_desktop_can_choose_its_own_library_again`,
+  `an_unpaired_phone_cannot_choose_the_desktop_and_a_desktop_has_no_such_choice`), the prefs test and
+  `the_phone_only_library_actions_never_apply_to_the_mirror` name `library_source`/`library_source_mode`,
+  the five variants, `remember_source`/`forget_server` and the guard, none of which the previous build
+  has, so it cannot compile them; the Settings tests drive real taps through the dialog and read the
+  painted frame (which dot is ticked, the rows' order, the disabled unpaired rows, the `Both` second
+  question, and the exact action each tap asks for).
+- **Gates.** `cargo test -p sortlens-ui --lib` (409), `cargo test -p sortlens-mobile --lib` (137),
+  clippy for `sortlens-ui`, `sortlens-mobile` and the workspace with `--all-targets -- -D warnings`,
+  `cargo fmt --all -- --check`, `cargo xtask layers`, `cargo xtask ci`, `cargo xtask snapshot` (every
+  published output unchanged) and `cargo xtask mobile ios`. Not run: the Android half of `mobile` (no
+  NDK). `cargo xtask screenshots` fails here for the known Mac font gap — 22 scenes report diff pixels
+  and `craft-keymap`'s editor panics on `⇧` (no craft-faces symbols font), which the repository's
+  checkpoint notes already record; none of those scenes paints the phone Settings, and no golden moved.
+- **Files.** `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`,
+  `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens/src/main.rs`, the six `crates/ui/src/i18n/*.tsv`
+  catalogues, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md` and this file.
+- **Next.** The rest of SL-J11 phase 3: the first-run where-are-your-photos question (with `Set up
+  later` falling back to Phone), the connect flow that ends in a pairing, and the header source chip
+  with connection state; then phase 4's mirror sync, which is what makes the desktop library hold
+  any photographs.
+
 ## 2026-12-04 (two-hundred-and-twentieth) — the shell opens the library the settings name
 
 - **Slice.** SL-J11.2's last piece, the host `SourceManager`: open the active source's catalog at

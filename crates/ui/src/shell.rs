@@ -422,6 +422,24 @@ pub enum Action {
     /// Open one photograph of the paired desktop's library. The shell asks the host for the preview
     /// at the viewer's edge; the host opens the phone's viewer onto it rather than a local file.
     OpenRemotePhoto(u64),
+    /// Set this phone's own library as the whole choice, in Settings → Library source (SL-J11.3).
+    /// The host opens that catalog before adopting it and records `phone`; the shell paints nothing
+    /// of its own between the tap and the answer.
+    SetLibraryPhoneOnly,
+    /// Set the paired desktop's mirror as the whole choice, in Settings → Library source (SL-J11.3).
+    /// The host reads the desktop's library instead, or says why it could not.
+    SetLibraryDesktopOnly,
+    /// Keep both libraries configured and choose between them, in Settings → Library source
+    /// (SL-J11.3). `Both` opens the library already on screen; the row beneath picks the other.
+    SetLibraryBoth,
+    /// Read this phone's own library in a `Both` setup after the person chose it in Settings →
+    /// Library source (SL-J11.3). The host opens that catalog and adopts it; the shell paints
+    /// nothing of its own.
+    UsePhoneLibrary,
+    /// Read the paired desktop's mirrored library in a `Both` setup after the person chose it in
+    /// Settings → Library source (SL-J11.3). The host opens the mirror and adopts it, or says why
+    /// it could not.
+    UseServerLibrary,
     /// Store the stars of the photograph the remote viewer has open, through the paired token's
     /// `annotate` scope. The viewer paints the desktop's answer, never the tap: a refusal leaves
     /// the row as the desktop still holds it (M9's first rung).
@@ -1762,6 +1780,16 @@ pub struct UiState {
     /// label and keywords are set, as one overflow rather than a strip of controls that
     /// would push the photograph off a narrow screen (M9's label and keyword rung).
     pub phone_remote_info: bool,
+    /// Which library the shell is reading (SL-J11.3): the host's own name for it, `phone` or
+    /// `server`, drawn from the settings document the host keeps — never a value the shell sets.
+    /// Settings → Library source paints the matching choice as picked and sends
+    /// [`Action::UsePhoneLibrary`] or [`Action::UseServerLibrary`]; empty means the host has not
+    /// said, so the section paints no choice as picked rather than guessing one.
+    pub library_source: String,
+    /// The library the settings document asks for (`phone`, `server` or `both`, the three modes of
+    /// SL-J11), as the host read it. A person who chose `Server` and whose phone has no pairing yet
+    /// keeps that choice in the file: the host does not choose for them.
+    pub library_source_mode: String,
     /// The desktop photographs' decoded thumbnails, bounded: a phone that kept every page's pictures
     /// would grow a texture for each row it had ever seen. The host inserts what the link decoded;
     /// the shell asks for a missing one as its cell paints, and the oldest is dropped at the cap.
@@ -2011,6 +2039,8 @@ impl UiState {
             pending_shortcut_import: None,
             server: ServerSurface::default(),
             send: SendSurface::default(),
+            library_source: String::new(),
+            library_source_mode: String::new(),
             phone_shelf: false,
             phone_remote_photo: None,
             phone_remote_info: false,
@@ -20496,6 +20526,8 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
     );
     if state.narrow {
         ui.separator();
+        library_source_section(ui, state, t, actions);
+        ui.separator();
         send_section(ui, state, t, actions);
         ui.separator();
         ui.label(RichText::new(tl!("This phone")).size(11.0).color(t.text_muted));
@@ -20823,6 +20855,115 @@ fn fingerprint_ready(text: &str) -> bool {
     }
     let hex = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
     hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Settings → Library source (SL-J11.3): which library the whole shell reads — this phone's own, or
+/// the paired desktop's mirror — chosen once in onboarding and changed here without losing what the
+/// shell already holds.
+///
+/// The shell owns none of it. `state.library_source` is the library the host has open and
+/// `state.library_source_mode` the one the settings document asks for; a tap sends
+/// [`Action::UsePhoneLibrary`] or [`Action::UseServerLibrary`], and the host opens the target before
+/// it adopts it, so a catalog that cannot be read leaves the open one on screen and says why in a
+/// notice. The section therefore paints no state of its own between the tap and the host's answer:
+/// the choice moves when the switch lands, not when the thumb lifts.
+///
+/// The two choices are radios rather than a switch, because the desktop's library is a third mode a
+/// person may also want (SL-J11's `Both`): the settings file keeps the mode, and under `Both` the row
+/// beneath answers which of the two the shell reads now. A phone with no pairing is offered neither
+/// of the desktop's modes until it has one, and its disabled rows say what one would take. Painted
+/// only under [`NARROW_BELOW`]: a desktop's library is the folder its window is showing, not a choice.
+fn library_source_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    ui.label(RichText::new(tl!("Library source")).size(11.0).color(t.text_muted));
+    let paired = state.send.paired;
+    let host = state.send.host.clone();
+    let port = state.send.port;
+    // A host that has not said what the document asks for leaves every row disabled: the shell does
+    // not infer `both` from nothing, because a choice it guessed would be written over the person's
+    // answer by the next swap.
+    let mode = state.library_source_mode.as_str();
+    let selecting_phone = mode == "phone";
+    let selecting_desktop = mode == "server";
+    let selecting_both = mode == "both";
+    let reading_phone = state.library_source == "phone";
+    let reading_server = state.library_source == "server";
+    // The three modes are the whole answer (SL-J11's `LibrarySource`), and the desktop's two need a
+    // pairing before they name anything readable. A disabled row says what it would take; a mode
+    // that names no library at all leaves every row disabled rather than guessing.
+    let choose_phone = ui
+        .add_enabled(
+            selecting_phone || selecting_desktop || selecting_both,
+            egui::RadioButton::new(selecting_phone, tl!("This phone only")),
+        )
+        .on_hover_text(tl!("Reads and culls stay on this phone"));
+    if (selecting_desktop || selecting_both) && choose_phone.clicked() {
+        actions.push(Action::SetLibraryPhoneOnly);
+    }
+    let desktop = ui
+        .add_enabled(paired, egui::RadioButton::new(selecting_desktop, tl!("Desktop only")))
+        .on_hover_text(tl!("The paired desktop's library, mirrored to this phone"));
+    let desktop = if paired {
+        desktop
+    } else {
+        desktop.on_disabled_hover_text(tl!("Pair with the desktop first"))
+    };
+    if paired && (selecting_phone || selecting_both) && desktop.clicked() {
+        actions.push(Action::SetLibraryDesktopOnly);
+    }
+    let both = ui
+        .add_enabled(paired, egui::RadioButton::new(selecting_both, tl!("Both libraries")))
+        .on_hover_text(tl!("Keeps both libraries and reads the one chosen below"));
+    let both = if paired {
+        both
+    } else {
+        both.on_disabled_hover_text(tl!("Pair with the desktop first"))
+    };
+    if paired && (selecting_phone || selecting_desktop) && both.clicked() {
+        actions.push(Action::SetLibraryBoth);
+    }
+    // `Both` is the one mode with a second question: which of the two is open now. The rows use the
+    // libraries' own names rather than the modes' shorter ones, because here the answer is a
+    // catalog, not a choice of what is set up.
+    if selecting_both {
+        ui.label(RichText::new(tl!("Reading from")).size(10.5).color(t.text_muted));
+        let phone = ui
+            .radio(reading_phone, tl!("This phone’s library"))
+            .on_hover_text(tl!("The photographs this phone holds; reads and culls stay on this phone"));
+        if !reading_phone && phone.clicked() {
+            actions.push(Action::UsePhoneLibrary);
+        }
+        let server = ui
+            .radio(reading_server, tl!("Desktop library"))
+            .on_hover_text(tl!("The paired desktop's library, mirrored to this phone"));
+        if !reading_server && server.clicked() {
+            actions.push(Action::UseServerLibrary);
+        }
+    }
+    // One sentence beneath the rows says which computer the desktop library is, and that the mirror
+    // is only as new as its last read: the wire has no change feed yet (SL-J11's audit). The pairing
+    // rows below say how to make one; this row does not repeat them.
+    let host_line: Option<String> = if host.is_empty() || port == 0 {
+        None
+    } else {
+        Some(crate::i18n::fmt(
+            "Paired with {host}:{port}",
+            &[("host", &host), ("port", &port.to_string())],
+        ))
+    };
+    let status = if selecting_desktop || selecting_both {
+        host_line.map(|line| {
+            crate::i18n::fmt(
+                "{line}. The mirror re-reads the desktop on each launch rather than following changes live.",
+                &[("line", &line)],
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(status) = status {
+        ui.label(RichText::new(status).size(10.5).color(t.text_faint));
+    }
+    ui.add_space(8.0);
 }
 
 /// Settings → Send to desktop: the phone's half of the same protocol (SL-J04/J05 from the app).
@@ -41342,6 +41483,304 @@ mod tests {
         assert!(
             text_rect(&output, "No desktop answered").is_some(),
             "a finished empty scan says nothing answered"
+        );
+    }
+
+    /// The tick beside a radio's words on a painted frame: the small filled dot an
+    /// `egui::RadioButton` adds only when it is picked (the ring around it is painted either way),
+    /// found in the row its words start.
+    fn ticked(output: &egui::FullOutput, label: &str) -> bool {
+        let Some(words) = painted_rect(output, label) else {
+            panic!("{label} is painted");
+        };
+        let row = Rect::from_min_max(pos2(words.left() - 40.0, words.top()), pos2(words.right(), words.bottom()));
+        output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Circle(circle) => row.contains(circle.center) && circle.radius < 4.0 && circle.fill.a() > 0,
+            _ => false,
+        })
+    }
+
+    /// Where a frame painted one exact label, for a test that has to tap it.
+    fn painted_rect(output: &egui::FullOutput, label: &str) -> Option<Rect> {
+        output.shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.galley.rect.translate(text.pos.to_vec2())),
+            _ => None,
+        })
+    }
+
+    /// Whether a painted paragraph says `needle` somewhere: a wrapped paragraph is one galley, so a
+    /// sentence inside it is asked for by its own words rather than by the line it landed on.
+    fn painted_says(output: &egui::FullOutput, needle: &str) -> bool {
+        painted_texts(output).iter().any(|text| text.contains(needle))
+    }
+
+    /// A phone's Settings page: the real dialog, a frame-by-frame pointer and the actions it asked
+    /// for, so a Settings test drives taps and reads the frame a person would see.
+    struct SettingsHarness {
+        ctx: egui::Context,
+        engine: std::cell::RefCell<Engine>,
+        actions: std::cell::RefCell<Vec<Action>>,
+        screen: Rect,
+        state: UiState,
+        tokens: Tokens,
+    }
+
+    impl SettingsHarness {
+        /// A paired phone reading its own library, unless the test says otherwise.
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, ThemeKind::Charcoal);
+            let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+            state.narrow = true;
+            state.send.paired = true;
+            state.send.host = "192.0.2.10".into();
+            state.send.port = 52_114;
+            Self {
+                ctx,
+                engine: std::cell::RefCell::new(Engine::new()),
+                actions: std::cell::RefCell::new(Vec::new()),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(390.0, 2400.0)),
+                state,
+                tokens: ThemeKind::Charcoal.tokens(),
+            }
+        }
+
+        /// One frame, with the settings open.
+        fn one(&mut self, input: egui::RawInput) -> egui::FullOutput {
+            self.state.settings_open = true;
+            let mut output = self.ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_dialog(
+                        ui,
+                        &mut self.state,
+                        &self.tokens,
+                        &mut self.engine.borrow_mut(),
+                        &mut self.actions.borrow_mut(),
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            output
+        }
+
+        /// The frame a person sees: two to settle and the one asked of, as egui needs for widgets.
+        fn frame(&mut self) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(self.screen),
+                ..egui::RawInput::default()
+            };
+            let _ = self.one(input.clone());
+            let _ = self.one(input.clone());
+            self.one(input)
+        }
+
+        /// A frame with no pointer events, and nothing asked for by the frames before it.
+        fn settle(&mut self) -> egui::FullOutput {
+            self.actions.borrow_mut().clear();
+            self.frame()
+        }
+
+        /// One tap: a press on one frame and its release on the next, the way a finger arrives.
+        fn tap_at(&mut self, at: egui::Pos2) {
+            let press = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events: vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..egui::RawInput::default()
+            };
+            let release = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events: vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..egui::RawInput::default()
+            };
+            let _ = self.one(press);
+            let _ = self.one(release);
+        }
+
+        /// What the frames since the last [`Self::settle`] asked the host for.
+        fn asked(&self) -> Vec<Action> {
+            self.actions.borrow().clone()
+        }
+
+        /// The same settings in a desktop-sized window.
+        fn wide(&mut self) -> egui::FullOutput {
+            self.state.narrow = false;
+            self.actions.borrow_mut().clear();
+            let mut output = self.one(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 1700.0))),
+                ..egui::RawInput::default()
+            });
+            self.state.narrow = true;
+            output.textures_delta.clear();
+            output
+        }
+    }
+
+    /// A fresh page per test: the same struct every Settings test drives.
+    fn settings_harness() -> SettingsHarness {
+        SettingsHarness::new()
+    }
+    /// Settings → Library source (SL-J11.3): the shell's whole library is set up once — this phone's,
+    /// the paired desktop's, or both — and a tap asks the host rather than moving anything here. The
+    /// mode already chosen asks for nothing, another mode is a request, and the second question only
+    /// appears when both libraries are configured.
+    #[test]
+    fn the_phone_settings_choose_the_library_the_shell_reads() {
+        let mut page = settings_harness();
+
+        // A phone set up for its own library: only that mode is ticked, and the other two are named
+        // but disabled — the person's answer is not widened by a tap they did not make.
+        page.state.library_source = "phone".into();
+        page.state.library_source_mode = "phone".into();
+        let output = page.settle();
+        assert!(painted_rect(&output, "Library source").is_some(), "a phone is offered the choice");
+        for label in ["This phone only", "Desktop only", "Both libraries"] {
+            assert!(painted_rect(&output, label).is_some(), "{label} is painted");
+        }
+        assert!(ticked(&output, "This phone only"));
+        assert!(!ticked(&output, "Desktop only"));
+        assert!(!ticked(&output, "Both libraries"));
+        let phone_only = painted_rect(&output, "This phone only").expect("painted");
+        let desktop_only = painted_rect(&output, "Desktop only").expect("painted");
+        let both_modes = painted_rect(&output, "Both libraries").expect("painted");
+        assert!(phone_only.center().y < desktop_only.center().y, "this phone's mode comes first");
+        assert!(desktop_only.center().y < both_modes.center().y, "then the desktop's, then both");
+        assert!(
+            painted_rect(&output, "This phone’s library").is_none(),
+            "the second question waits until both libraries are configured"
+        );
+        let source = painted_rect(&output, "Library source").expect("the section's heading");
+        let send = painted_rect(&output, "Send to desktop").expect("the send section");
+        assert!(
+            source.center().y < send.center().y,
+            "the source is chosen above the pairing it depends on"
+        );
+
+        // Tapping the mode already chosen asks for nothing; another mode is the host's to answer.
+        page.tap_at(phone_only.center());
+        assert!(
+            page.asked().is_empty(),
+            "a mode already set up asks for nothing: {:?}",
+            page.asked()
+        );
+        page.tap_at(both_modes.center());
+        assert!(
+            page.asked().iter().any(|a| matches!(a, Action::SetLibraryBoth)),
+            "both libraries ask the host to keep both: {:?}",
+            page.asked()
+        );
+    }
+
+    /// Both configured (SL-J11.3): the mode row ticks `Both libraries`, a second question names both
+    /// catalogs, the one being read is the one ticked, and each tap asks for that catalog alone.
+    #[test]
+    fn both_libraries_name_which_one_is_being_read() {
+        let mut page = settings_harness();
+        page.state.library_source = "phone".into();
+        page.state.library_source_mode = "both".into();
+        let output = page.settle();
+        assert!(ticked(&output, "Both libraries"), "the mode the document asks for is ticked");
+        assert!(!ticked(&output, "This phone only"));
+        assert!(
+            painted_rect(&output, "Reading from").is_some(),
+            "both configured ask which one is open"
+        );
+        let phone = painted_rect(&output, "This phone’s library").expect("painted");
+        let desktop = painted_rect(&output, "Desktop library").expect("painted");
+        assert!(phone.center().y < desktop.center().y, "this phone's library is the first choice");
+        assert!(ticked(&output, "This phone’s library"), "the library being read is ticked");
+        assert!(!ticked(&output, "Desktop library"), "and the one it is not");
+        assert!(painted_says(&output, "192.0.2.10:52114"), "the section names the paired computer");
+        assert!(
+            painted_says(&output, "rather than following changes live"),
+            "and how fresh the mirror is: {:?}",
+            painted_texts(&output)
+        );
+
+        // The library already open asks for nothing; the other one asks for the host's swap, and
+        // asks nothing of the mode, which the person has already answered.
+        page.tap_at(phone.center());
+        assert!(
+            page.asked().is_empty(),
+            "the library already open asks for nothing: {:?}",
+            page.asked()
+        );
+        page.tap_at(desktop.center());
+        assert!(
+            page.asked().iter().any(|a| matches!(a, Action::UseServerLibrary)),
+            "the other library asks the host to open its mirror: {:?}",
+            page.asked()
+        );
+        assert!(!page.asked().iter().any(|a| matches!(a, Action::SetLibraryBoth)));
+
+        // The host's answer swaps the tick without moving the mode.
+        page.state.library_source = "server".into();
+        let output = page.settle();
+        assert!(ticked(&output, "Desktop library"), "the library the host opened is ticked");
+        assert!(!ticked(&output, "This phone’s library"));
+        assert!(ticked(&output, "Both libraries"), "and the mode is still both");
+        let phone = painted_rect(&output, "This phone’s library").expect("painted");
+        page.tap_at(phone.center());
+        assert!(
+            page.asked().iter().any(|a| matches!(a, Action::UsePhoneLibrary)),
+            "and the way back asks for this phone's library"
+        );
+    }
+
+    /// Desktop only (SL-J11.3): one library means no second question, and the phone's mode stays
+    /// one tap away rather than being withheld.
+    #[test]
+    fn a_phone_set_up_for_the_desktop_can_choose_its_own_library_again() {
+        let mut page = settings_harness();
+        page.state.library_source = "server".into();
+        page.state.library_source_mode = "server".into();
+        let output = page.settle();
+        assert!(ticked(&output, "Desktop only"));
+        assert!(
+            painted_rect(&output, "Reading from").is_none(),
+            "one library needs no choice between them"
+        );
+        let phone_only = painted_rect(&output, "This phone only").expect("painted");
+        page.tap_at(phone_only.center());
+        assert!(
+            page.asked().iter().any(|a| matches!(a, Action::SetLibraryPhoneOnly)),
+            "and the way back to this phone is a mode of its own: {:?}",
+            page.asked()
+        );
+    }
+    /// named and disabled, a tap asks for nothing, and a widthed desktop window is not offered the
+    /// choice at all — its library is the folder it is showing.
+    #[test]
+    fn an_unpaired_phone_cannot_choose_the_desktop_and_a_desktop_has_no_such_choice() {
+        let mut page = settings_harness();
+        page.state.library_source = "phone".into();
+        page.state.library_source_mode = "phone".into();
+        page.state.send.paired = false;
+        page.state.send.host.clear();
+        page.state.send.port = 0;
+        let output = page.settle();
+        let desktop_only = painted_rect(&output, "Desktop only").expect("the row is still there");
+        let both_modes = painted_rect(&output, "Both libraries").expect("the row is still there");
+        page.tap_at(desktop_only.center());
+        page.tap_at(both_modes.center());
+        assert!(page.asked().is_empty(), "no desktop library before a pairing: {:?}", page.asked());
+
+        let output = page.wide();
+        assert!(
+            painted_rect(&output, "Library source").is_none(),
+            "a desktop is not offered the choice"
         );
     }
 

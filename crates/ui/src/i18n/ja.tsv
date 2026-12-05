@@ -1307,3 +1307,18 @@
 	No restore has replaced this library yet	このライブラリを置き換えた復元はまだありません
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder} を開き直しました — そのフォルダーが開いているライブラリになり、{previous} はロールバック用フォルダーとして残ります
 	No rollback folder is recorded; a restore that replaces this library records one	ロールバック用フォルダーは記録されていません。このライブラリを置き換える復元が記録します
+	Library source	ライブラリの取得元
+	This phone only	この iPhone のみ
+	Desktop only	デスクトップのみ
+	Both libraries	両方のライブラリ
+	Reading from	読み込み元
+	Reads and culls stay on this phone	閲覧と選別はこの iPhone の中で行います
+	The paired desktop's library, mirrored to this phone	ペアリングしたデスクトップのライブラリをこの iPhone に同期します
+	Keeps both libraries and reads the one chosen below	両方のライブラリを保ち、下で選んだ方を読み込みます
+	The photographs this phone holds; reads and culls stay on this phone	この iPhone が持つ写真。閲覧と選別はこの iPhone の中で行います
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line}。このコピーは起動のたびにデスクトップを読み直し、変更をその場で追いかけることはしません。
+	The desktop is forgotten, so the shell is reading this phone’s library again	デスクトップの記録を削除したため、この iPhone のライブラリを再び読み込んでいます
+	Reading this phone’s library	この iPhone のライブラリを読み込み中
+	Reading the desktop’s library; it is re-read on each launch, not followed live	デスクトップのライブラリを読み込み中。起動のたびに読み直し、変更は追跡しません
+	The library source is the phone app's; this desktop reads the folder its window shows	ライブラリの取得元は iPhone アプリの設定です。デスクトップはウィンドウに表示しているフォルダーを読み込みます
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	スキャン、バックアップ、復元はこの iPhone のライブラリを使います。設定 → ライブラリの取得元で選択してください

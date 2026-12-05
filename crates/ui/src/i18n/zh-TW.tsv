@@ -1306,3 +1306,18 @@
 	No restore has replaced this library yet	尚未有還原取代這個圖庫
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	已重新開啟 {folder} — 該資料夾現在是開啟的圖庫；{previous} 會保留為復原資料夾
 	No rollback folder is recorded; a restore that replaces this library records one	尚未記錄復原資料夾；取代這個圖庫的還原會留下一筆
+	Library source	媒體庫來源
+	This phone only	僅此手機
+	Desktop only	僅桌機
+	Both libraries	兩個媒體庫
+	Reading from	讀取來源
+	Reads and culls stay on this phone	讀取與篩選都在這支手機上進行
+	The paired desktop's library, mirrored to this phone	已配對桌機的媒體庫，鏡像到此手機
+	Keeps both libraries and reads the one chosen below	保留兩個媒體庫，讀取下方選擇的那一個
+	The photographs this phone holds; reads and culls stay on this phone	這支手機上的照片；讀取與篩選都在這支手機上進行
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line}。這份鏡像每次啟動時會重新讀取桌機，不會即時追蹤變更。
+	The desktop is forgotten, so the shell is reading this phone’s library again	已忘記桌機，因此改為再次讀取這支手機的媒體庫
+	Reading this phone’s library	正在讀取這支手機的媒體庫
+	Reading the desktop’s library; it is re-read on each launch, not followed live	正在讀取桌機的媒體庫；每次啟動都會重新讀取，不會即時追蹤變更
+	The library source is the phone app's; this desktop reads the folder its window shows	媒體庫來源屬於手機應用程式；桌機會讀取視窗所顯示的資料夾
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	掃描、備份與還原使用這支手機的媒體庫；請在設定 → 媒體庫來源中選擇

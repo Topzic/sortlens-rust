@@ -4039,7 +4039,10 @@ the on-device Files/Documents round trip remains open.
   - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per
-    control, screenshots, desktop layout unchanged.
+    control, screenshots, desktop layout unchanged. **Part landed 2026-12-04:** Settings → Library source
+    ships the three modes, the `Both` row's active library, the paired computer and the mirror's freshness;
+    the host opens a target before recording it, and forgetting or clearing the desktop returns to this
+    phone's library. The first-run question, connect flow and chip are still open.
   - [ ] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
   - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,

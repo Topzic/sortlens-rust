@@ -1306,3 +1306,18 @@
 	No restore has replaced this library yet	Chưa có lần khôi phục nào thay thế thư viện này
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	Đã mở lại {folder} — thư mục đó là thư viện đang mở; {previous} được giữ làm thư mục khôi phục
 	No rollback folder is recorded; a restore that replaces this library records one	Chưa ghi nhận thư mục khôi phục nào; một lần khôi phục thay thế thư viện này sẽ ghi lại
+	Library source	Nguồn thư viện
+	This phone only	Chỉ điện thoại này
+	Desktop only	Chỉ máy tính để bàn
+	Both libraries	Cả hai thư viện
+	Reading from	Đang đọc từ
+	Reads and culls stay on this phone	Việc đọc và tuyển chọn diễn ra trên điện thoại này
+	The paired desktop's library, mirrored to this phone	Thư viện của máy tính đã ghép nối, được sao chép về điện thoại này
+	Keeps both libraries and reads the one chosen below	Giữ cả hai thư viện và đọc thư viện bạn chọn bên dưới
+	The photographs this phone holds; reads and culls stay on this phone	Những ảnh điện thoại này đang giữ; việc đọc và tuyển chọn diễn ra tại đây
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line}. Bản sao này đọc lại máy tính mỗi lần mở ứng dụng chứ không theo dõi thay đổi trực tiếp.
+	The desktop is forgotten, so the shell is reading this phone’s library again	Đã quên máy tính để bàn, nên ứng dụng đang đọc lại thư viện của điện thoại này
+	Reading this phone’s library	Đang đọc thư viện của điện thoại này
+	Reading the desktop’s library; it is re-read on each launch, not followed live	Đang đọc thư viện của máy tính để bàn; thư viện được đọc lại mỗi lần mở ứng dụng chứ không theo dõi thay đổi trực tiếp
+	The library source is the phone app's; this desktop reads the folder its window shows	Nguồn thư viện thuộc ứng dụng iPhone; máy tính để bàn đọc thư mục mà cửa sổ của nó đang hiển thị
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	Quét, sao lưu và khôi phục dùng thư viện của điện thoại này; hãy chọn trong Cài đặt → Nguồn thư viện

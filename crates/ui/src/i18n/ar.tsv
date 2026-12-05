@@ -1307,3 +1307,18 @@
 	No restore has replaced this library yet	لم تستبدل هذه المكتبة أي استعادة بعد
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	أُعيد فتح {folder} — أصبح ذلك المجلد هو المكتبة المفتوحة؛ يُحتفظ بـ {previous} مجلد تراجع
 	No rollback folder is recorded; a restore that replaces this library records one	لا يوجد مجلد تراجع مسجَّل؛ الاستعادة التي تستبدل هذه المكتبة تسجّل واحدًا
+	Library source	مصدر المكتبة
+	This phone only	هذا الهاتف فقط
+	Desktop only	سطح المكتب فقط
+	Both libraries	المكتبتان
+	Reading from	القراءة من
+	Reads and culls stay on this phone	تبقى عمليات القراءة والفرز على هذا الهاتف
+	The paired desktop's library, mirrored to this phone	مكتبة سطح المكتب المقترن، منسوخة إلى هذا الهاتف
+	Keeps both libraries and reads the one chosen below	يبقي المكتبتين ويقرأ التي تختارها أدناه
+	The photographs this phone holds; reads and culls stay on this phone	الصور الموجودة على هذا الهاتف؛ وتبقى القراءة والفرز عليه
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line}. تعيد النسخة قراءة سطح المكتب عند كل تشغيل بدل متابعة التغييرات مباشرة.
+	The desktop is forgotten, so the shell is reading this phone’s library again	تم نسيان سطح المكتب، لذا يقرأ التطبيق مكتبة هذا الهاتف مرة أخرى
+	Reading this phone’s library	قراءة مكتبة هذا الهاتف
+	Reading the desktop’s library; it is re-read on each launch, not followed live	قراءة مكتبة سطح المكتب؛ تُعاد قراءتها عند كل تشغيل ولا تُتابع مباشرة
+	The library source is the phone app's; this desktop reads the folder its window shows	مصدر المكتبة خاص بتطبيق الهاتف؛ سطح المكتب يقرأ المجلد الذي تعرضه نافذته
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	المسح والنسخ الاحتياطي والاستعادة تستخدم مكتبة هذا الهاتف؛ اخترها في الإعدادات ← مصدر المكتبة

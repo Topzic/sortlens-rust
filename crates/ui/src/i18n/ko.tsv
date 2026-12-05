@@ -1306,3 +1306,18 @@
 	No restore has replaced this library yet	이 라이브러리를 대체한 복원이 아직 없습니다
 	Reopened {folder} — that folder is the open library now; {previous} is kept as the rollback folder	{folder}을(를) 다시 열었습니다 — 이제 그 폴더가 열린 라이브러리이며 {previous}는 롤백 폴더로 남습니다
 	No rollback folder is recorded; a restore that replaces this library records one	기록된 롤백 폴더가 없습니다. 이 라이브러리를 대체하는 복원이 하나를 기록합니다
+	Library source	라이브러리 소스
+	This phone only	이 iPhone만
+	Desktop only	데스크톱만
+	Both libraries	두 라이브러리
+	Reading from	읽는 위치
+	Reads and culls stay on this phone	읽기와 선별은 이 iPhone에서 이루어집니다
+	The paired desktop's library, mirrored to this phone	페어링한 데스크톱의 라이브러리를 이 iPhone에 미러링합니다
+	Keeps both libraries and reads the one chosen below	두 라이브러리를 모두 유지하고 아래에서 고른 쪽을 읽습니다
+	The photographs this phone holds; reads and culls stay on this phone	이 iPhone에 있는 사진이며 읽기와 선별도 이 iPhone에서 이루어집니다
+	{line}. The mirror re-reads the desktop on each launch rather than following changes live.	{line}. 이 사본은 실행할 때마다 데스크톱을 다시 읽으며 변경 사항을 실시간으로 따라가지는 않습니다.
+	The desktop is forgotten, so the shell is reading this phone’s library again	데스크톱을 잊었으므로 이 iPhone의 라이브러리를 다시 읽습니다
+	Reading this phone’s library	이 iPhone의 라이브러리 읽는 중
+	Reading the desktop’s library; it is re-read on each launch, not followed live	데스크톱 라이브러리 읽는 중. 실행할 때마다 다시 읽으며 변경을 실시간으로 추적하지 않습니다
+	The library source is the phone app's; this desktop reads the folder its window shows	라이브러리 소스는 iPhone 앱의 설정입니다. 데스크톱은 창에 표시하는 폴더를 읽습니다
+	Scanning, backup and restore use this phone’s library; choose it in Settings → Library source	스캔, 백업, 복원은 이 iPhone의 라이브러리를 사용합니다. 설정 → 라이브러리 소스에서 선택하세요

@@ -627,6 +627,16 @@ impl App {
             | Action::SendCancel => self
                 .ui
                 .notice(i18n::tr("Send to desktop is the phone app's; this library is the desktop")),
+            // Settings → Library source is the phone's (SL-J11.3): a desktop's library is the folder
+            // its window shows and there is no second one to swap to, so the rows are never painted
+            // here and nothing is swapped.
+            Action::SetLibraryPhoneOnly
+            | Action::SetLibraryDesktopOnly
+            | Action::SetLibraryBoth
+            | Action::UsePhoneLibrary
+            | Action::UseServerLibrary => self.ui.notice(i18n::tr(
+                "The library source is the phone app's; this desktop reads the folder its window shows",
+            )),
             // The share sheet is the phone's own surface; a desktop writes copies where the person
             // chooses, which is what its export rows already do.
             Action::SharePhotos(_) => self.ui.notice(i18n::tr("Sharing is the phone app's; the desktop exports copies")),
@@ -881,6 +891,7 @@ mod tests {
             "Removed {n} photos from {folder}",
             "Send to desktop is the phone app's; this library is the desktop",
             "Load more photos is the phone app's; the desktop reads folders",
+            "The library source is the phone app's; this desktop reads the folder its window shows",
             "{n} photo(s) have something to suggest",
             // `sync.rs`: the server-supervision refusals and the binary it could not find.
             "The server is already running",

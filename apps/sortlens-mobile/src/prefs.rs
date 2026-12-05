@@ -349,6 +349,37 @@ pub(crate) fn migrate_sources(store: &mut SettingsStore<PhonePrefs>) -> bool {
     store.flush().is_ok()
 }
 
+/// Write down which library the shell reads (SL-J11.3), at the moment the swap landed.
+///
+/// Only the active id moves: the mode is the person's whole answer (this phone, the desktop,
+/// or both) and a swap between the two is which of them is open now. A `Both` setup keeps
+/// `library = "both"` so the next launch opens where the person left off rather than back at
+/// its own library; a single-library mode ignores the id when it answers [`PhonePrefs::active_source`],
+/// but the swap still records it, so the file does not claim a library that is not open.
+///
+/// Returns whether the document changed. The caller writes it after the swap, never before: a
+/// target that could not be opened must leave the file exactly as it was.
+pub(crate) fn remember_source(store: &mut SettingsStore<PhonePrefs>, active: ActiveSource) -> bool {
+    if store.get().active_source() == active {
+        return false;
+    }
+    store.update(|prefs| prefs.sources.active = active.id().to_owned());
+    true
+}
+
+/// Write down that the desktop's library went with the desktop (SL-J11.3).
+///
+/// Settings' Remove and Clear local data forget a pairing by forgetting it in the file, which
+/// leaves a `both` or `server` mode naming a catalog nothing can read. The mode becomes this
+/// phone's own library — the one that is always here — rather than an answer inferred on the
+/// next launch from an empty `[sources]`, so the question is not asked again later.
+pub(crate) fn forget_server(store: &mut SettingsStore<PhonePrefs>) {
+    store.update(|prefs| {
+        prefs.sources.library = LibrarySource::Phone.id().to_owned();
+        prefs.sources.active = ActiveSource::Phone.id().to_owned();
+    });
+}
+
 /// The installation id this phone pairs with, minted once and kept in the settings document.
 ///
 /// It is not a credential: the bearer token stays in the platform vault. The id lets the server
@@ -908,6 +939,47 @@ mod tests {
         assert!(!reopened.get().desktop.paired(), "the pairing this choice named is gone");
         assert_eq!(reopened.get().library_source(), LibrarySource::Phone);
         assert_eq!(reopened.get().active_source(), ActiveSource::Phone);
+    }
+
+    /// A swap between the two libraries (SL-J11.3) is written down as the active id only, and
+    /// only once it landed: the mode is the person's whole answer, the next launch opens the
+    /// library the last one ended on, and forgetting the desktop takes its library with it.
+    #[test]
+    fn a_swapped_library_is_remembered_and_forgetting_the_desktop_takes_it_away() {
+        let fixture = Fixture::new("phone-source-swap");
+        let text =
+            "schema_version = 1\n\n[desktop]\nhost = \"192.0.2.10\"\nport = 47831\n\n[sources]\nlibrary = \"both\"\nactive = \"phone\"\n";
+        std::fs::write(path(fixture.root()), text).expect("a writable fixture");
+        let (mut store, _) = open(fixture.root());
+
+        assert!(
+            remember_source(&mut store, ActiveSource::Server),
+            "a swap to the desktop changes the file"
+        );
+        store.flush().expect("the settings file is writable");
+        let (reopened, _) = open(fixture.root());
+        assert_eq!(reopened.get().active_source(), ActiveSource::Server);
+        assert_eq!(
+            reopened.get().library_source(),
+            LibrarySource::Both,
+            "the mode is the person's answer and a swap does not rewrite it"
+        );
+        assert!(reopened.get().desktop.paired(), "and the pairing is untouched");
+
+        // The same library twice is no write: the file is not rewritten on every frame.
+        let (mut store, _) = open(fixture.root());
+        assert!(!remember_source(&mut store, ActiveSource::Server));
+        assert!(remember_source(&mut store, ActiveSource::Phone), "and the way back is one");
+
+        // Forgetting the desktop takes its library with it, so nothing names a catalog that can
+        // no longer be read.
+        remember_source(&mut store, ActiveSource::Server);
+        forget_server(&mut store);
+        store.flush().expect("the settings file is writable");
+        assert_eq!(store.get().library_source(), LibrarySource::Phone);
+        assert_eq!(store.get().active_source(), ActiveSource::Phone);
+        let written = std::fs::read_to_string(path(fixture.root())).expect("the settings file");
+        assert!(written.contains("library = \"phone\""), "{written}");
     }
 
     #[test]

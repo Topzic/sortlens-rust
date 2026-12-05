@@ -3580,13 +3580,15 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
-2026-12-04, and phase 2's model, settings and host manager are done: the shell opens the catalog the
-active source names at launch, and a swap opens the target before adopting it without writing the
-catalog it leaves. The switcher itself is phase 3. The phone can already *open* the paired desktop's
-library on a screen of its own, but the shell around that screen — the grid, Search, Albums,
-collections, keywords, cull, stats and the viewer — reads only the catalog the host opened, and
-nothing fills that catalog from the desktop until phase 4. SL-J11 is the work that makes the whole
+**Status:** phases 0 (audit and design record), 1 (docs-first reconciliation) and 2 (model,
+settings and host manager) landed 2026-12-04: the shell opens the catalog the active source names at
+launch, and a swap opens the target before adopting it without writing the catalog it leaves. Phase
+3's Settings → Library source switcher is landed: a phone can set the whole choice to its own
+library, the paired desktop's or both, and pick which of the two `Both` reads. Still owed in phase 3
+are the first-run question, the connect flow and the source chip. The phone can already *open* the
+paired desktop's library on a screen of its own, but the shell around that screen — the grid, Search,
+Albums, collections, keywords, cull, stats and the viewer — reads only the catalog the host opened,
+and nothing fills a mirror from the desktop until phase 4. SL-J11 is the work that makes the whole
 shell run on either library, chosen in onboarding and switchable later, with `Both` meaning both
 configured and one active at a time (product decision 2 above: never silently merge identities).
 
@@ -3668,7 +3670,9 @@ is not a root and must not be scanned, watched or imported from.
   Both, with `Set up later` falling back to Phone); connect flow (discover, confirm fingerprint, code,
   test, done); Settings → Library source; a source chip with connection state. Every string through
   `tl!` with rows in all six catalogues; safe areas; one accessibility element per control; screenshots.
-  The desktop layout stays unchanged.
+  The desktop layout stays unchanged. **Part landed 2026-12-04:** Settings → Library source, with the
+  three modes, the `Both` row's active library, the paired computer and the mirror's freshness, and
+  host actions that open before they record; the first-run question, connect flow and chip remain.
 - **4 — Server read path.** Background mirror sync on the phone (snapshot first, a delta when the wire
   has one), lazy byte-budgeted thumbnails and previews, and offline reads from the last mirror with a
   `last synced` label.
@@ -3844,6 +3848,45 @@ progress when this tick checked at STEP 1. Under the loop's STEP 1 the next tick
 before taking another phase. Next: phase 3's onboarding question, Settings row and source chip, which
 now call this manager's `switch`.
 
+**Progress (2026-12-04, phase 3's Settings → Library source).** The phone's Settings now asks the
+library question the whole shell obeys. Three radios — `This phone only`, `Desktop only` and `Both
+libraries` — write the settings document's mode; under `Both`, a second pair of radios says which
+catalog is being read now, and the section names the paired computer and that its mirror is re-read
+on each launch rather than followed live. A phone with no pairing still sees the desktop's two rows,
+disabled, with `Pair with the desktop first`; a host that has not yet said which mode the document
+asks for leaves all three disabled rather than guessing one. The section sits above Send to desktop
+and paints only at phone width, so the desktop dialog and its screenshots keep their layout.
+
+The shell owns none of the answer. Five actions (`SetLibraryPhoneOnly`, `SetLibraryDesktopOnly`,
+`SetLibraryBoth`, `UsePhoneLibrary`, `UseServerLibrary`) reach the host, whose `choose_library` and
+`use_library` call `SourceManager::switch` first and write `prefs.sources.library`/`active` only after
+the target has opened; a refusal leaves the engine, the open library and the document exactly as they
+were, and says why in a notice. Choosing `Both` keeps the library already on screen instead of
+swapping a catalog nobody asked to leave. Forgetting the desktop, or clearing local data, also forgets
+the mode that named it and brings a phone reading the mirror back to its own library; the launch and
+those paths keep `UiState.library_source`/`library_source_mode` in step, so no frame paints a guess.
+Scanning, adding a folder, backup and restore are refused while the mirror is open, with a sentence
+pointing back to this phone's library, so the desktop's catalog is never treated as a local root. The
+fourteen new strings have rows in all six catalogues (`apps/sortlens-mobile`'s four, too).
+
+Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`,
+`apps/sortlens-mobile/src/prefs.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, this section and
+`docs/ROADMAP.md`. Fail-then-pass: the four Settings tests and the prefs test name the new fields and
+actions, so the previous build cannot compile them (no `library_source`/`library_source_mode`, no
+`SetLibrary*`/`Use*` variants, no `remember_source`/`forget_server`); they are green now. The Settings
+tests drive real taps through the dialog and read the painted frame — the ticked dot, the order of the
+rows, the disabled unpaired rows, the `Both` second question and the actions each tap asks for — and
+the prefs test proves a swap is remembered and forgetting the desktop takes the choice away, while
+the guard test names the local-only actions and the library choice that must still get through. Gates:
+`cargo test -p sortlens-ui --lib` (409), `cargo test -p sortlens-mobile --lib` (137), clippy for both
+crates with `--all-targets -- -D warnings` (exit 0), `cargo fmt --all -- --check` (exit 0), `cargo
+xtask layers` (exit 0), the full `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios`.
+`cargo xtask screenshots` was run and fails on this Mac for the known font gap (22 scenes' diff pixels,
+and `craft-keymap`'s editor panics on `⇧` because craft-faces is not embedded); none of those scenes
+paints the phone's Settings and no golden moved. Not run: the Android half of `cargo xtask mobile` (no
+NDK on this machine).
+Next: the rest of phase 3 — the first-run where-are-your-photos question, the connect flow and the
+source chip — then phase 4's mirror sync.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read
