@@ -1030,9 +1030,10 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   Android activity, a `staticlib` for the iOS app, an `rlib` for tests. It is the desktop host with the
   desktop taken out: the same `sortlens-engine` and `sortlens-ui` driven by an eframe `App`, minus the title
   bar, file dialogs, reveal-in-folder and the sync server. The photographs are on the device, so the phone
-  opens its own catalog under the app's private directory and indexes the camera roll (`places`); the
-  two entry points (`android_main`, `sortlens_ios_main`) are the only unsafe code in the application and
-  sit in one module. `cargo xtask mobile` checks both targets, which keeps the shared crates portable.
+  opens the catalog its library-source choice names under the app's private directory (SL-J11; its own
+  library is the default) and indexes the camera roll (`places`); the two entry points (`android_main`,
+  `sortlens_ios_main`) are the only unsafe code in the application and sit in one module. `cargo xtask
+  mobile` checks both targets, which keeps the shared crates portable.
   The choices its shell offers live in `config.toml` in that same private directory, read and written
   through `craft-settings` (`apps/sortlens-mobile/src/prefs.rs`): a debounced save, a damaged file moved
   aside with a notice, and an unknown id reading as its default — the desktop's exact rules. The shell
@@ -1052,8 +1053,10 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   library they read; writes leave through the allow-list's annotate and cull scopes and `pending.rs`,
   reconciled on `StaleRevision`. The host swaps engines the way `backup::reopen` swaps a restored
   library — open and verify before adopting — and the mirror is never scanned, watched or treated as a
-  root. The audit, the rejected UI data-provider alternative and the phase queue are
-  `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
+  root. 2026-12-04: that swap is real for both catalogs — `apps/sortlens-mobile/src/sources.rs`'s
+  `SourceManager` opens the active source's catalog at launch and adopts a target only after it opens;
+  the switcher is phase 3 and the mirror driver phase 4. The audit, the rejected UI data-provider
+  alternative and the phase queue are `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section.
 - `Catalog::open_memory`, `Engine::open_memory` and `library.snapshot` (shipped 2026-11-24): a catalog
   opened from snapshot JSON alone — no directory, log or lock — with the same undo, redo and
   stale-revision rules as the disk catalog. The device protocol lives in `sortlens_remote::client`: pairing,

@@ -1,5 +1,35 @@
 # Checkpoint
 
+## 2026-12-04 (two-hundred-and-twentieth) — the shell opens the library the settings name
+
+- **Slice.** SL-J11.2's last piece, the host `SourceManager`: open the active source's catalog at
+  launch and swap engines without writing the one being left. Phase 2's model and settings landed in
+  the two-hundred-and-eighteenth entry; the shell still opened `backup::open_library` and nothing read
+  the choice.
+- **What shipped.** `apps/sortlens-mobile/src/sources.rs` owns the engine, the active source and its
+  folder. A launch opens the folder the settings name — the adopted restore folder for Phone,
+  `Server/Library` for the mirror — and keeps the old launch answer of an empty engine plus the reason
+  when it cannot read it. `switch` opens the target before adopting it, so a refused open changes
+  nothing, and the catalog being left is never written; switching to the open source opens nothing.
+  The migration now runs before the open, so a pre-choice file has its answer on the first frame, and
+  restore/rollback hand their engine to `adopt_phone_library`. Every host read and write goes through
+  the manager. The mirror is empty until phase 4, and the phone-only actions are not yet gated while it
+  is active — phase 3's switcher must gate them; both limits are in MOBILE_PLAN.
+- **Fail-then-pass.** `cargo test -p sortlens-mobile --lib sources` did not compile against the
+  previous build (E0432: no `SourceManager`, no `catalog_dir`); the six tests pass now, including a
+  switch that fingerprints both folders before and after each direction and a refused open that leaves
+  the engine and source alone. `cargo test -p sortlens-mobile --lib` is 135.
+- **Gates.** clippy (exit 0), `cargo fmt --all -- --check` (exit 0), the 135 tests, `cargo xtask ci`
+  (exit 0), `cargo xtask snapshot` (exit 0) and `cargo xtask mobile ios` (exit 0). Not run: Android's
+  half of `mobile` (no NDK) and `screenshots` (no paint changed). Main's CI is red independently: run
+  `47447688016` failed only `screenshots` at `settings_sync_paints_in_both_themes`, first red at
+  `bff5cba`; it was in progress when STEP 1 checked, and the next tick repairs it.
+- **Files.** `apps/sortlens-mobile/src/sources.rs` (new), `apps/sortlens-mobile/src/lib.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `CHECKPOINT.md`, and the
+  contract/lease note's restored id (`docs/scheduled_prompts/sortlens-sources-loop.md`).
+- **Next.** Main's `screenshots` golden, then SL-J11 phase 3 (onboarding question, Settings row and
+  source chip calling `SourceManager::switch`). The contract and the lease note now name the live
+  restored id; the old `c7828bd8` id is stale.
 ## 2026-12-04 (two-hundred-and-nineteenth) — a settings switch keeps its id while a worker's row lands above it
 
 - **Slice.** Main's CI, not an SL-J11 phase: run `47406102416` at `97d3e6c` failed `ci (windows-latest)`
@@ -11886,7 +11916,8 @@ pushed, checking the returned `nextRunAt`. The previously-disabled-on-exit behav
 means "I cannot leave a clean tree this tick owns"; a tick that just shipped a slice re-enables.
 
 The SL-J11 sources loop (`Sortlens: sources loop (Phone and Server library)`) has its own, separate lease,
-`scheduled-task:c7828bd8-7d31-4688-84d9-32127a5fe2c8`; its contract is
+`scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`
+(the old `c7828bd8` id is stale; the restore re-created the task on 2026-12-04); its contract is
 `docs/scheduled_prompts/sortlens-sources-loop.md`, and each of its ticks disables and re-enables only that id.
 
 **Phase 1 — core engine and media gaps**

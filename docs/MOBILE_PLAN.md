@@ -3581,12 +3581,14 @@ this doc and `docs/ROADMAP.md`.
 ## Library sources (SL-J11)
 
 **Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
-2026-12-04, and phase 2 has its source model and settings; the shell does not read the choice yet. The phone can
-already *open* the paired desktop's library on a screen of its own, but the shell around that screen —
-the grid, Search, Albums, collections, keywords, cull, stats and the viewer — still reads this phone's
-own catalog and knows nothing about a server. SL-J11 is the work that makes the whole shell run on
-either library, chosen in onboarding and switchable later, with `Both` meaning both configured and one
-active at a time (product decision 2 above: never silently merge identities).
+2026-12-04, and phase 2's model, settings and host manager are done: the shell opens the catalog the
+active source names at launch, and a swap opens the target before adopting it without writing the
+catalog it leaves. The switcher itself is phase 3. The phone can already *open* the paired desktop's
+library on a screen of its own, but the shell around that screen — the grid, Search, Albums,
+collections, keywords, cull, stats and the viewer — reads only the catalog the host opened, and
+nothing fills that catalog from the desktop until phase 4. SL-J11 is the work that makes the whole
+shell run on either library, chosen in onboarding and switchable later, with `Both` meaning both
+configured and one active at a time (product decision 2 above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -3661,7 +3663,7 @@ is not a root and must not be scanned, watched or imported from.
 - **2 — Source model and settings.** `LibrarySource { Phone, Server, Both }` and `ActiveSource` in
   `prefs.rs`; migrate an old `[desktop]` token to `Both` and no token to `Phone` without ever resetting
   a pairing; per-source data dirs; a host `SourceManager` that swaps engines without writing the other
-  (the `backup::reopen` pattern).
+  (the `backup::reopen` pattern). **Done 2026-12-04.**
 - **3 — Onboarding and switcher.** First run asks where the photos are (This phone / My computer /
   Both, with `Set up later` falling back to Phone); connect flow (discover, confirm fingerprint, code,
   test, done); Settings → Library source; a source chip with connection state. Every string through
@@ -3806,6 +3808,41 @@ that check. Not run: `cargo xtask screenshots` (no paint changed). The Windows r
 not re-run this fix; the new test reproduces its ordering on macOS. Next: unchanged — the rest of
 phase 2, a host `SourceManager` that opens the active source's catalog at launch and swaps engines
 without writing the other, then phase 3's onboarding question and switcher.
+
+**Progress (2026-12-04, phase 2's host manager opens and swaps the chosen catalog).** The phone no
+longer opens one fixed folder. `apps/sortlens-mobile/src/sources.rs`'s `SourceManager` owns the
+`Engine`, the active source and the folder it lives in. `open` reads the folder the settings name —
+the folder a verified restore adopted when one is recorded (`backup::open_library`), or the mirror's
+`Server/Library` — and keeps the launch's old answer of an empty engine and the reason when that
+folder cannot be read. `switch` opens the target before adopting it, the `backup::reopen` rule: a
+folder that cannot be opened answers `Err` with its name and leaves the engine, the active source and
+the recorded folder alone, and the catalog being left is never written, so its cursors, culls and
+held edits stay. A tap on the source already open opens nothing. The launch's migration of the source
+choice now runs before that open, so a file from before the choice existed has its answer on the first
+frame. The restore and rollback pages hand the engine they opened to `adopt_phone_library`, which
+re-reads the folder from the record `adopt` wrote. Every shell action, scan, backup, share, batch poll,
+remote-write removal and clean exit goes through the manager; no screen learns which library it reads.
+
+Two limits are recorded rather than discovered later. The mirror is empty until phase 4 fills it, and
+the phone-only actions (scan, backup, restore) still apply to whichever catalog is open, so phase 3's
+switcher must gate them while the mirror is the active source. The thumbnail cache is still one folder
+for both catalogs; it moves apart with the mirror's own thumbnails in phase 4.
+
+Fail-then-pass: the six tests in `sources.rs` did not compile against the previous build (E0432: no
+`SourceManager`, no `catalog_dir`) and pass now. They cover the launch on both sources, a launch after
+a restore, a switch that fingerprints both folders before and after each direction, a switch to the
+open source, a refused open, and the restore's adoption. `cargo test -p sortlens-mobile --lib` is 135.
+
+Gates: `cargo clippy -p sortlens-mobile --all-targets -- -D warnings` (exit 0); `cargo fmt --all --
+--check` (exit 0); `cargo test -p sortlens-mobile --lib` (135); `cargo xtask ci` (exit 0, layers, docs,
+a11y and workflows included); `cargo xtask snapshot` (exit 0, five golden tests); `cargo xtask mobile
+ios` (exit 0). Not run: the Android half of `cargo xtask mobile` (no NDK on this machine) and `cargo
+xtask screenshots` (no paint changed). **Main's CI is red independently of this slice:** run
+`47447688016` at `b3db239` failed only the `screenshots` job (`settings_sync_paints_in_both_themes`,
+both `lavapipe/settings-sync-*` goldens; the job first went red at `bff5cba`), and the run was still in
+progress when this tick checked at STEP 1. Under the loop's STEP 1 the next tick repairs that golden
+before taking another phase. Next: phase 3's onboarding question, Settings row and source chip, which
+now call this manager's `switch`.
 
 ## Next slice and execution rules
 

@@ -10,7 +10,8 @@ the "Lease note" at the bottom of `CHECKPOINT.md`.
 ## Identity
 
 - **Title:** Sortlens: sources loop (Phone and Server library)
-- **Lease id (live):** `scheduled-task:c7828bd8-7d31-4688-84d9-32127a5fe2c8`
+- **Lease id (live):** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`
+  (the task was re-created by the 2026-12-04 restore; the old `c7828bd8` id is stale)
 - **Cadence:** every 60 seconds (the scheduler's minimum). The lease below is what makes that
   safe: a tick disables the task first and re-enables it last, so ticks never overlap.
 - **Model:** DeepSeek V4.1 (DeepSeek Harness, `DeepSeek V4.1 Flash 1017`).
@@ -92,7 +93,7 @@ docs/scheduled_prompts/sortlens-sources-loop.md. Read it first.
 
 STEP 0, LEASE, before any other work: call list_scheduled_tasks, find the task titled
 "Sortlens: sources loop (Phone and Server library)" (id
-`scheduled-task:c7828bd8-7d31-4688-84d9-32127a5fe2c8`) and call
+`scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`) and call
 update_scheduled_task with {scheduledTaskId: that id, enabled: false} and nothing else. If the
 disable fails, stop; do not work with the schedule armed. Never enable, disable or edit any
 other scheduled task.
@@ -136,7 +137,7 @@ and its failing-then-passing test, `git push` to origin, confirm exit 0 and `git
 non-fast-forward stop and report; never `--force`. If you produced nothing, commit nothing.
 
 STEP LAST, RELEASE THE LEASE: after the work is pushed, call update_scheduled_task with
-{scheduledTaskId: `scheduled-task:c7828bd8-7d31-4688-84d9-32127a5fe2c8`,
+{scheduledTaskId: `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
 enabled: true} and nothing else and check the result has a nextRunAt in the future. Do this
 even when the tick shipped nothing or hit a blocker. Leave it disabled only when you cannot
 leave a clean tree this tick owns (or after two consecutive ticks that shipped nothing, or when
