@@ -4259,8 +4259,14 @@ the on-device Files/Documents round trip remains open.
     and both now say what SL-J11.3's switcher and SL-J11.4's mirror do. `cargo xtask docs` fails when
     either sentence returns or when the plan stops saying the shell reads either library, proven
     red-then-green and pinned by `xtask`'s `the_sweep_reports_a_restored_phone_only_library_claim`.
-    Still open: the fresh-toolchain and device probe (no NDK here; the paired iPhones report
-    `unavailable`) and the honestly recorded walk.
+    **Also 2026-12-06:** the fresh-toolchain and device probe — `cargo xtask probe` reads the pin in
+    `rust-toolchain.toml`, the sysroot's installed targets and components, the one NDK `mobile` would
+    build with, Xcode and the booted simulators (counted, never named), and prints `~` for a path under
+    the home folder. It reports a missing phone environment rather than failing it, and fails only a
+    pinned channel, target or component. On this Mac it says 1.98.0 with both pinned targets, no NDK,
+    Xcode and one booted simulator: the iOS half can run here and the Android half cannot. Proven by
+    five `xtask` tests, red then green. Still open: the honestly recorded walk, which the booted
+    simulator makes possible now.
 
 ### Phase 5 — Autonomous GitHub maintenance setup
 

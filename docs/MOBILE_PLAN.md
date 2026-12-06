@@ -5054,6 +5054,40 @@ row changes. Next: the rest of SL-J11.9 — a fresh-toolchain and device probe a
 with SL-J11.3's screenshot baseline still on the renderer, SL-J11.7 on an original-bytes route and
 SL-J11.8's Android rungs on the NDK.
 
+**Progress (2026-12-06, the probe says which half of the phone walk this machine can run).** SL-J11.9's
+fresh-toolchain and device probe: `cargo xtask probe` reports the facts a walk is recorded against
+instead of the walk asserting them. `xtask`'s `Pin::parse` reads the `[toolchain]` table of
+`rust-toolchain.toml` (a wrapped array is one list), `installed_targets` and `installed_components`
+read the sysroot's `lib/rustlib/<target>` folders and `bin` (`clippy` ships as `clippy-driver`),
+`resolve_ndk` is now the one NDK lookup `mobile` also uses, so a probe and a build cannot disagree
+about which NDK is in hand, `xcode-select -p` names Xcode, and `xcrun simctl list devices booted` is
+counted and never named. Every path under the home folder prints `~`, because a probe line describes
+a machine, not a person's directory. The phone environment is reported, never failed — no NDK is this
+Mac's truth — while a pinned channel, target or component that is missing fails, because then a
+gate's result would not mean what the walk says it means. The command is deliberately outside `ci`:
+the answer is the machine's.
+
+On this Mac (`cargo xtask probe`, 2026-12-06): toolchain `1.98.0` pinned and installed; both pinned
+targets (`aarch64-apple-ios`, `aarch64-linux-android`); `rustfmt` and `clippy` installed; no NDK
+(`ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` and `$ANDROID_HOME/ndk` name none, so `cargo xtask mobile
+android` cannot run here); Xcode at `/Applications/Xcode.app/Contents/Developer` with one booted
+simulator, so `cargo xtask mobile ios` can run and an on-simulator walk is possible; verdict: the iOS
+half can run here, the Android half cannot. That is the half of SL-J11.9's record that was missing:
+the walk itself (onboarding, connect, sync and switch on the booted simulator) is the next slice, and
+this probe is what it will be recorded against.
+
+Fail-then-pass: the five tests were written before `Probe`, `Pin` and `newest_ndk` existed and were red
+as compile errors (`E0422`, `E0425` twice, `E0433`, six errors), and are green: the report names a Mac
+that cannot run the Android half, a home path never leaves it, the pinned toolchain (not the missing
+NDK) is what fails, the pin parses a wrapped list from the file the build reads, and the newest NDK
+under an SDK is the one `mobile` builds with. Files: `xtask/src/main.rs`, `README.md`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check`, `cargo clippy -p xtask
+--all-targets -- -D warnings`, `cargo test -p xtask` (96 passed), the full `cargo xtask ci` and
+`cargo xtask snapshot`. Not run: `cargo xtask screenshots` (nothing paints) and `cargo xtask mobile`
+(no phone-facing crate changed; and this machine has no NDK for the Android half, which the probe
+says). Next: SL-J11.9's walk on the booted simulator, recorded from this probe's answer, then its
+ROADMAP tick.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

@@ -1,5 +1,33 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-seventh) — a probe names which half of the phone walk this machine can run
+
+- **Slice.** SL-J11.9's fresh-toolchain and device probe. `cargo xtask probe` reads the pin in
+  `rust-toolchain.toml` (`Pin::parse`, a wrapped array is one list), the sysroot's
+  `lib/rustlib/<target>` folders and `bin` (`clippy` ships as `clippy-driver`), the one NDK lookup
+  `mobile` now also asks (`resolve_ndk`, so a probe and a build cannot disagree about which NDK is in
+  hand), `xcode-select -p`, and the booted simulators, counted and never named. A path under the home
+  folder prints `~`. It fails only a pinned channel, target or component; a missing NDK or Xcode is
+  reported and the command still exits zero, because that is the machine's truth. It is outside `ci`:
+  the answer is the machine's. On this Mac it reads 1.98.0 with both pinned targets, no NDK, Xcode
+  and one booted simulator: the iOS half can run here and the Android half cannot.
+- **Fail-then-pass.** Five tests were written first and were red as compile errors (`Probe`, `Pin`
+  and `newest_ndk` did not exist: `E0422`, `E0425` twice, `E0433`, six errors); with the probe they
+  pass: the report names a Mac that cannot run the Android half, a home path never leaves it, the
+  pinned toolchain (not the missing NDK) is what fails, the pin parses a wrapped list from the file
+  the build reads, and the newest NDK under an SDK is the one `mobile` builds with. `cargo test -p
+  xtask` reads 96, from 91.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p xtask --all-targets -- -D warnings`
+  (exit 0); `cargo test -p xtask` (96 passed); the full `cargo xtask ci` (exit 0, including `docs`,
+  `layers`, `a11y`, `templates` and `workflows`); `cargo xtask snapshot` (5 passed, every published
+  output unchanged). Not run: `cargo xtask screenshots` — nothing paints; `cargo xtask mobile` — no
+  phone-facing crate changed, and the probe itself says this machine has no NDK for the Android half.
+- **Files.** `xtask/src/main.rs`, `README.md`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`. No new interface string; the six catalogues are unchanged.
+- **Next.** SL-J11.9's honestly recorded walk on the booted simulator (the probe names one up), then
+  its ROADMAP tick; SL-J11.3's screenshot baseline still waits on the renderer, SL-J11.7 on an
+  original-bytes route and SL-J11.8's Android rungs on an NDK.
+
 ## 2026-12-06 (two-hundred-and-forty-sixth) — a mirror that landed is read again on its own clock
 
 - **Slice.** SL-J11.4's refresh: a launch and a switch were the mirror's only two snapshot reads, so a

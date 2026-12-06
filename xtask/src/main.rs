@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         "test" => run("cargo", &["test", "--workspace"]),
         "mobile" => mobile(),
         "ios" => ios_build(),
+        "probe" => probe(),
         "layers" => layers(),
         "roots" => roots(),
         "assets" => assets(),
@@ -88,6 +89,8 @@ fn help() {
   test     run the workspace tests
   mobile   check the phone app and the crates under it for Android and iOS (`mobile android|ios` for one),
            asking the CRAFT_FONTS_SCRIPTS trim a phone build embeds with
+  probe    what this machine can run of the phone gates: the pinned toolchain, the phone
+           targets, the NDK and Xcode, and the halves it cannot run (SL-J11.9's walk record)
   ios      build the iOS host bundle: `ios sim` also installs and launches it on the booted
  simulator, `ios device` packs the unsigned device bundle into its IPA-shaped
  piece, `sortlens-<version>-ios-unsigned.ipa`, and stops before signing
@@ -206,22 +209,7 @@ fn android_cc_env(target: &str) -> Result<Vec<(String, String)>, String> {
     if std::env::var_os(format!("CC_{key}")).is_some() {
         return Ok(Vec::new());
     }
-    let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .find(|path| path.is_dir())
-        .or_else(|| {
-            let sdk = std::env::var_os("ANDROID_HOME").or_else(|| std::env::var_os("ANDROID_SDK_ROOT"))?;
-            let mut versions: Vec<PathBuf> = fs::read_dir(PathBuf::from(sdk).join("ndk"))
-                .ok()?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .collect();
-            versions.sort();
-            versions.pop()
-        });
-    let Some(ndk) = ndk else {
+    let Some(ndk) = resolve_ndk() else {
         return Ok(Vec::new());
     };
     let host = match std::env::consts::OS {
@@ -250,6 +238,335 @@ fn android_cc_env_in(bin: &Path, target: &str, api: u32, windows: bool) -> Vec<(
         (format!("CC_{key}"), bin.join(clang).display().to_string()),
         (format!("AR_{key}"), bin.join(ar).display().to_string()),
     ]
+}
+
+/// Report what this machine can run of the phone gates (SL-J11.9): the pinned toolchain, the phone
+/// targets, the NDK and Xcode. A walk recorded from this machine cites this answer instead of
+/// guessing, so "the Android half was not run" is a probed fact rather than prose.
+///
+/// The phone environment is reported, never failed: a Mac without an NDK is a Mac without an NDK,
+/// not a defect. A pinned channel, target or component that is missing is failed, because then the
+/// build in hand is not the one `rust-toolchain.toml` pins and a gate's result would not mean what
+/// the walk says it means. The command is deliberately outside `ci`: the answer is the machine's.
+fn probe() -> Result<(), String> {
+    let pin_text = fs::read_to_string("rust-toolchain.toml").map_err(|error| format!("rust-toolchain.toml: {error}"))?;
+    let pin = Pin::parse(&pin_text);
+    let rustc = command_line("rustc", &["--version"]);
+    let sysroot = command_line("rustc", &["--print", "sysroot"])
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir());
+    let targets = sysroot.as_deref().map(installed_targets).unwrap_or_default();
+    let components = sysroot.as_deref().map(installed_components).unwrap_or_default();
+    let xcode = if cfg!(target_os = "macos") {
+        command_line("xcode-select", &["-p"]).map(PathBuf::from)
+    } else {
+        None
+    };
+    let booted = if xcode.is_some() { booted_simulators() } else { 0 };
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let probe = Probe {
+        pin,
+        rustc,
+        targets,
+        components,
+        ndk: resolve_ndk(),
+        xcode,
+        booted,
+        home,
+    };
+    print!("{}", probe.report());
+    report("probe", probe.problems())
+}
+
+/// The toolchain `rust-toolchain.toml` pins, and the phone targets and components it names.
+#[derive(Debug)]
+struct Pin {
+    channel: String,
+    components: Vec<String>,
+    targets: Vec<String>,
+}
+
+impl Pin {
+    /// Read the `[toolchain]` section only: a `targets` key anywhere else is not this pin, and a
+    /// list wrapped over two lines is one list (the file is allowed to be long).
+    fn parse(text: &str) -> Pin {
+        let section = toolchain_section(text);
+        Pin {
+            channel: pin_string(&section, "channel").unwrap_or_default(),
+            components: pin_list(&section, "components"),
+            targets: pin_list(&section, "targets"),
+        }
+    }
+}
+
+/// The `[toolchain]` table of a `rust-toolchain.toml`, folded onto one line so a wrapped array
+/// parses like a short one.
+fn toolchain_section(text: &str) -> String {
+    let mut section = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            inside = line == "[toolchain]";
+            continue;
+        }
+        if inside {
+            section.push_str(line);
+            section.push(' ');
+        }
+    }
+    section
+}
+
+/// The first quoted string after `key =` in a folded section.
+fn pin_string(section: &str, key: &str) -> Option<String> {
+    let rest = section.split(&format!("{key} =")).nth(1)?;
+    rest.split('"').nth(1).map(str::to_string)
+}
+
+/// The quoted strings of the array after `key =` in a folded section.
+fn pin_list(section: &str, key: &str) -> Vec<String> {
+    let Some(rest) = section.split(&format!("{key} =")).nth(1) else {
+        return Vec::new();
+    };
+    let Some(list) = rest.split('[').nth(1).and_then(|rest| rest.split(']').next()) else {
+        return Vec::new();
+    };
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// What the probe found. Pure data, so the sentences a walk is recorded from are tested without
+/// asking the machine to be wrong.
+#[derive(Debug)]
+struct Probe {
+    pin: Pin,
+    /// `rustc --version`'s line, when a compiler answered.
+    rustc: Option<String>,
+    /// Every target with a `lib/rustlib/<target>` folder in the sysroot.
+    targets: Vec<String>,
+    /// The pinned components whose program is in the sysroot's `bin`.
+    components: Vec<String>,
+    /// The NDK `mobile` would build with, when there is one.
+    ndk: Option<PathBuf>,
+    /// `xcode-select -p`, when Xcode is installed.
+    xcode: Option<PathBuf>,
+    /// Booted simulators, counted and never named: a probe line is not a device list.
+    booted: usize,
+    /// The user's home folder, so a path under it prints `~`.
+    home: Option<PathBuf>,
+}
+
+impl Probe {
+    /// The lines a person and the walk record read, one per fact, in a fixed order.
+    fn report(&self) -> String {
+        let mut out = String::new();
+        let rustc = self.rustc.as_deref().unwrap_or("no rustc answered");
+        out.push_str(&format!("probe: toolchain {} pinned; {rustc}\n", self.pin.channel));
+
+        let installed: Vec<&str> = self
+            .pin
+            .targets
+            .iter()
+            .map(String::as_str)
+            .filter(|target| self.targets.iter().any(|have| have == target))
+            .collect();
+        let missing: Vec<&str> = self
+            .pin
+            .targets
+            .iter()
+            .map(String::as_str)
+            .filter(|target| !self.targets.iter().any(|have| have == target))
+            .collect();
+        out.push_str(&format!(
+            "probe: targets {} of {} installed: {}\n",
+            installed.len(),
+            self.pin.targets.len(),
+            names(&installed)
+        ));
+        if !missing.is_empty() {
+            out.push_str(&format!("probe: targets missing {}\n", names(&missing)));
+        }
+
+        let present: Vec<&str> = self
+            .pin
+            .components
+            .iter()
+            .map(String::as_str)
+            .filter(|component| self.components.iter().any(|have| have == component))
+            .collect();
+        let absent: Vec<&str> = self
+            .pin
+            .components
+            .iter()
+            .map(String::as_str)
+            .filter(|component| !self.components.iter().any(|have| have == component))
+            .collect();
+        out.push_str(&format!("probe: components {} installed\n", names(&present)));
+        if !absent.is_empty() {
+            out.push_str(&format!("probe: components missing {}\n", names(&absent)));
+        }
+
+        match &self.ndk {
+            Some(ndk) => out.push_str(&format!("probe: android NDK at {}; cargo xtask mobile android can run here\n", self.redact(ndk))),
+            None => out.push_str(
+                "probe: android no NDK: ANDROID_NDK_HOME, ANDROID_NDK_ROOT and $ANDROID_HOME/ndk name none; cargo xtask mobile android cannot run here\n",
+            ),
+        }
+        match &self.xcode {
+            Some(xcode) => out.push_str(&format!(
+                "probe: ios Xcode at {}; booted simulators: {}; cargo xtask mobile ios can run here\n",
+                self.redact(xcode),
+                self.booted
+            )),
+            None => out.push_str("probe: ios no Xcode (xcode-select -p answered nothing); cargo xtask mobile ios cannot run here\n"),
+        }
+
+        let verdict = match (self.ios(), self.android()) {
+            (true, true) => "the iOS half and the Android half can run here",
+            (true, false) => "the iOS half can run here; the Android half cannot",
+            (false, true) => "the Android half can run here; the iOS half cannot",
+            (false, false) => "neither the iOS half nor the Android half can run here",
+        };
+        out.push_str(&format!("probe: verdict {verdict}\n"));
+        out
+    }
+
+    /// The facts that are the repository's, not the machine's: a missing pin means the gates ran
+    /// against a toolchain nobody chose.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        match self.rustc.as_deref().and_then(rustc_channel) {
+            None => problems.push("no rustc answered (`rustc --version`), so the pinned toolchain cannot be checked".to_string()),
+            Some(channel) if channel != self.pin.channel => {
+                problems.push(format!("rustc is {channel}, not the pinned {}", self.pin.channel));
+            }
+            Some(_) => {}
+        }
+        for target in &self.pin.targets {
+            if !self.targets.contains(target) {
+                problems.push(format!("the pinned target {target} is not installed"));
+            }
+        }
+        for component in &self.pin.components {
+            if !self.components.contains(component) {
+                problems.push(format!("the pinned component {component} is not installed"));
+            }
+        }
+        problems
+    }
+
+    fn android(&self) -> bool {
+        self.ndk.is_some()
+    }
+
+    fn ios(&self) -> bool {
+        self.xcode.is_some()
+    }
+
+    /// A path under the home folder as `~`, with forward slashes: a probe line names the shape of
+    /// a machine, never a person's directory.
+    fn redact(&self, path: &Path) -> String {
+        if let Some(short) = self.home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+            let short = short.display().to_string().replace('\\', "/");
+            return if short.is_empty() { "~".to_string() } else { format!("~/{short}") };
+        }
+        path.display().to_string()
+    }
+}
+
+/// A list for a report line, `none` when it is empty.
+fn names(items: &[&str]) -> String {
+    if items.is_empty() { "none".to_string() } else { items.join(", ") }
+}
+
+/// The channel of a `rustc --version` line (`rustc 1.98.0 (…)`).
+fn rustc_channel(line: &str) -> Option<&str> {
+    line.trim().strip_prefix("rustc ")?.split_whitespace().next()
+}
+
+/// One line of a command's standard output, when it answered successfully.
+fn command_line(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// Every target installed in the sysroot, from the `lib/rustlib/<target>` folders a target's
+/// standard library is unpacked into.
+fn installed_targets(sysroot: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(sysroot.join("lib").join("rustlib")) else {
+        return Vec::new();
+    };
+    let mut targets: Vec<String> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join("lib").is_dir())
+        .filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .collect();
+    targets.sort();
+    targets
+}
+
+/// The pinned components whose program is in the sysroot's `bin`: `clippy` ships as
+/// `clippy-driver`, and that is what `cargo clippy` runs.
+fn installed_components(sysroot: &Path) -> Vec<String> {
+    let bin = sysroot.join("bin");
+    [("rustfmt", "rustfmt"), ("clippy", "clippy-driver")]
+        .into_iter()
+        .filter(|(_, program)| bin.join(program).is_file())
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Booted simulators, counted and never named. A machine that cannot answer counts zero.
+fn booted_simulators() -> usize {
+    Command::new("xcrun")
+        .args(["simctl", "list", "devices", "booted"])
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.contains("(Booted)"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// The NDK this machine would build the phone for: `ANDROID_NDK_HOME`, then `ANDROID_NDK_ROOT`,
+/// then the newest under `$ANDROID_HOME`/`$ANDROID_SDK_ROOT`'s `ndk` folder. `mobile` and `probe`
+/// ask this one function, so a walk cannot be recorded against an NDK the build would not use.
+fn resolve_ndk() -> Option<PathBuf> {
+    ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+        .or_else(|| {
+            let sdk = std::env::var_os("ANDROID_HOME").or_else(|| std::env::var_os("ANDROID_SDK_ROOT"))?;
+            newest_ndk(&PathBuf::from(sdk).join("ndk"))
+        })
+}
+
+/// The newest version folder under an SDK's `ndk` directory.
+fn newest_ndk(ndk: &Path) -> Option<PathBuf> {
+    let mut versions: Vec<PathBuf> = fs::read_dir(ndk).ok()?.filter_map(Result::ok).map(|entry| entry.path()).collect();
+    versions.sort();
+    versions.pop()
 }
 
 /// [`run`] with environment variables set for the child only.
@@ -1385,5 +1702,99 @@ mod tests {
         let missing = std::env::temp_dir().join("sortlens-adopt-not-really-here");
         let err = frames_under(&missing).expect_err("a missing folder is an error");
         assert!(err.contains("sortlens-adopt-not-really-here"), "{err}");
+    }
+    /// SL-J11.9's probe: the halves this machine cannot run are named, not implied, so a walk
+    /// recorded from it says what was actually possible instead of what the repository wishes.
+    #[test]
+    fn the_probe_names_the_halves_this_machine_cannot_run() {
+        let probe = probe_fixture();
+        let report = probe.report();
+        assert!(report.contains("toolchain 1.98.0 pinned"), "{report}");
+        assert!(
+            report.contains("targets 2 of 2 installed: aarch64-apple-ios, aarch64-linux-android"),
+            "{report}"
+        );
+        assert!(report.contains("android no NDK"), "{report}");
+        assert!(report.contains("mobile android cannot run here"), "{report}");
+        assert!(report.contains("Xcode at /Applications/Xcode.app"), "{report}");
+        assert!(report.contains("booted simulators: 1"), "{report}");
+        assert!(report.contains("mobile ios can run here"), "{report}");
+        assert!(report.contains("the iOS half can run here; the Android half cannot"), "{report}");
+        assert!(probe.problems().is_empty(), "{:?}", probe.problems());
+    }
+
+    /// A personal home path never leaves the probe: the NDK and the sysroot live under it.
+    #[test]
+    fn the_probe_writes_a_home_directory_as_a_tilde() {
+        let home = PathBuf::from("/home/example");
+        let mut probe = probe_fixture();
+        probe.home = Some(home.clone());
+        probe.ndk = Some(home.join("Library").join("Android").join("sdk").join("ndk").join("26.1"));
+        let report = probe.report();
+        assert!(report.contains("~/Library/Android/sdk/ndk/26.1"), "{report}");
+        assert!(!report.contains("/home/example"), "{report}");
+    }
+
+    /// The phone environment is reported, never failed: no NDK and no Xcode is this Mac's truth.
+    #[test]
+    fn the_probe_fails_on_the_pinned_toolchain_not_the_phones_environment() {
+        let mut probe = probe_fixture();
+        probe.ndk = None;
+        probe.xcode = None;
+        assert!(probe.problems().is_empty(), "a machine with no NDK and no Xcode is still valid");
+
+        probe.rustc = Some("rustc 1.97.0 (abc 2026-07-01)".into());
+        probe.targets.retain(|target| target != "aarch64-linux-android");
+        probe.components.retain(|component| component != "clippy");
+        let problems = probe.problems();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems.iter().any(|problem| problem.contains("1.98.0")), "{problems:?}");
+        assert!(
+            problems.iter().any(|problem| problem.contains("aarch64-linux-android")),
+            "{problems:?}"
+        );
+        assert!(problems.iter().any(|problem| problem.contains("clippy")), "{problems:?}");
+    }
+
+    /// The pin is read from the file the build reads, including a list wrapped over two lines.
+    #[test]
+    fn the_pin_comes_from_the_toolchain_file_the_build_uses() {
+        let pin = Pin::parse(
+            "[toolchain]\nchannel = \"1.98.0\"\ncomponents = [\"rustfmt\", \"clippy\"]\n\
+             targets = [\"aarch64-linux-android\",\n    \"aarch64-apple-ios\"]\nprofile = \"minimal\"\n",
+        );
+        assert_eq!(pin.channel, "1.98.0");
+        assert_eq!(pin.components, ["rustfmt", "clippy"]);
+        assert_eq!(pin.targets, ["aarch64-linux-android", "aarch64-apple-ios"]);
+    }
+
+    /// The NDK the probe names is the one `mobile` would build with: the newest under the SDK.
+    #[test]
+    fn the_newest_ndk_under_an_sdk_is_the_one_the_phone_builds_with() {
+        let workspace = std::env::temp_dir().join(format!("sortlens-ndk-{}", std::process::id()));
+        let ndk = workspace.join("ndk");
+        fs::create_dir_all(ndk.join("25.2")).expect("an older NDK");
+        fs::create_dir_all(ndk.join("26.1")).expect("a newer NDK");
+        assert_eq!(newest_ndk(&ndk), Some(ndk.join("26.1")));
+        assert_eq!(newest_ndk(&workspace.join("none")), None, "an SDK with no NDK names nothing");
+        fs::remove_dir_all(&workspace).ok();
+    }
+
+    /// A machine that can run both halves: each test moves the one fact it is about.
+    fn probe_fixture() -> Probe {
+        Probe {
+            pin: Pin {
+                channel: "1.98.0".into(),
+                components: vec!["rustfmt".into(), "clippy".into()],
+                targets: vec!["aarch64-apple-ios".into(), "aarch64-linux-android".into()],
+            },
+            rustc: Some("rustc 1.98.0 (88d9e12ae 2026-08-18)".into()),
+            targets: vec!["aarch64-apple-ios".into(), "aarch64-linux-android".into()],
+            components: vec!["rustfmt".into(), "clippy".into()],
+            ndk: None,
+            xcode: Some(PathBuf::from("/Applications/Xcode.app")),
+            booted: 1,
+            home: None,
+        }
     }
 }

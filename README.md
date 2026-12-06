@@ -130,6 +130,7 @@ cargo run -p sortlens-cli -- --library ./lib stats
 cargo xtask ci                # fmt, clippy, tests, layers, roots, assets, fonts, version, attribution, a11y, docs, templates
 cargo xtask snapshot          # diff the recorded CLI output
 cargo xtask layers            # only the architecture rules
+cargo xtask probe             # what this machine can run: pinned toolchain, phone targets, NDK, Xcode
 cargo xtask perf              # measure scan, index, thumbnails, suggestions, frames (release build)
 ```
 
