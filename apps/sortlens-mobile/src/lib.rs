@@ -1285,7 +1285,7 @@ impl eframe::App for App {
         self.ui.safe_bottom = layout.0.bottom.max(0.0);
         let tokens = self.ui.theme.tokens();
         ui.painter().rect_filled(screen, 0, tokens.bg);
-        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, insets)));
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, layout)));
         // The library on screen decides which cache paints (SL-J11.4): this phone's own pictures are
         // decoded from its files, the computer's arrive over the paired wire, and neither cache ever
         // holds a tier made for the other machine's photographs.
@@ -1295,9 +1295,6 @@ impl eframe::App for App {
             &mut self.thumbs
         };
         let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), thumbs);
-
-        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect(screen, layout)));
-        let actions = sortlens_ui::show(&mut content, &mut self.ui, &mut self.engine, &mut self.thumbs);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
         // says whether a photograph owns the screen: under one they are the picture's own black, so the
         // field runs to the phone's edges instead of ending in two bar-coloured bands.
