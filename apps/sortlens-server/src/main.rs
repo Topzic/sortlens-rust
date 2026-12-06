@@ -39,6 +39,8 @@ Options:
                        Internet
   --port N             the port to listen on (default: an ephemeral one, printed on start)
   --album DIR          where uploads land (default: <library>/inbox)
+  --derivatives DIR    where encoded thumbnail derivatives are cached (default: <library>/derivatives)
+  --derivatives-mb N   byte cap for the derivative cache in MiB (default: 2048)
   --tokens FILE        the token store (default: <library>/remote-tokens.json)
   --code NNNNNN        pin the pairing code (default: generated and printed)
   --pair-ttl-secs N    how long a pairing code lives (default: 600)
@@ -63,7 +65,7 @@ Routes:
   POST /api             {method, params} with a bearer token -> the registry's answer
   POST /upload          a resumable chunk into the album folder
   GET  /upload/<id>     how much of an upload the host already holds
-  GET  /thumb/<id>/<n>  one photograph's thumbnail as PNG, edge n pixels (16 to 1024)
+  GET  /thumb/<id>/<n>  one photograph's thumbnail as WebP (or JPEG fallback), edge n pixels (16 to 2048)
 ";
 
 fn main() -> std::process::ExitCode {
@@ -87,6 +89,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let mut allow_plaintext_lan = false;
     let mut port = 0u16;
     let mut album: Option<PathBuf> = None;
+    let mut derivatives: Option<PathBuf> = None;
+    let mut derivatives_mb: u64 = sortlens_thumbs::derived::DEFAULT_CACHE_MB;
     let mut tokens: Option<PathBuf> = None;
     let mut code: Option<String> = None;
     let mut ttl = CODE_TTL_SECS;
@@ -108,6 +112,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
             },
             "--port" => port = value("--port")?.parse::<u16>().map_err(|_| "--port is a number".to_string())?,
             "--album" => album = Some(PathBuf::from(value("--album")?)),
+            "--derivatives" => derivatives = Some(PathBuf::from(value("--derivatives")?)),
+            "--derivatives-mb" => {
+                derivatives_mb = value("--derivatives-mb")?
+                    .parse::<u64>()
+                    .map_err(|_| "--derivatives-mb is a number".to_string())?;
+            }
             "--tokens" => tokens = Some(PathBuf::from(value("--tokens")?)),
             "--code" => {
                 let pinned = value("--code")?;
@@ -150,6 +160,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let library = library.ok_or("--library DIR is required")?;
     let tokens = tokens.unwrap_or_else(|| library.join("remote-tokens.json"));
     let album = album.unwrap_or_else(|| library.join("inbox"));
+    let derivatives = derivatives.unwrap_or_else(|| library.join("derivatives"));
+    let derivatives_budget = derivatives_mb.saturating_mul(1024 * 1024);
     // How far this start exposes the library, decided before a catalogue is opened or a socket
     // is bound: a LAN bind serves the pinned identity unless plaintext was asked for by name.
     let exposure = deployment(bind_lan, tls, allow_plaintext_lan);
@@ -167,6 +179,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     let config = api::ServerConfig {
         album: album.clone(),
+        derivatives: sortlens_thumbs::derived::DerivativeCache::new(derivatives.clone(), derivatives_budget),
         // A pairing grants the browsing and cull scopes, never `delete`: removing originals from
         // this library is asked for by name with `--allow delete`, so no phone is handed it by
         // installing (SL-J11.5).
@@ -211,6 +224,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         None
     };
     println!("album {}", album.display());
+    println!("derivatives {} ({derivatives_mb} MiB cap)", derivatives.display());
     println!("tokens {}", tokens.display());
     let fingerprint = tls_identity.as_ref().map(|identity| identity.pin().to_string());
     println!("pairing {}", server.pairing_code());

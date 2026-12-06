@@ -8,21 +8,25 @@ use sortlens_engine::Engine;
 use sortlens_remote::allowlist;
 use sortlens_remote::pairing::{PairError, PairingGate};
 use sortlens_remote::tokens::{Permission, Permissions, TokenStore};
+use sortlens_thumbs::derived::{self, DerivativeCache};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The smallest edge a thumbnail request may ask for. Below it a browser is upscaling a
 /// few pixels over a grid cell, which the client can do itself from a bigger answer.
 const THUMB_MIN_EDGE: u32 = 16;
-/// The largest edge: the detail tier the desktop's own detail view decodes at. A larger
-/// request would mean decoding the primary image to serve a grid cell.
-const THUMB_MAX_EDGE: u32 = sortlens_thumbs::DETAIL;
+/// The largest edge: the full preview tier (`Tier::Full`, 2048 px). Anything larger belongs
+/// on `/original`.
+const THUMB_MAX_EDGE: u32 = derived::Tier::Full.edge();
 
-/// The whole server: one engine, one token store, one pairing gate.
+/// The whole server: one engine, one token store, one pairing gate, and one derivative cache.
 pub struct Server {
     engine: Engine,
     tokens: TokenStore,
     gate: Mutex<PairingGate>,
+    derivatives: DerivativeCache,
+    thumb_encodes: AtomicU64,
     /// Where uploads land.
     pub album: PathBuf,
     /// The scopes a newly paired device gets.
@@ -37,6 +41,8 @@ pub struct Server {
 pub struct ServerConfig {
     /// Where uploads land.
     pub album: PathBuf,
+    /// Where encoded thumbnail derivatives live and their byte cap.
+    pub derivatives: DerivativeCache,
     /// The scopes a newly paired device gets.
     pub grants: Permissions,
     /// The body cap the HTTP reader is given.
@@ -52,11 +58,20 @@ impl Server {
             engine,
             tokens,
             gate: Mutex::new(gate),
+            derivatives: config.derivatives,
+            thumb_encodes: AtomicU64::new(0),
             album: config.album,
             grants: config.grants,
             max_upload: config.max_upload,
             pairing_file: config.pairing_file,
         }
+    }
+
+    /// How many thumbnail derivatives this server instance has decoded and encoded on cache misses.
+    #[cfg(test)]
+    #[must_use]
+    pub fn thumb_encodes(&self) -> u64 {
+        self.thumb_encodes.load(Ordering::Relaxed)
     }
 
     /// A fresh pairing code, printed and persisted.
@@ -282,61 +297,89 @@ impl Server {
         Response::json(outcome.status, outcome.body)
     }
 
-    /// One photograph's thumbnail as PNG bytes: `GET /thumb/<photo-id>/<edge>` under the
-    /// paired token's `read` scope. A device over the wire cannot read the photo files, so
-    /// its grid needs this the way the desktop needs its cache. The edge
-    /// is bounded: below [`THUMB_MIN_EDGE`] the answer would be upscaled nonsense, above
-    /// [`THUMB_MAX_EDGE`] it would mean decoding a primary image to serve a grid cell.
-    /// The bytes are the same lossless PNG the export path writes, and a photo whose file
-    /// cannot be read answers 404 — a page must show a hole, not a lie.
+    /// One photograph's thumbnail derivative: `GET /thumb/<photo-id>/<edge>` under the paired
+    /// token's `read` scope.
+    ///
+    /// Maps `edge` (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`) to the smallest quantised [`derived::Tier`]
+    /// that covers it without upscaling past the source image, negotiates lossy WebP (when
+    /// `Accept` includes `image/webp`) or JPEG fallback, checks `If-None-Match` for `304 Not
+    /// Modified`, and caches the encoded bytes on disk keyed by `(photo.key, tier, format)`.
     fn thumb(&mut self, request: &Request, rest: &str) -> Response {
         let device = match self.authorise(request, Permission::Read) {
             Ok(device) => device,
             Err(response) => return response,
         };
-        let Some((id_text, edge_text)) = rest.split_once('/') else {
-            return Response::json(400, json!({ "ok": false, "error": "the path is /thumb/<photo-id>/<edge>" }));
+        let (id, edge) = match parse_thumb_target(rest) {
+            Ok(target) => target,
+            Err(response) => return response,
         };
-        let Ok(id_value) = id_text.parse::<u64>() else {
-            return Response::json(400, json!({ "ok": false, "error": "the photo id is not a number" }));
-        };
-        let Ok(edge) = edge_text.parse::<u32>() else {
-            return Response::json(400, json!({ "ok": false, "error": "the edge is not a number" }));
-        };
-        if !(THUMB_MIN_EDGE..=THUMB_MAX_EDGE).contains(&edge) {
-            return Response::json(
-                400,
-                json!({ "ok": false, "error": format!("the edge is {THUMB_MIN_EDGE} to {THUMB_MAX_EDGE} pixels") }),
-            );
-        }
-        let id = PhotoId(id_value);
         let Some(photo) = self.engine.photo(id) else {
             return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
         };
+        let tier = derived::tier_for(edge);
+        let format = derived::EncodedFormat::from_accept(request.header("accept"));
+        let etag = derived::etag(photo.key, tier, format);
+        let mut headers = vec![
+            ("ETag", etag.clone()),
+            ("Cache-Control", "immutable, max-age=31536000".to_string()),
+            ("Vary", "Accept".to_string()),
+            ("X-Sortlens-Tier", tier.edge().to_string()),
+        ];
+
+        if let Some(inm) = request.header("if-none-match")
+            && derived::etag_matches(inm, &etag)
+        {
+            println!("remote {} thumb {} {}px tier={} 304", device.device, id, edge, tier.edge());
+            return Response::not_modified(headers);
+        }
+
         let path = std::path::Path::new(&photo.root).join(&photo.rel);
-        let decoded = match sortlens_thumbs::decode_file(&path, edge) {
+        if std::fs::metadata(&path).is_err() {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        }
+
+        if let Some(cached) = self.derivatives.get(photo.key, tier, format) {
+            headers.push(("X-Sortlens-Cache", "hit".to_string()));
+            println!(
+                "remote {} thumb {} {}px tier={} {} hit ({} B)",
+                device.device,
+                id,
+                edge,
+                tier.edge(),
+                format.ext(),
+                cached.len()
+            );
+            return Response::bytes_with(200, format.mime(), cached, headers);
+        }
+
+        let decoded = match sortlens_thumbs::decode_file(&path, tier.edge()) {
             Ok(decoded) => decoded,
             Err(_) => {
                 return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
             }
         };
-        let Ok(image) =
-            craft_image_codecs::Image::from_u8(decoded.width, decoded.height, craft_image_codecs::ChannelLayout::Rgba, decoded.rgba)
-        else {
-            return Response::json(500, json!({ "ok": false, "error": "the decoded thumbnail could not be wrapped" }));
-        };
-        let png = match craft_image_codecs::encode(
-            &image,
-            craft_image_codecs::Format::Png,
-            &craft_image_codecs::EncodeOptions::default(),
-        ) {
-            Ok(png) => png,
+        let encoded = match derived::encode_format(tier, format, &decoded) {
+            Ok(encoded) => encoded,
             Err(_) => {
                 return Response::json(500, json!({ "ok": false, "error": "the thumbnail could not be encoded" }));
             }
         };
-        println!("remote {} thumb {} {}px", device.device, id, edge);
-        Response::bytes(200, "image/png", png)
+        let encodes = self.thumb_encodes.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.derivatives.put(photo.key, tier, format, &encoded);
+        if encodes.is_multiple_of(32) || self.derivatives.budget() < 64 * 1024 * 1024 {
+            let _ = self.derivatives.enforce_budget();
+        }
+        headers.push(("X-Sortlens-Cache", "miss".to_string()));
+        println!(
+            "remote {} thumb {} {}px tier={} {} miss ({} B)",
+            device.device,
+            id,
+            edge,
+            tier.edge(),
+            format.ext(),
+            encoded.len()
+        );
+        Response::bytes_with(200, format.mime(), encoded, headers)
     }
 
     /// One photograph's own file as the bytes the catalog holds: `GET /original/<photo-id>`
@@ -405,6 +448,104 @@ fn original_content_type(rel: &str) -> &'static str {
     }
 }
 
+fn parse_thumb_target(rest: &str) -> Result<(PhotoId, u32), Response> {
+    let Some((id_text, edge_text)) = rest.split_once('/') else {
+        return Err(Response::json(
+            400,
+            json!({ "ok": false, "error": "the path is /thumb/<photo-id>/<edge>" }),
+        ));
+    };
+    let Ok(id_value) = id_text.parse::<u64>() else {
+        return Err(Response::json(400, json!({ "ok": false, "error": "the photo id is not a number" })));
+    };
+    let Ok(edge) = edge_text.parse::<u32>() else {
+        return Err(Response::json(400, json!({ "ok": false, "error": "the edge is not a number" })));
+    };
+    if !(THUMB_MIN_EDGE..=THUMB_MAX_EDGE).contains(&edge) {
+        return Err(Response::json(
+            400,
+            json!({ "ok": false, "error": format!("the edge is {THUMB_MIN_EDGE} to {THUMB_MAX_EDGE} pixels") }),
+        ));
+    }
+    Ok((PhotoId(id_value), edge))
+}
+
 fn bad_request(message: String) -> Response {
     Response::json(400, json!({ "ok": false, "error": message }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sortlens_testkit::Fixture;
+    use std::time::Duration;
+
+    fn test_server(name: &str) -> (Fixture, Server, String) {
+        let fixture = Fixture::new(name);
+        fixture.jpeg_detailed("Photos/a.jpg", 640, 480, 11);
+        let library = fixture.root().join("library");
+        let photos = fixture.root().join("Photos");
+        let mut engine = Engine::open(&library).expect("open");
+        engine
+            .run("library.addFolder", &json!({ "path": photos.to_string_lossy() }))
+            .expect("scan");
+        while engine.poll().is_some() || engine.scan_progress().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut tokens = TokenStore::load(library.join("remote-tokens.json")).expect("tokens");
+        let token = "a".repeat(64);
+        tokens
+            .issue_for_install(token.clone(), "phone", "", Permissions::from_list(&[Permission::Read]), 100)
+            .expect("issue");
+        let gate = PairingGate::new("123456".to_string(), 100, 600);
+        let config = ServerConfig {
+            album: fixture.root().join("inbox"),
+            derivatives: DerivativeCache::new(library.join("derivatives"), 64 * 1024 * 1024),
+            grants: Permissions::from_list(&[Permission::Read]),
+            max_upload: 1024 * 1024,
+            pairing_file: None,
+        };
+        let server = Server::new(engine, tokens, gate, config);
+        (fixture, server, token)
+    }
+
+    #[test]
+    fn thumb_encodes_counter_stays_at_one_on_cache_hit_and_304() {
+        let (_fixture, mut server, token) = test_server("api-thumb-counter");
+        let photo = server.engine_mut().photo(PhotoId(1)).expect("photo 1");
+        let expected_etag = derived::etag(photo.key, derived::Tier::Grid, derived::EncodedFormat::WebP);
+
+        let req = Request {
+            method: "GET".to_string(),
+            path: "/thumb/1/320".to_string(),
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("accept".to_string(), "image/webp".to_string()),
+            ],
+            body: Vec::new(),
+        };
+        let first = server.handle(&req, 100);
+        assert_eq!(first.status(), 200);
+        assert_eq!(server.thumb_encodes(), 1, "first miss decodes and encodes once");
+
+        let second = server.handle(&req, 100);
+        assert_eq!(second.status(), 200);
+        assert_eq!(second.body(), first.body());
+        assert_eq!(server.thumb_encodes(), 1, "cache hit does zero recomputation");
+
+        let cond = Request {
+            method: "GET".to_string(),
+            path: "/thumb/1/320".to_string(),
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("accept".to_string(), "image/webp".to_string()),
+                ("if-none-match".to_string(), expected_etag),
+            ],
+            body: Vec::new(),
+        };
+        let third = server.handle(&cond, 100);
+        assert_eq!(third.status(), 304);
+        assert!(third.body().is_empty());
+        assert_eq!(server.thumb_encodes(), 1, "304 does zero recomputation");
+    }
 }

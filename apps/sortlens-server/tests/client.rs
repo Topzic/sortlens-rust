@@ -313,7 +313,7 @@ fn a_token_without_read_cannot_pull_the_snapshot() {
     assert!(error.to_string().contains("read"), "the refusal names the missing scope: {error}");
 }
 
-/// A paired device reads thumbnails over the wire: PNG bytes that decode to the photograph's
+/// A paired device reads thumbnails over the wire: WebP bytes that decode to the photograph's
 /// own pixels, the refusals named, and a hole where the file has gone.
 #[test]
 fn a_paired_device_reads_thumbnails_over_the_wire() {
@@ -322,29 +322,44 @@ fn a_paired_device_reads_thumbnails_over_the_wire() {
     let mut device = server.device();
     device.pair(&server.code, "phone").expect("pair");
 
-    // Photo 1 is the red 48×32 fixture; the answer is a PNG that decodes to its own pixels,
+    // Photo 1 is the red 48×32 fixture; the answer is a WebP that decodes to its own pixels,
     // never upscaled past the file.
-    let png = device.thumbnail(sortlens_core::PhotoId(1), 64).expect("thumbnail");
+    let webp = device.thumbnail(sortlens_core::PhotoId(1), 64).expect("thumbnail");
     assert!(
-        png.starts_with(b"\x89PNG"),
-        "the wire carries a PNG, not a private format: {:02x?}",
-        &png[..8.min(png.len())]
+        webp.len() >= 12 && &webp[0..4] == b"RIFF" && &webp[8..12] == b"WEBP",
+        "the wire carries WebP, not PNG or a private format: {:02x?}",
+        &webp[..12.min(webp.len())]
     );
-    let decoded = sortlens_thumbs::decode_image(&png, 4096).expect("the PNG decodes");
+    let decoded = sortlens_thumbs::decode_image(&webp, 4096).expect("the WebP decodes");
     assert_eq!((decoded.width, decoded.height), (48, 32), "no upscaling past the file's own pixels");
     for channel in 0..3 {
         let got = decoded.rgba[channel] as i32;
         let want = [210, 60, 40][channel];
-        assert!((got - want).abs() <= 2, "channel {channel}: {got} vs the fixture's {want}");
+        assert!((got - want).abs() <= 10, "channel {channel}: {got} vs the fixture's {want}");
     }
 
-    // The route bounds the edge, and says so.
+    // Verify wire headers directly: Content-Type image/webp, ETag, Cache-Control, Vary, X-Sortlens-Tier.
+    let token = device.token().expect("paired").to_string();
+    let (status, headers, raw_body) = raw_thumb(&server.addr, &token, 1, 64, &[("Accept", "image/webp")]);
+    assert_eq!(status, 200);
+    assert_eq!(header_value(&headers, "content-type").as_deref(), Some("image/webp"));
+    assert_eq!(header_value(&headers, "x-sortlens-tier").as_deref(), Some("320"));
+    assert!(header_value(&headers, "etag").is_some(), "ETag header present: {headers}");
+    assert!(
+        header_value(&headers, "cache-control")
+            .as_deref()
+            .is_some_and(|v| v.contains("immutable")),
+        "immutable Cache-Control header present: {headers}"
+    );
+    assert_eq!(raw_body, webp, "the cached derivative is byte-identical");
+
+    // The route bounds the edge, and says so (ceiling raised to 2048 for Tier::Full).
     let error = device.thumbnail(sortlens_core::PhotoId(1), 8).expect_err("edge below the floor");
     assert!(error.to_string().contains("16"), "the floor is named: {error}");
     let error = device
         .thumbnail(sortlens_core::PhotoId(1), 4096)
         .expect_err("edge above the ceiling");
-    assert!(error.to_string().contains("1024"), "the ceiling is named: {error}");
+    assert!(error.to_string().contains("2048"), "the ceiling is named: {error}");
 
     // A photo the catalog does not hold is a 404, not a panic.
     let error = device.thumbnail(sortlens_core::PhotoId(999), 64).expect_err("unknown photo");
@@ -355,6 +370,148 @@ fn a_paired_device_reads_thumbnails_over_the_wire() {
     std::fs::remove_file(&gone).expect("the fixture is removed");
     let error = device.thumbnail(sortlens_core::PhotoId(1), 64).expect_err("file gone");
     assert!(error.to_string().contains("could not be read"), "a missing file is named: {error}");
+}
+
+/// A thumbnail computed once lands in the server's derivative cache and is never decoded or
+/// re-encoded on the second request: the cache header flips from miss to hit, the file on disk
+/// keeps its mtime, and the wire bytes are byte-identical.
+#[test]
+fn a_thumbnail_the_wire_answered_once_is_not_recomputed() {
+    let library = Library::build("client-thumb-cache");
+    let deriv_dir = library._fixture.root().join("derivatives-custom");
+    let deriv_arg = deriv_dir.to_string_lossy().into_owned();
+    let server = Server::spawn(
+        &library,
+        &["--code", "258258", "--derivatives", &deriv_arg, "--derivatives-mb", "64"],
+    );
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let (status1, headers1, body1) = raw_thumb(&server.addr, &token, 1, 320, &[("Accept", "image/webp")]);
+    assert_eq!(status1, 200);
+    assert_eq!(header_value(&headers1, "content-type").as_deref(), Some("image/webp"));
+    assert_eq!(header_value(&headers1, "x-sortlens-cache").as_deref(), Some("miss"));
+
+    // Locate the cached derivative file on disk (must be .webp, never .rgba).
+    let mut cached_files = Vec::new();
+    for bucket in std::fs::read_dir(&deriv_dir).expect("derivatives dir exists").flatten() {
+        for entry in std::fs::read_dir(bucket.path()).expect("bucket").flatten() {
+            cached_files.push(entry.path());
+        }
+    }
+    assert_eq!(cached_files.len(), 1, "exactly one derivative file cached: {cached_files:?}");
+    assert_eq!(
+        cached_files[0].extension().and_then(|e| e.to_str()),
+        Some("webp"),
+        "server caches encoded WebP, never RGBA"
+    );
+    let mtime_before = std::fs::metadata(&cached_files[0]).expect("meta").modified().expect("mtime");
+
+    let (status2, headers2, body2) = raw_thumb(&server.addr, &token, 1, 320, &[("Accept", "image/webp")]);
+    assert_eq!(status2, 200);
+    assert_eq!(header_value(&headers2, "x-sortlens-cache").as_deref(), Some("hit"));
+    assert_eq!(body1, body2, "cache hit serves identical bytes");
+    let mtime_after = std::fs::metadata(&cached_files[0]).expect("meta").modified().expect("mtime");
+    assert_eq!(mtime_before, mtime_after, "cached file was not rewritten on hit");
+}
+
+/// A conditional request whose `If-None-Match` matches the thumbnail's `ETag` answers `304 Not
+/// Modified` with an empty body and no recomputation.
+#[test]
+fn a_thumbnail_that_matches_the_etag_is_a_304_with_no_body() {
+    let library = Library::build("client-thumb-304");
+    let server = Server::spawn(&library, &["--code", "369258"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let (status1, headers1, body1) = raw_thumb(&server.addr, &token, 1, 320, &[("Accept", "image/webp")]);
+    assert_eq!(status1, 200);
+    assert!(!body1.is_empty());
+    let etag = header_value(&headers1, "etag").expect("200 response carries ETag");
+
+    let (status2, headers2, body2) = raw_thumb(&server.addr, &token, 1, 320, &[("Accept", "image/webp"), ("If-None-Match", &etag)]);
+    assert_eq!(status2, 304, "matching ETag answers 304 Not Modified: {headers2}");
+    assert!(body2.is_empty(), "304 carries no body, got {} bytes", body2.len());
+    assert_eq!(header_value(&headers2, "etag").as_deref(), Some(etag.as_str()));
+    assert_eq!(header_value(&headers2, "x-sortlens-tier").as_deref(), Some("320"));
+
+    // A non-matching ETag still answers 200 with the bytes.
+    let (status3, _, body3) = raw_thumb(
+        &server.addr,
+        &token,
+        1,
+        320,
+        &[("Accept", "image/webp"), ("If-None-Match", "\"stale-etag\"")],
+    );
+    assert_eq!(status3, 200);
+    assert_eq!(body3, body1);
+}
+
+/// When a client omits `Accept: image/webp`, the server falls back to JPEG (never PNG or raw),
+/// with a distinct ETag so WebP and JPEG representations do not collide.
+#[test]
+fn a_thumbnail_falls_back_to_jpeg_when_webp_is_not_accepted() {
+    let library = Library::build("client-thumb-jpeg");
+    let server = Server::spawn(&library, &["--code", "741852"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let (status_jpg, headers_jpg, body_jpg) = raw_thumb(&server.addr, &token, 1, 320, &[]);
+    assert_eq!(status_jpg, 200);
+    assert_eq!(header_value(&headers_jpg, "content-type").as_deref(), Some("image/jpeg"));
+    assert!(
+        body_jpg.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "JPEG fallback carries real JPEG bytes: {:02x?}",
+        &body_jpg[..8.min(body_jpg.len())]
+    );
+    let decoded = sortlens_thumbs::decode_image(&body_jpg, 4096).expect("JPEG fallback decodes");
+    assert_eq!((decoded.width, decoded.height), (48, 32));
+
+    let (status_webp, headers_webp, _) = raw_thumb(&server.addr, &token, 1, 320, &[("Accept", "image/webp")]);
+    assert_eq!(status_webp, 200);
+    assert_eq!(header_value(&headers_webp, "content-type").as_deref(), Some("image/webp"));
+    assert_ne!(
+        header_value(&headers_jpg, "etag"),
+        header_value(&headers_webp, "etag"),
+        "WebP and JPEG ETags must be distinct"
+    );
+}
+
+fn raw_thumb(addr: &str, token: &str, id: u64, edge: u32, extra_headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+    let mut req = format!("GET /thumb/{id}/{edge} HTTP/1.1\r\nHost: sortlens\r\nAuthorization: Bearer {token}\r\n");
+    for (name, value) in extra_headers {
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    req.push_str("\r\n");
+    let mut stream = TcpStream::connect(addr).expect("server listening");
+    stream.write_all(req.as_bytes()).expect("write request");
+    stream.flush().expect("flush");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let head_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("response has header terminator");
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("status line");
+    (status, head, raw[head_end + 4..].to_vec())
+}
+
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
 }
 
 /// A paired device reads a photograph's own file over the wire, not only a thumbnail: a copy

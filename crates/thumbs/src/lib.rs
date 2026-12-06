@@ -18,6 +18,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 // Poster decoding needs a seekable file reader, which a path always offers here.
+/// Server-side encoded derivative tiers and byte-bounded LRU disk cache.
+pub mod derived;
 mod poster;
 
 /// Preview sizes. The grid asks for 128, the filmstrip and large grid for 384, the detail view

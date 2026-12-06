@@ -25,10 +25,13 @@ pub struct Request {
 }
 
 impl Request {
-    /// A header value by lowercase name.
+    /// A header value by case-insensitive name.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
     }
 
     /// The bearer token of an `Authorization: Bearer <token>` header.
@@ -133,7 +136,8 @@ pub fn read_request(stream: &mut impl Read, max_body: u64) -> Result<Request, Re
 pub struct Response {
     status: u16,
     body: Vec<u8>,
-    content_type: &'static str,
+    content_type: Option<&'static str>,
+    headers: Vec<(&'static str, String)>,
 }
 
 impl Response {
@@ -143,24 +147,58 @@ impl Response {
         Self {
             status,
             body: body.to_string().into_bytes(),
-            content_type: "application/json",
+            content_type: Some("application/json"),
+            headers: Vec::new(),
         }
     }
 
-    /// Raw bytes under an explicit type — the thumbnail route's PNG body.
+    /// Raw bytes under an explicit type.
     #[must_use]
     pub fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+        Self::bytes_with(status, content_type, body, Vec::new())
+    }
+
+    /// Raw bytes under an explicit type with additional HTTP headers.
+    #[must_use]
+    pub fn bytes_with(status: u16, content_type: &'static str, body: Vec<u8>, headers: Vec<(&'static str, String)>) -> Self {
         Self {
             status,
             body,
-            content_type,
+            content_type: Some(content_type),
+            headers,
         }
+    }
+
+    /// `304 Not Modified` with cache headers and no body.
+    #[must_use]
+    pub fn not_modified(headers: Vec<(&'static str, String)>) -> Self {
+        Self {
+            status: 304,
+            body: Vec::new(),
+            content_type: None,
+            headers,
+        }
+    }
+
+    /// HTTP status code (for unit tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Response body bytes (for unit tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
 
     /// Write status line, headers, body — and close.
     pub fn write_to(&self, stream: &mut impl Write) -> std::io::Result<()> {
         let reason = match self.status {
             200 => "OK",
+            304 => "Not Modified",
             400 => "Bad Request",
             401 => "Unauthorized",
             403 => "Forbidden",
@@ -172,15 +210,21 @@ impl Response {
             501 => "Not Implemented",
             _ => "Error",
         };
-        let head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            self.status,
-            reason,
-            self.content_type,
-            self.body.len()
-        );
+        let mut head = format!("HTTP/1.1 {} {}\r\n", self.status, reason);
+        if let Some(content_type) = self.content_type {
+            head.push_str(&format!("Content-Type: {content_type}\r\n"));
+        }
+        if self.status != 304 {
+            head.push_str(&format!("Content-Length: {}\r\n", self.body.len()));
+        }
+        for (name, value) in &self.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("Connection: close\r\n\r\n");
         stream.write_all(head.as_bytes())?;
-        stream.write_all(&self.body)?;
+        if self.status != 304 && !self.body.is_empty() {
+            stream.write_all(&self.body)?;
+        }
         stream.flush()
     }
 }

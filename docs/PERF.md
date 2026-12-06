@@ -161,19 +161,55 @@ Three facts the baseline proves before any code changes:
    file adds ~2.7 ms over the 396 kB still of the same image (`16.5 ms` vs `13.8 ms`), and on cold
    disk or a NAS/external drive that cost grows linearly with the full 40 MiB read on every request.
 
+### S1 (server derivative cache, lossy WebP, ETag/304)
+
+Same machine, same fixtures, same command (`cargo build --release -p sortlens-server && cargo run -p sortlens-perf --release`)
+after adding the on-disk encoded derivative cache (`crates/thumbs/src/derived.rs`), lossy VP8 WebP
+with JPEG fallback via `Accept`, tier mapping (`320 / 384 / 1024 / 2048`), and `ETag` / `304 Not Modified`:
+
+| measurement | cold | warm (2nd ask) | response bytes | content-type | status |
+|---|---:|---:|---:|---|---|
+| 1200×800 `/thumb` 320 px | 36.34 ms | 495 µs | 3.6 KiB | `image/webp` | `200` (`t320`) |
+| 1200×800 `/thumb` 1024 px | 83.30 ms | 353 µs | 81.7 KiB | `image/webp` | `200` (`t1024`) |
+| 1200×800 `/thumb` 320 px `If-None-Match` | — | 204 µs | 0 B | — | `304` (`t320`) |
+| 12-cell screen (320 px, fetch + decode) | 151.38 ms | 14.32 ms | 43.1 KiB (3.6 KiB/cell) | `image/webp` | 12× `200` |
+| 12-cell first visible cell (320 px) | 12.62 ms | 1.19 ms | — | `image/webp` | `200` |
+| 12-cell breakdown (wire / client decode) | 139.94 ms / 11.44 ms | 3.32 ms / 11.00 ms | — | `image/webp` | — |
+| 6000×4000 still `/thumb` 320 px | 199.50 ms | 291 µs | 2.4 KiB | `image/webp` | `200` (`t320`) |
+| 6000×4000 still `/thumb` 1024 px | 247.82 ms | 335 µs | 28.1 KiB | `image/webp` | `200` (`t1024`) |
+| 6000×4000 still `/thumb` 2048 px | 775.30 ms | 580 µs | 236.1 KiB | `image/webp` | `200` (`t2048`) |
+| 40 MiB padded `/thumb` 320 px | 15.52 ms | 273 µs | 3.6 KiB | `image/webp` | `200` (`t320`) |
+| 40 MiB padded `/thumb` 1024 px | 73.09 ms | 410 µs | 82.5 KiB | `image/webp` | `200` (`t1024`) |
+
+What changed between S0 and S1:
+
+1. **Payload sizes dropped 14–32×**: a 320 px cell dropped from 115.0 KiB PNG to 3.6 KiB WebP
+   (12-cell screen from 1.35 MiB to 43.1 KiB), and a 1024 px preview dropped from 1.11 MiB to
+   81.7 KiB; the new 2048 px Full tier is 236.1 KiB on the 6000×4000 fixture. Every size is well
+   inside the §6 targets below.
+2. **Warm latency dropped 28–787×**: cache hits return in 273–580 µs with zero decode or encode,
+   and `If-None-Match` returns `304 Not Modified` with 0 bytes in 204 µs. The warm 12-cell screen
+   (fetch + client decode) fell from 169.64 ms to 14.32 ms (3.32 ms wire, 11.00 ms client decode).
+3. **Cold misses remain decode-bound**: on a cold 6000×4000 still, `/thumb 1024` takes 247.82 ms
+   and `/thumb 2048` takes 775.30 ms because full-resolution decode + lossy WebP encode still run
+   synchronously on the first request; Slice 2 addresses cold RAW/JPEG decode cost and background
+   pre-warming, and Slice 3 adds concurrency/caching on the phone side.
+
 ### Confirmed current server behaviour for RAW thumbnails and previews
 
 Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib.rs`:
 
-* `GET /thumb/<photo-id>/<edge>` (`apps/sortlens-server/src/api.rs`, `Server::thumb`, lines
-  292–340) bounds `edge` to `16..=1024` (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`), resolves
-  `photo.root + photo.rel`, calls `sortlens_thumbs::decode_file(&path, edge)`, and encodes the
-  resulting RGBA buffer as lossless PNG (`craft_image_codecs::Format::Png`). It never serves RAW
-  sensor bytes directly (that is `Server::original` at `api.rs:348`, which reads the whole file
-  into memory via `fs::read`).
-* For a RAW extension (`sortlens_core::is_raw_path` in `crates/core/src/media.rs:136`),
-  `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs:188–197`) reads the **entire file**
-  into memory with `fs::read(path)` before extracting the preview — tens of megabytes per request.
+* At S0 baseline, `GET /thumb/<photo-id>/<edge>` (`apps/sortlens-server/src/api.rs`, `Server::thumb`,
+  lines 292–340) bounded `edge` to `16..=1024` (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`), resolved
+  `photo.root + photo.rel`, called `sortlens_thumbs::decode_file(&path, edge)`, and encoded the
+  resulting RGBA buffer as lossless PNG (`craft_image_codecs::Format::Png`). S1 raises the ceiling
+  to `2048`, maps `edge` to fixed tiers (`320 / 384 / 1024 / 2048`), caches encoded lossy WebP /
+  JPEG derivatives on disk, and answers `304 Not Modified` on matching `ETag`. Neither S0 nor S1
+  ever serves RAW sensor bytes on `/thumb` (originals are served by `Server::original`, which reads
+  the whole file via `fs::read`).
+* On a cache miss for a RAW extension (`sortlens_core::is_raw_path` in `crates/core/src/media.rs:136`),
+  `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs:188–197`) still reads the **entire file**
+  into memory with `fs::read(path)` before extracting the preview — tens of megabytes per miss.
 * It then calls `decode_raw_preview` (`crates/thumbs/src/lib.rs:135–138`), which calls
   `craft_raw::embedded_preview(&bytes)` to extract the largest embedded JPEG (or DNG 1.7 JPEG XL)
   preview without demosaicing sensor data, and decodes + box-filter resizes it to `max_edge` via

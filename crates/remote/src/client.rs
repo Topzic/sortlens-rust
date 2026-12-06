@@ -306,19 +306,37 @@ pub fn thumbnail_request(token: &str, id: sortlens_core::PhotoId, edge: u32) -> 
     Request {
         method: "GET".to_string(),
         path: format!("/thumb/{}/{}", id, edge),
-        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+        headers: vec![
+            ("Authorization".to_string(), format!("Bearer {token}")),
+            ("Accept".to_string(), "image/webp".to_string()),
+        ],
         body: Vec::new(),
     }
 }
 
-/// Interpret the answer to [`thumbnail_request`]: PNG bytes returned untouched — the bytes
-/// are what a browser `<img>` or an egui texture decodes — and every refusal, which the
-/// server answers in JSON whatever the success body was, as a typed error.
+/// Whether `bytes` begins with the magic header of a supported thumbnail wire image (WebP, JPEG,
+/// or legacy PNG from older servers). Never matches camera raw containers or JSON refusals.
+fn is_thumbnail_image(bytes: &[u8]) -> bool {
+    let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let is_png = bytes.starts_with(b"\x89PNG");
+    is_webp || is_jpeg || is_png
+}
+
+/// Interpret the answer to [`thumbnail_request`]: WebP, JPEG or legacy PNG bytes returned
+/// untouched — the bytes are what `sortlens_thumbs::decode_image` decodes — and every refusal
+/// (JSON error or unexpected non-image / raw payload) as a typed error.
 pub fn thumbnail_answer(response: Response) -> Result<Vec<u8>, ClientError> {
-    if response.status == 200 && response.body.starts_with(b"\x89PNG") {
+    if response.status == 200 && is_thumbnail_image(&response.body) {
         return Ok(response.body);
     }
-    Err(server_error(response.status, &response.json()?))
+    if let Ok(body) = response.json() {
+        return Err(server_error(response.status, &body));
+    }
+    Err(ClientError::Server {
+        status: response.status,
+        message: "the thumbnail answer was not a supported image".to_string(),
+    })
 }
 
 /// `GET /original/<id>` under the paired token's `read` scope: one photograph's own file,
@@ -1809,17 +1827,35 @@ mod tests {
         assert!(error.to_string().contains("no snapshot"), "{error}");
     }
 
-    /// The thumbnail wire: PNG bytes pass through untouched, and a 200 that is not a PNG —
-    /// the shape of a JSON refusal over a photo that is gone — is a typed error, not pixels.
+    /// The thumbnail wire: WebP, JPEG and legacy PNG bytes pass through untouched, the request
+    /// advertises `Accept: image/webp`, and a 200 that is not an image (a JSON refusal or raw
+    /// camera bytes) is a typed error, not pixels.
     #[test]
-    fn the_thumbnail_wire_answers_png_bytes_or_a_typed_refusal() {
+    fn the_thumbnail_wire_answers_an_image_or_a_typed_refusal() {
+        let webp: Vec<u8> = b"RIFF\x24\x00\x00\x00WEBPVP8 payload".to_vec();
+        let got = thumbnail_answer(Response {
+            status: 200,
+            body: webp.clone(),
+        })
+        .expect("webp thumbnail");
+        assert_eq!(got, webp, "WebP bytes pass through untouched");
+
+        let jpeg: Vec<u8> = b"\xff\xd8\xff\xe0\x00\x10JFIFpayload".to_vec();
+        let got = thumbnail_answer(Response {
+            status: 200,
+            body: jpeg.clone(),
+        })
+        .expect("jpeg thumbnail");
+        assert_eq!(got, jpeg, "JPEG bytes pass through untouched");
+
         let png: Vec<u8> = b"\x89PNG\r\n\x1a\npixels".to_vec();
         let got = thumbnail_answer(Response {
             status: 200,
             body: png.clone(),
         })
-        .expect("thumbnail");
-        assert_eq!(got, png, "the bytes are not re-wrapped");
+        .expect("legacy png thumbnail");
+        assert_eq!(got, png, "legacy PNG bytes still pass through for older servers");
+
         let request = thumbnail_request("tok-1", sortlens_core::PhotoId(7), 256);
         assert_eq!(request.method, "GET");
         assert_eq!(request.path, "/thumb/7/256");
@@ -1830,12 +1866,39 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "Authorization" && value == "Bearer tok-1")
         );
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("accept") && value.contains("image/webp")),
+            "thumbnail requests advertise WebP support: {:?}",
+            request.headers
+        );
+
         let error = thumbnail_answer(Response {
             status: 200,
             body: json!({ "ok": false, "error": "no such photo" }).to_string().into_bytes(),
         })
         .expect_err("not pixels");
         assert!(error.to_string().contains("no such photo"), "{error}");
+
+        // Raw camera bytes or arbitrary non-image payloads must be refused as a typed error.
+        for raw_bytes in [
+            b"FUJIFILMCCD-RAW 0201".as_slice(),
+            b"II\x2a\x00\x08\x00\x00\x00".as_slice(),
+            b"\x00\x00\x00\x18ftypcrx ".as_slice(),
+            b"plain text garbage".as_slice(),
+        ] {
+            let error = thumbnail_answer(Response {
+                status: 200,
+                body: raw_bytes.to_vec(),
+            })
+            .expect_err("raw or non-image payload must be refused");
+            assert!(
+                matches!(error, ClientError::Server { status: 200, .. }),
+                "expected typed server refusal for {raw_bytes:?}, got {error}"
+            );
+        }
     }
 
     /// The shared step decoder is the one decision both clients walk: a completing answer
@@ -2239,18 +2302,18 @@ mod tests {
         assert_eq!(client.device(), Some("phone"));
     }
 
-    /// A thumbnail request is `GET /thumb/<id>/<edge>` carrying the paired token, and the
-    /// answer's PNG bytes come back untouched.
+    /// A thumbnail request is `GET /thumb/<id>/<edge>` carrying the paired token and
+    /// `Accept: image/webp`, and the answer's WebP bytes come back untouched.
     #[test]
-    fn a_thumbnail_request_carries_the_token_and_returns_the_png() {
-        let png: Vec<u8> = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    fn a_thumbnail_request_carries_the_token_and_returns_the_image() {
+        let webp: Vec<u8> = b"RIFF\x24\x00\x00\x00WEBPVP8 rest".to_vec();
         let mut client = Client::new(Scripted::with(vec![Ok(Response {
             status: 200,
-            body: png.clone(),
+            body: webp.clone(),
         })]));
         client.token = Some("tok-1".to_string());
         let got = client.thumbnail(sortlens_core::PhotoId(7), 128).expect("thumbnail");
-        assert_eq!(got, png, "the bytes are not re-wrapped");
+        assert_eq!(got, webp, "the bytes are not re-wrapped");
         let (method, path, headers, body) = &client.transport.requests[0];
         assert_eq!(method, "GET");
         assert_eq!(path, "/thumb/7/128");
@@ -2259,6 +2322,12 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "Authorization" && value == "Bearer tok-1"),
             "the paired token rides on the request"
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("accept") && value.contains("image/webp")),
+            "the client requests WebP thumbnails"
         );
         assert!(body.is_empty(), "a GET carries no body");
     }
