@@ -194,6 +194,60 @@ impl Fixture {
         self.encode(rel, pattern.pixels(width, height), width, height, &segments)
     }
 
+    /// Write a JPEG with deterministic non-uniform detail (gradient + noise) and XMP dimensions.
+    ///
+    /// Unlike [`Self::jpeg`] (flat colour) or [`Pattern::Gradient`] (smooth ramp), the added noise
+    /// forces the JPEG encoder and decoder through real DCT coefficients and Huffman symbols, so
+    /// file sizes and decode timings match a camera photograph rather than a synthetic flat frame.
+    pub fn jpeg_detailed(&self, rel: &str, width: usize, height: usize, seed: u64) -> PathBuf {
+        let pixels = detailed_pixels(width, height, seed);
+        let segments = [(0xE1, xmp_dimensions(width, height))];
+        let encoded = craft_jpeg::encode_baseline(&pixels, width, height, 3, QUALITY, craft_jpeg::ChromaSubsampling::S420, &segments);
+        let bytes = match encoded {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("fixture: could not encode {rel}: {error:?}");
+                return self.dir.join(rel);
+            }
+        };
+        self.write(rel, &bytes)
+    }
+
+    /// Write a large camera-sized still fixture: a 6000×4000 high-detail JPEG.
+    ///
+    /// Intended for release-mode benchmarks (`sortlens-perf`), not unit tests: encoding 24 MP takes
+    /// a fraction of a second in release mode and produces a multi-megabyte JPEG that models a
+    /// full-resolution camera still.
+    pub fn large_still(&self, rel: &str) -> PathBuf {
+        self.jpeg_detailed(rel, 6000, 4000, 0x51a7_6000)
+    }
+
+    /// Write a valid small JPEG padded with trailing zero bytes up to `total_bytes`.
+    ///
+    /// Models the whole-file I/O cost of reading a large camera raw without fabricating a fake raw
+    /// container: JPEG decoders stop at EOI (`FF D9`), while whole-file readers still pay to read
+    /// every byte on disk.
+    pub fn padded_jpeg(&self, rel: &str, total_bytes: usize) -> PathBuf {
+        let pixels = detailed_pixels(1200, 800, 0x9add_ed40);
+        let segments = [(0xE1, xmp_dimensions(1200, 800))];
+        let mut bytes = match craft_jpeg::encode_baseline(&pixels, 1200, 800, 3, 85, craft_jpeg::ChromaSubsampling::S420, &segments) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("fixture: could not encode {rel}: {error:?}");
+                return self.dir.join(rel);
+            }
+        };
+        if bytes.len() < total_bytes {
+            bytes.resize(total_bytes, 0);
+        }
+        self.write(rel, &bytes)
+    }
+
+    /// Write a ~40 MiB padded JPEG fixture to model whole-file read cost (40 × 1024 × 1024 bytes).
+    pub fn padded_still(&self, rel: &str) -> PathBuf {
+        self.padded_jpeg(rel, 40 * 1024 * 1024)
+    }
+
     /// Encode a JPEG from already-built RGB pixels with the given APP segments.
     fn encode(&self, rel: &str, pixels: Vec<u8>, width: usize, height: usize, segments: &[(u8, Vec<u8>)]) -> PathBuf {
         let encoded = craft_jpeg::encode_baseline(&pixels, width, height, 3, QUALITY, craft_jpeg::ChromaSubsampling::S444, segments);
@@ -255,6 +309,32 @@ pub struct Camera<'a> {
     pub focal: Option<f64>,
     /// GPS fix, when the body had one.
     pub place: Option<(f64, f64)>,
+}
+
+/// Build deterministic RGB pixels with smooth gradients, broad bands and fine grain.
+///
+/// The mix keeps JPEG compression in the photographic range: smooth regions compress like sky and
+/// walls while fine grain gives DCT blocks real AC coefficients to quantise and Huffman-code.
+fn detailed_pixels(width: usize, height: usize, seed: u64) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(width * height * 3);
+    let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let w_denom = width.max(1);
+    let h_denom = height.max(1);
+    for y in 0..height {
+        let yr = (y * 255 / h_denom) as u8;
+        let band = ((y / 32) & 3) as u8 * 14;
+        for x in 0..width {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let grain = (state >> 33) as u8 / 5;
+            let xr = (x * 255 / w_denom) as u8;
+            let base = (u16::from(xr) + u16::from(yr)) / 2;
+            let base = base as u8;
+            pixels.push(base.wrapping_add(grain).wrapping_add(band));
+            pixels.push(base.wrapping_add(grain / 2).wrapping_add(36));
+            pixels.push(255_u8.saturating_sub(base).wrapping_add(grain / 3));
+        }
+    }
+    pixels
 }
 
 /// The XMP packet that records a JPEG's pixel dimensions, as an APP1 segment.
@@ -345,5 +425,36 @@ mod tests {
             fixture.root().to_path_buf()
         };
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_detailed_fixture_is_deterministic_and_non_trivial() {
+        let first = Fixture::new("detailed-a");
+        let second = Fixture::new("detailed-b");
+        let a = first.jpeg_detailed("a.jpg", 64, 48, 7);
+        let b = second.jpeg_detailed("a.jpg", 64, 48, 7);
+        let bytes_a = fs::read(&a).ok();
+        let bytes_b = fs::read(&b).ok();
+        assert_eq!(bytes_a, bytes_b, "same seed, same bytes");
+        let flat = fs::read(first.jpeg("flat.jpg", [128, 128, 128], 64, 48)).ok();
+        assert!(
+            bytes_a.as_ref().map(Vec::len).unwrap_or(0) > flat.as_ref().map(Vec::len).unwrap_or(0),
+            "detailed noise does not compress like a solid colour"
+        );
+    }
+
+    #[test]
+    fn a_padded_fixture_starts_with_a_valid_jpeg_and_reaches_the_requested_size() {
+        let fixture = Fixture::new("padded");
+        let target = 512 * 1024;
+        let path = fixture.padded_jpeg("pad.jpg", target);
+        let bytes = fs::read(&path).ok();
+        assert!(bytes.is_some(), "the padded fixture was written");
+        let Some(bytes) = bytes else { return };
+        assert_eq!(bytes.len(), target);
+        assert!(bytes.starts_with(&[0xFF, 0xD8]), "starts with JPEG SOI");
+        assert!(bytes.ends_with(&[0, 0, 0, 0]), "padded with trailing zeros");
+        let metadata = craft_metadata::extract(&bytes);
+        assert_eq!((metadata.width, metadata.height), (Some(1200), Some(800)));
     }
 }

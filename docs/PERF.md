@@ -117,6 +117,89 @@ What this does not measure: a library with a basemap installed. `Engine::tileset
 every frame of the Places view, and with a `tiles.mbtiles` archive beside the catalog that is a SQLite
 open per frame. Nothing on this machine has one.
 
+## Remote wire thumbnails (SL-J12)
+
+Measured against a real `sortlens-server` child process over loopback (`127.0.0.1`), spawned by
+`sortlens-perf` against a temporary library populated from `sortlens-testkit`:
+
+```
+host      macos aarch64, macOS 27.0.1 (26A434), 10 logical cores
+toolchain rust 1.98.0, edition 2024
+command   cargo run -p sortlens-perf --release
+fixtures  13x 1200x800 detailed JPEG (396 kB each)
+          1x 6000x4000 detailed JPEG (9.6 MB / 10 045 924 B)
+          1x 40 MiB padded JPEG (40.0 MiB / 41 943 040 B: 1200x800 JPEG + trailing zeros)
+```
+
+### S0 baseline (before server derivative cache or WebP)
+
+Every request sent `Accept: image/webp`; before S1 the server ignored `Accept`, carried no
+derivative cache, sent no `ETag`, and re-decoded and PNG-encoded every request from scratch.
+
+| measurement | cold | warm (2nd ask) | response bytes | content-type |
+|---|---:|---:|---:|---|
+| 1200×800 `/thumb` 320 px | 33.62 ms | 13.75 ms | 115.0 KiB | `image/png` |
+| 1200×800 `/thumb` 1024 px | 61.69 ms | 61.64 ms | 1.11 MiB | `image/png` |
+| 1200×800 `/thumb` 320 px `If-None-Match` | — | no `ETag` | — | — |
+| 12-cell screen (320 px, fetch + decode) | 169.59 ms | 169.64 ms | 1.35 MiB (114.8 KiB/cell) | `image/png` |
+| 12-cell first visible cell (320 px) | 14.22 ms | 14.14 ms | — | `image/png` |
+| 12-cell breakdown (wire / client decode) | 163.25 ms / 6.34 ms | 163.41 ms / 6.24 ms | — | `image/png` |
+| 6000×4000 still `/thumb` 320 px | 199.88 ms | 194.27 ms | 77.1 KiB | `image/png` |
+| 6000×4000 still `/thumb` 1024 px | 262.12 ms | 263.85 ms | 1.01 MiB | `image/png` |
+| 6000×4000 still `/thumb` 2048 px | `400` (> 1024 ceiling) | — | — | `application/json` |
+| 40 MiB padded `/thumb` 320 px | 16.41 ms | 16.53 ms | 113.0 KiB | `image/png` |
+| 40 MiB padded `/thumb` 1024 px | 65.34 ms | 64.23 ms | 1.08 MiB | `image/png` |
+
+Three facts the baseline proves before any code changes:
+
+1. **Zero caching**: cold and warm timings are identical (169.59 ms vs 169.64 ms for the 12-cell
+   screen; 199.88 ms vs 194.27 ms for the 24 MP still). Every repeat scroll or reopen pays full
+   read + decode + encode again.
+2. **PNG blows the wire budget by 4–6×**: a 320 px thumbnail is ~115 KiB (1.35 MiB for 12 cells)
+   and a 1024 px preview is ~1.1 MiB, because lossless PNG cannot compress photographic detail.
+3. **Whole-file read scales with storage**: on warm loopback NVMe page cache, the 40 MiB padded
+   file adds ~2.7 ms over the 396 kB still of the same image (`16.5 ms` vs `13.8 ms`), and on cold
+   disk or a NAS/external drive that cost grows linearly with the full 40 MiB read on every request.
+
+### Confirmed current server behaviour for RAW thumbnails and previews
+
+Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib.rs`:
+
+* `GET /thumb/<photo-id>/<edge>` (`apps/sortlens-server/src/api.rs`, `Server::thumb`, lines
+  292–340) bounds `edge` to `16..=1024` (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`), resolves
+  `photo.root + photo.rel`, calls `sortlens_thumbs::decode_file(&path, edge)`, and encodes the
+  resulting RGBA buffer as lossless PNG (`craft_image_codecs::Format::Png`). It never serves RAW
+  sensor bytes directly (that is `Server::original` at `api.rs:348`, which reads the whole file
+  into memory via `fs::read`).
+* For a RAW extension (`sortlens_core::is_raw_path` in `crates/core/src/media.rs:136`),
+  `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs:188–197`) reads the **entire file**
+  into memory with `fs::read(path)` before extracting the preview — tens of megabytes per request.
+* It then calls `decode_raw_preview` (`crates/thumbs/src/lib.rs:135–138`), which calls
+  `craft_raw::embedded_preview(&bytes)` to extract the largest embedded JPEG (or DNG 1.7 JPEG XL)
+  preview without demosaicing sensor data, and decodes + box-filter resizes it to `max_edge` via
+  `decode_image` / `decode_jpeg`. If no embedded preview is found, `decode_file` falls back to
+  `decode_still(&bytes, max_edge)`; if that also fails, `Server::thumb` answers `404`.
+* **No real RAW fixture ships in this repository.** The 40 MiB padded JPEG above models only the
+  whole-file `fs::read` cost; real `.dng`/`.raf`/`.cr3` preview timings require a manual run
+  against real camera files.
+
+### Remote wire budgets (targets, not CI assertions)
+
+These are the SL-J12 targets (`docs/SL-J12_MEDIA_PERF.md` §6). Like the local numbers above, they
+are measured for people to read, not asserted in `cargo xtask ci`:
+
+| measure | target | cap |
+|---|---:|---:|
+| Grid answer, 320 px WebP | ≤ 25 KB | 40 KB |
+| Preview answer, 1024 px WebP | ≤ 180 KB | 300 KB |
+| Full tier, 2048 px WebP | ≤ 700 KB | 1.2 MB |
+| First visible cell, warm cache, LAN | ≤ 150 ms | 400 ms |
+| 12-cell screen, warm cache, LAN | ≤ 800 ms | 1.5 s |
+| 12-cell screen, cold, RAW library, LAN | ≤ 3 s | 6 s |
+| Viewer sharp (preview), warm | ≤ 400 ms | 1 s |
+| Server CPU, one grid derivative from a 50 MB raw | ≤ 150 ms | 400 ms |
+| Bytes moved for a 12-cell screen | ≤ 300 KB | 500 KB |
+
 ## What these numbers are not
 
 | budget that matters | why it is not here |
