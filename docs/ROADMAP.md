@@ -4102,8 +4102,12 @@ the on-device Files/Documents round trip remains open.
     and the copy is read again once the computer stores the membership. Also 2026-12-05: a membership the
     wire cannot carry is held in `pending.rs` beside the annotations (`CollectionWrite`, merged per
     collection, bounded at eight, written through the relaunch and sent on the next answered frame) instead
-    of being refused and dropped. The staged cull, the delete scope, the audit entry and the undo receipt
-    are next.
+    of being refused and dropped. Also 2026-12-05: the server-side delete scope lands — `Permission::Delete`
+    (wire id `delete`) with `photo.delete`, `library.deleted` and `library.restoreBatch` behind it, absent
+    from an older token file, never granted by a pairing that does not name it, and `cull.apply` over the wire
+    staged only (`trash`/`move` refused in `api.rs` with a sentence naming the scope), so a phone holding the
+    cull session cannot move an owner's file. The phone's own Apply path and the confirmation naming the count
+    and destination are next.
   - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged

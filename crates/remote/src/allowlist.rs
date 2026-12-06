@@ -26,7 +26,6 @@ pub const TABLE: &[(&str, Permission)] = &[
     ("library.jobs", Permission::Read),
     ("library.health", Permission::Read),
     ("library.changed", Permission::Read),
-    ("library.deleted", Permission::Read),
     ("tag.keywords", Permission::Read),
     ("tag.registry", Permission::Read),
     ("collection.search", Permission::Read),
@@ -69,6 +68,13 @@ pub const TABLE: &[(&str, Permission)] = &[
     ("cull.undo", Permission::Cull),
     ("cull.clear", Permission::Cull),
     ("cull.summary", Permission::Cull),
+    // Removing the computer's originals (SL-J11.5). Its own scope, so a phone that paired for the
+    // cull session cannot delete anything from the owner's disk without it being granted. The two
+    // rows beside it are that scope's receipt: the batches it moved, and the undo that brings them
+    // back. A restore never overwrites — the engine refuses when the path is taken.
+    ("photo.delete", Permission::Delete),
+    ("library.deleted", Permission::Delete),
+    ("library.restoreBatch", Permission::Delete),
 ];
 
 /// The scope `id` needs, or `None` when the wire does not accept it at all.
@@ -152,7 +158,6 @@ mod tests {
             "library.exportHistory",
             "library.clearDeleted",
             "library.forgetBatch",
-            "library.restoreBatch",
             "library.relocate",
             "library.remapRoot",
             "library.removeMissing",
@@ -166,7 +171,6 @@ mod tests {
             "edit.undoMove",
             "folder.mark",
             "folder.marks",
-            "photo.delete",
             // Jobs whose progress is a native screen.
             "insights.start",
             "insights.progress",
@@ -207,6 +211,13 @@ mod tests {
     #[test]
     fn scopes_map_as_documented() {
         assert_eq!(permission_for("library.page"), Some(Permission::Read));
+        assert_eq!(permission_for("photo.delete"), Some(Permission::Delete));
+        assert_eq!(permission_for("library.restoreBatch"), Some(Permission::Delete));
+        assert_eq!(
+            permission_for("library.deleted"),
+            Some(Permission::Delete),
+            "the receipt is the delete scope's"
+        );
         assert_eq!(permission_for("photo.rate"), Some(Permission::Annotate));
         assert_eq!(permission_for("library.rescan"), Some(Permission::Annotate));
         assert_eq!(permission_for("cull.decide"), Some(Permission::Cull));

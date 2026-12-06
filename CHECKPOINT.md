@@ -1,5 +1,41 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirty-fourth) — the computer will not delete an original for a phone holding only the cull scope
+
+- **Slice.** SL-J11.5's server-side delete scope, and the staging rule the product notes have asked for since
+  Phase 0. The wire gains `Permission::Delete` (id `delete`) with three rows behind it: `photo.delete`, the
+  `library.deleted` receipt of what a batch moved, and `library.restoreBatch` to put it back. `library.deleted`
+  was a Read row — a phone could read the bin and nothing could fill it — and it is the delete scope's now,
+  since a bin a token cannot produce is not one it should be reading. `Permissions.delete` is `#[serde(default)]`,
+  so a token file written before the scope existed reads as not holding it. A pairing gets
+  `granted_by_default()` (read, upload, annotate, cull) unless the owner names `delete` in `--allow`, and the
+  help text says what that grants. `cull.apply` over the wire is staged only: `tag` runs under the cull scope,
+  and `trash`/`move` are refused in `api.rs` before the engine is asked, with a sentence naming the delete
+  scope — so a cull pairing cannot empty a folder by tapping Apply, while a device granted `delete` moves with
+  `photo.delete`, reads `library.deleted` and restores with `library.restoreBatch`. The engine's existing audit
+  entry and `DeletedBatch` receipt are the undo; no new audit format.
+- **Fail-then-pass.** Red before the staging rule (`assertion left == right failed: a moving cull needs the
+  delete scope: {"ok":true,"result":{"applied":1,"failed":0,"rev":4}}`, 200 against 403, exit 101), then
+  `a_cull_applied_over_the_wire_stages_and_never_moves_a_file` and
+  `deleting_a_photograph_needs_the_delete_scope_and_the_receipt_restores_it` in
+  `apps/sortlens-server/tests/loopback.rs` (two real processes, a real pair, the refusal naming the scope, the
+  `tag` apply leaving the file, the granted `move` into the library's own reject folder, the receipt restoring
+  the original to its path), `tokens`' `deleting_the_computers_originals_is_a_scope_of_its_own` (the older
+  file's default, and that neither scope implies the other) and the allow-list's scope assertions.
+- **Files.** `crates/remote/src/{allowlist,tokens}.rs`, `apps/sortlens-server/src/{api,main}.rs`,
+  `apps/sortlens-server/tests/loopback.rs`, `apps/sortlens/src/sync.rs`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`. No phone crate and no app string, so the six catalogues are unchanged.
+- **Gates.** `cargo fmt --all` clean; clippy `-p sortlens-remote -p sortlens-server -p sortlens --all-targets
+  -- -D warnings` exit 0; `cargo test -p sortlens-remote` (62 lib passed), `-p sortlens-server` (loopback 8
+  passed), `-p sortlens` (25 passed); the full `cargo xtask ci` exit 0 (its `docs`, `layers`, `a11y`,
+  `templates` and `workflows` gates included); `cargo xtask snapshot` exit 0 (five published outputs unchanged);
+  `cargo xtask mobile ios` exit 0, so the wire change still builds for the phone although no phone file changed.
+  Not run: `cargo xtask screenshots` — nothing is painted differently and this Mac's renderer still fails 24 of
+  the 31 recorded scenes. Not run: the Android half of `cargo xtask mobile` (no NDK on this machine). The
+  worktree's toolchain registry again carried AppleDouble `._*` files beside the crate sources — 584 were
+  removed, one of which had made `tract-linalg`'s build script fail with "stream did not contain valid UTF-8"
+  before any of this tick's code compiled; they are ignored, untracked metadata, none of it work.
+
 ## 2026-12-05 (two-hundred-and-thirty-third) — a collection membership the wire cannot carry waits instead of refusing
 
 - **Slice.** SL-J11.5's held collection write, the gap the previous entry's own Next named. `Add to
@@ -12420,6 +12456,15 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 `gh run view 46588466460 --json status,conclusion,jobs`. The next slice is the pairing form's
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
+
+**Latest (2026-12-05).** Shipped SL-J11.5's server-side delete scope: `Permission::Delete` with
+`photo.delete`, `library.deleted` and `library.restoreBatch` behind it, absent from an older token file, not
+granted by a pairing that does not name it in `--allow`, and `cull.apply` over the wire staged only — `trash` and
+`move` refused in `api.rs` with a sentence naming the scope. Two loopback tests and one token test, red before
+the rule and green after. **Next:** the phone's own Apply path — the shell sends the staged verdicts through the
+cull scope and, when the person asks for the originals removed, names the count and the destination before
+`photo.delete`, then shows the receipt's undo. The gates were clean (`cargo xtask ci`, `snapshot`); no phone
+crate or app string changed, so neither `mobile` nor `screenshots` was due.
 
 **Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed the page's
 import accounting in M3 — a derivative counts only once its JPEG finalised, and a photo the page cannot deliver

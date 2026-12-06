@@ -4347,6 +4347,41 @@ scene, and this Mac's renderer still fails 24 of the 31 scenes recorded before. 
 the server-side delete scope behind a confirmation naming the count and destination, the audit entry and the
 undo receipt.
 
+**Progress (2026-12-05, the computer will not delete an original for a phone holding only the cull scope).**
+SL-J11.5's server-side delete scope, the half this section's last note named next. The wire gains
+`Permission::Delete` (id `delete`, last in `Permission::ALL` so a token file still rewrites stably) and three
+rows: `photo.delete`, `library.deleted` and `library.restoreBatch` — the delete, the receipt of what it moved
+and the undo that puts it back. `library.deleted` used to be a Read row, so a phone could read the bin but
+nothing could fill it; it is the delete scope's now, because a bin a token cannot produce is not a bin it should
+be reading. `Permissions.delete` is `#[serde(default)]`, so a token file written before the scope existed reads
+as *not* holding it rather than as holding everything. The server's `--allow` parser and `--help` name `delete`,
+and a pairing that does not name it gets `granted_by_default()` — read, upload, annotate, cull — so no phone is
+handed the scope by installing; `--allow delete` is the one way in. The second half is the rule the product
+note has asked for since Phase 0: a cull applied from the wire stages only. `cull.apply` with `tag` is the cull
+scope's, and `trash` or `move` is refused in `api.rs` before the engine is asked, with a sentence naming the
+scope that would allow it — so a phone paired for the cull session cannot empty a folder by tapping Apply, while
+a device granted `delete` moves with `photo.delete`, reads the batch back from `library.deleted` and restores it
+with `library.restoreBatch`. The engine's own audit entry and `DeletedBatch` receipt are what the undo reads;
+no new audit format was needed.
+Fail-then-pass: red with the staging rule removed (`assertion left == right failed: a moving cull needs the
+delete scope: {"ok":true,"result":{"applied":1,"failed":0,"rev":4}}`, 200 against 403), then
+`a_cull_applied_over_the_wire_stages_and_never_moves_a_file` and
+`deleting_a_photograph_needs_the_delete_scope_and_the_receipt_restores_it` — two processes, a real pair, the
+refusal naming the scope, the `tag` apply leaving the file, the granted `move` into the library's own reject
+folder and the receipt putting the original back at its path. `tokens`'
+`deleting_the_computers_originals_is_a_scope_of_its_own` pins the older-file default and that the scopes imply
+one another nowhere. Files: `crates/remote/src/{allowlist,tokens}.rs`, `apps/sortlens-server/src/{api,main}.rs`,
+`apps/sortlens-server/tests/loopback.rs`, `apps/sortlens/src/sync.rs`, this section, `docs/ROADMAP.md` and
+`CHECKPOINT.md`. No new string in the app and no phone crate touched, so the six catalogues are unchanged.
+Gates: `cargo fmt --all` clean; clippy `-p sortlens-remote -p sortlens-server -p sortlens --all-targets
+-- -D warnings` (exit 0); `cargo test -p sortlens-remote` (62 lib passed), `-p sortlens-server` (loopback 8
+passed) and `-p sortlens` (25 passed); the full `cargo xtask ci` (exit 0); `cargo xtask snapshot` (exit 0, five
+published outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — nothing
+is painted differently and this Mac's renderer still fails 24 of the 31 recorded scenes. Not run: the Android half
+of `cargo xtask mobile` (no NDK on this machine).
+Next: the phone's own half — the shell's Apply on the Server source asks the cull session for the staged
+verdicts and, when the person asks for the originals removed, names the count and the destination before it
+calls `photo.delete` with the delete scope, then shows the receipt's undo.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

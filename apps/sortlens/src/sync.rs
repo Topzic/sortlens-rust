@@ -186,7 +186,10 @@ mod tests {
         assert_eq!(devices.len(), 1, "the paired device is listed");
         assert_eq!(devices[0].device, "Ian's phone");
         assert_eq!(devices[0].token, "ab12cd34");
-        assert_eq!(devices[0].scopes, "read,upload,annotate,cull");
+        assert_eq!(
+            devices[0].scopes, "read,upload,annotate,cull,delete",
+            "the delete scope is listed by name"
+        );
         assert_eq!(devices[0].since, "2025-11-24", "the issue date is a real calendar day");
 
         // A not-running Sync revokes the exact row; the file is rewritten without it.

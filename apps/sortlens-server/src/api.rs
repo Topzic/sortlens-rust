@@ -206,6 +206,21 @@ impl Server {
                 json!({ "ok": false, "error": format!("this token lacks the {} permission", permission.id()) }),
             );
         }
+        // A cull applied from the wire stages only (SL-J11.5). `tag` writes the verdict and moves
+        // no file; `trash` and `move` reach the owner's disk, which is the `delete` scope's
+        // decision to grant, with the receipt that restores what it moved.
+        if method == "cull.apply" {
+            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("trash");
+            if mode != "tag" {
+                return Response::json(
+                    403,
+                    json!({
+                        "ok": false,
+                        "error": "a cull over the wire stages only; removing originals needs a device paired with the delete scope",
+                    }),
+                );
+            }
+        }
         println!("remote {} {} ({})", device.device, method, permission.id());
         match self.engine.run(method, &params) {
             Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),

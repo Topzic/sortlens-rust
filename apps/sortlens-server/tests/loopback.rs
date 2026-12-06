@@ -57,6 +57,11 @@ impl Library {
             album,
         }
     }
+
+    /// Where the fixture's `Photos/<name>` file is on disk.
+    fn photo_path(&self, name: &str) -> PathBuf {
+        self._fixture.root().join("Photos").join(name)
+    }
 }
 
 // ---------------------------------------------------------------- the server process
@@ -239,6 +244,101 @@ fn chunk_request(client: &Client, headers: Vec<(String, String)>, body: &[u8], c
 }
 
 // ---------------------------------------------------------------- the tests
+
+/// SL-J11.5's delete scope on the real wire. A phone paired with every scope the server's
+/// default grants still cannot delete an original, because `delete` is a scope of its own; one
+/// paired with `--allow delete` can, the batch it moved lands in this computer's own receipt,
+/// and the same scope brings the file back — the undo the owner sees on the desktop. The reject
+/// folder is the one that moves nothing to an OS Trash, so the undo is testable with no Trash.
+#[test]
+fn deleting_a_photograph_needs_the_delete_scope_and_the_receipt_restores_it() {
+    let library = Library::build("loopback-delete-scope");
+    let _ = std::fs::remove_dir_all(library.library.join("rejects"));
+    let server = Server::spawn(&library, &["--code", "515151"]);
+    let client = server.client();
+    let (status, body) = client.pair(&server.code, "phone");
+    assert_eq!(status, 200, "{body}");
+    let paired = body["token"].as_str().expect("a token comes back").to_string();
+    let _ = client.api(&paired, "cull.start", json!({ "ids": [1, 2] }));
+
+    let (status, body) = client.api(&paired, "photo.delete", json!({ "ids": [1], "mode": "trash" }));
+    assert_eq!(status, 403, "the default pairing holds no delete scope: {body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("delete"),
+        "the refusal names the missing scope: {body}"
+    );
+
+    // The owner grants it: a later start whose pairing carries the scope. One server per library,
+    // because the open one holds the catalog's write lock.
+    drop(server);
+    let server = Server::spawn(&library, &["--code", "616161", "--allow", "read,delete"]);
+    let (status, body) = server.client().pair(&server.code, "phone");
+    assert_eq!(status, 200, "{body}");
+    let granted = body["token"].as_str().expect("a token comes back").to_string();
+    assert!(
+        server.client().api(&granted, "cull.start", json!({ "ids": [1] })).0 == 403,
+        "granting delete does not grant the cull session"
+    );
+    let rejected = library.library.join("rejects");
+    let (status, body) = server.client().api(
+        &granted,
+        "photo.delete",
+        json!({ "ids": [1], "mode": "move", "target": rejected.to_string_lossy() }),
+    );
+    assert_eq!(status, 200, "the delete scope carries the delete: {body}");
+    assert_eq!(body["result"]["applied"], 1, "{body}");
+    assert!(!library.photo_path("a.jpg").exists(), "the original left the computer's folder");
+
+    let (status, body) = server.client().api(&granted, "library.deleted", json!({}));
+    assert_eq!(status, 200, "{body}");
+    let receipt = body["result"]["batches"][0]["id"].as_u64().expect("a batch id in the receipt");
+    assert_eq!(body["result"]["batches"][0]["mode"], format!("move:{}", rejected.display()));
+
+    let (status, body) = server.client().api(&granted, "library.restoreBatch", json!({ "id": receipt }));
+    assert_eq!(status, 200, "the receipt restores through the read scope: {body}");
+    assert_eq!(body["result"]["restored"], 1, "{body}");
+    assert!(
+        library.photo_path("a.jpg").exists(),
+        "the receipt put the original back where it was"
+    );
+}
+
+/// SL-J11.5's staging rule on the real wire: a phone holding the cull session applies a cull as
+/// verdicts, never as a moving van. `tag` is accepted and leaves the file; `trash` and `move`
+/// are refused with a sentence naming the scope that would allow them, so a paired phone cannot
+/// empty an owner's folder by tapping Apply.
+#[test]
+fn a_cull_applied_over_the_wire_stages_and_never_moves_a_file() {
+    let library = Library::build("loopback-cull-stages");
+    let server = Server::spawn(&library, &["--code", "717171"]);
+    let client = server.client();
+    let (status, body) = client.pair(&server.code, "phone");
+    assert_eq!(status, 200, "{body}");
+    let token = body["token"].as_str().expect("a token comes back").to_string();
+    assert_eq!(client.api(&token, "cull.start", json!({ "ids": [1, 2] })).0, 200);
+    let (status, body) = client.api(&token, "cull.decide", json!({ "decision": "reject" }));
+    assert_eq!(status, 200, "the phone stages a rejection: {body}");
+    assert_eq!(body["result"]["summary"]["rejects"], 1, "{body}");
+
+    for mode in ["trash", "move"] {
+        let mut params = json!({ "mode": mode });
+        if mode == "move" {
+            params["target"] = json!(library.library.join("rejects").to_string_lossy());
+        }
+        let (status, body) = client.api(&token, "cull.apply", params);
+        assert_eq!(status, 403, "a moving cull needs the delete scope: {body}");
+        assert!(
+            body["error"].as_str().unwrap_or("").contains("delete"),
+            "the refusal names the scope that would allow it: {body}"
+        );
+        assert!(library.photo_path("a.jpg").exists(), "the refusal moved nothing");
+    }
+
+    let (status, body) = client.api(&token, "cull.apply", json!({ "mode": "tag" }));
+    assert_eq!(status, 200, "a staged cull is the cull scope's: {body}");
+    assert_eq!(body["result"]["applied"], 1, "{body}");
+    assert!(library.photo_path("a.jpg").exists(), "a staged cull leaves the file where it is");
+}
 
 #[test]
 fn a_paired_phone_reads_annotates_and_is_scoped() {

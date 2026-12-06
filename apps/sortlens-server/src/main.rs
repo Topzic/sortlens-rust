@@ -41,7 +41,10 @@ Options:
   --code NNNNNN        pin the pairing code (default: generated and printed)
   --pair-ttl-secs N    how long a pairing code lives (default: 600)
   --allow LIST         scopes for newly paired devices, comma-separated
-                       (default: read,upload,annotate,cull)
+                       (default: read,upload,annotate,cull). Name `delete` to let a device
+                       move this library's originals to its Trash or reject folder, with the
+                       receipt that restores them; grant it only to a device you mean to
+                       delete from, and never on a plaintext link you expose.
   --tls                serve TLS with a self-signed identity minted beside the library, print
                        its SHA-256, and refuse clients that did not pin it (a `--bind lan` start
                        does this already)
@@ -124,7 +127,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     }
                     parsed.push(
                         sortlens_remote::tokens::Permission::parse(scope)
-                            .ok_or_else(|| format!("--allow knows read, upload, annotate, cull — not {scope}"))?,
+                            .ok_or_else(|| format!("--allow knows read, upload, annotate, cull, delete — not {scope}"))?,
                     );
                 }
                 grants = Some(Permissions::from_list(&parsed));
@@ -162,7 +165,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     let config = api::ServerConfig {
         album: album.clone(),
-        grants: grants.unwrap_or_else(Permissions::all),
+        // A pairing grants the browsing and cull scopes, never `delete`: removing originals from
+        // this library is asked for by name with `--allow delete`, so no phone is handed it by
+        // installing (SL-J11.5).
+        grants: grants.unwrap_or_else(granted_by_default),
         max_upload,
         pairing_file: None,
     };
@@ -256,6 +262,22 @@ impl Deployment {
 /// this process prints; `--allow-plaintext-lan` is the one explicit way back to plain HTTP, for an
 /// owner who trusts the private network in front of it. Loopback is unchanged and is the default,
 /// and an explicit `--tls` still serves a pinned identity there.
+/// The scopes a pairing gets when `--allow` is not given (SL-J11.5).
+///
+/// Everything a browsing, culling and annotating phone needs — and nothing that removes a file
+/// from this library. `delete` is opted into by name, because it is the one scope whose mistake
+/// the owner cannot undo from another device: the batch is in the reject bin, but a phone granted
+/// it by default would have been handed it by installing.
+fn granted_by_default() -> Permissions {
+    let paired = [
+        sortlens_remote::tokens::Permission::Read,
+        sortlens_remote::tokens::Permission::Upload,
+        sortlens_remote::tokens::Permission::Annotate,
+        sortlens_remote::tokens::Permission::Cull,
+    ];
+    Permissions::from_list(&paired)
+}
+
 fn deployment(bind_lan: bool, tls: bool, allow_plaintext_lan: bool) -> Deployment {
     Deployment {
         lan: bind_lan,

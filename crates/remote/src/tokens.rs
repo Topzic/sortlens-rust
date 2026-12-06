@@ -28,11 +28,20 @@ pub enum Permission {
     Annotate,
     /// The cull session commands: start, decide, back, clear, summary.
     Cull,
+    /// Removing originals from the computer's disk (SL-J11.5). A scope of its own, never implied by
+    /// `cull`: staging a cull is reversible here, and deleting the originals is not.
+    Delete,
 }
 
 impl Permission {
     /// Every scope, in the order a token file writes them.
-    pub const ALL: [Permission; 4] = [Permission::Read, Permission::Upload, Permission::Annotate, Permission::Cull];
+    pub const ALL: [Permission; 5] = [
+        Permission::Read,
+        Permission::Upload,
+        Permission::Annotate,
+        Permission::Cull,
+        Permission::Delete,
+    ];
 
     /// The stable id used on the wire and in the token file.
     #[must_use]
@@ -42,6 +51,7 @@ impl Permission {
             Permission::Upload => "upload",
             Permission::Annotate => "annotate",
             Permission::Cull => "cull",
+            Permission::Delete => "delete",
         }
     }
 
@@ -64,6 +74,10 @@ pub struct Permissions {
     pub annotate: bool,
     /// The cull session.
     pub cull: bool,
+    /// Removing the computer's originals (SL-J11.5). Absent from an older token file, so a pairing
+    /// made before the scope existed reads as not holding it.
+    #[serde(default)]
+    pub delete: bool,
 }
 
 impl Permissions {
@@ -75,6 +89,7 @@ impl Permissions {
             upload: true,
             annotate: true,
             cull: true,
+            delete: true,
         }
     }
 
@@ -88,6 +103,7 @@ impl Permissions {
                 Permission::Upload => out.upload = true,
                 Permission::Annotate => out.annotate = true,
                 Permission::Cull => out.cull = true,
+                Permission::Delete => out.delete = true,
             }
         }
         out
@@ -101,6 +117,7 @@ impl Permissions {
             Permission::Upload => self.upload,
             Permission::Annotate => self.annotate,
             Permission::Cull => self.cull,
+            Permission::Delete => self.delete,
         }
     }
 
@@ -295,7 +312,13 @@ mod tests {
         let list = all.to_list();
         assert_eq!(
             list,
-            vec![Permission::Read, Permission::Upload, Permission::Annotate, Permission::Cull],
+            vec![
+                Permission::Read,
+                Permission::Upload,
+                Permission::Annotate,
+                Permission::Cull,
+                Permission::Delete
+            ],
             "a token file writes scopes in a stable order"
         );
         assert_eq!(Permissions::from_list(&list), all);
@@ -308,7 +331,32 @@ mod tests {
         );
         assert_eq!(Permission::parse("read"), Some(Permission::Read));
         assert_eq!(Permission::parse("cull"), Some(Permission::Cull));
+        assert_eq!(Permission::parse("delete"), Some(Permission::Delete));
         assert_eq!(Permission::parse("root"), None, "unknown scopes are refused, not dropped");
+    }
+
+    /// SL-J11.5's delete scope: deleting the computer's originals is a permission of its own, never
+    /// folded into the cull session a phone pairs for, and a token file written before it existed
+    /// reads as not holding it rather than as holding every scope.
+    #[test]
+    fn deleting_the_computers_originals_is_a_scope_of_its_own() {
+        assert_ne!(
+            Permission::parse("delete"),
+            Permission::parse("cull"),
+            "the delete scope is not the cull session's"
+        );
+        let read = Permission::parse("read").expect("the read scope");
+        let paired = Permissions::from_list(&[read]);
+        assert!(!paired.covers(Permission::Delete), "a cull pairing does not delete originals");
+        let before = r#"{"schema":1,"tokens":[{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","device":"phone","permissions":{"read":true,"upload":true,"annotate":true,"cull":true},"created_unix":1}]}"#;
+        let file: StoreFile = serde_json::from_str(before).expect("a token file from before the scope");
+        assert!(
+            !file.tokens[0].permissions.covers(Permission::Delete),
+            "an older token is not silently granted the delete scope"
+        );
+        let granted = Permissions::from_list(&[Permission::Delete]);
+        assert!(granted.covers(Permission::Delete));
+        assert!(!granted.covers(Permission::Cull), "the scopes do not imply one another");
     }
 
     #[test]
