@@ -1342,3 +1342,6 @@
 	No photographs are selected	선택된 사진이 없습니다
 	Held for the computer; it goes when it answers	컴퓨터에 보류 중이며, 응답하면 전송됩니다
 	On server	서버에 있음
+	The pairing link filled the form; test the connection, then pair.	페어링 링크로 양식이 채워졌습니다. 연결을 시험한 다음 페어링하세요.
+	This phone is paired already; forget the desktop in Settings to pair with another.	이 휴대폰은 이미 페어링되었습니다. 다른 컴퓨터와 페어링하려면 설정에서 이 컴퓨터를 잊으세요.
+	That pairing link could not be used: {reason}	그 페어링 링크를 사용할 수 없습니다: {reason}

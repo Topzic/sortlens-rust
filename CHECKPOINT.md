@@ -12703,6 +12703,50 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11.4's lazy byte-budgeted thumbnails and previews over the mirror, then the delta when the
   wire has one.
 
+## 2026-12-06 (two-hundred-and-fourth) — the computer hands its pairing over as one link
+
+- **Slice.** SL-J11.8's pairing-link rung: the desktop's address, its pinned certificate and its one-time
+  code travel as one string instead of three fields typed by hand.
+- **Grammar.** `crates/remote/src/link.rs` adds `PairingLink`: `sortlens://pair?host=…&port=…&code=…` with
+  `&fingerprint=sha256:…` when the wire is pinned. The scheme and the `pair` authority are exact; every
+  field is read once and unknown fields and fragments are refused; the host must be a hostname or IPv4
+  literal (never `0.0.0.0`, never a path); the port is 1–65535 and the code exactly six digits; the
+  fingerprint is `Pin::parse`, normalized. A link to another computer without a fingerprint is refused,
+  because it would send a code over a wire nothing proved.
+- **Server.** `sortlens-server` prints `pairing-link …` under `pairing …` and reprints it when the code
+  rotates: `127.0.0.1` on a loopback start, the address the machine would leave by on a LAN start (a UDP
+  route lookup to TEST-NET-1, which sends nothing), and nothing for `--allow-plaintext-lan`.
+- **Phone.** `apps/sortlens-mobile/src/pairlink.rs` remembers the URL and wakes a frame; the scene
+  delegate in `ios/main.m` forwards a cold start's `URLContexts` and a later `openURLContexts`;
+  `xtask/src/ios.rs` declares the `sortlens` scheme in the bundle. The frame after a link fills host,
+  port, fingerprint and code and opens the connect page, and says why a refused link was refused. A link
+  never pairs by itself, and a phone already paired is not re-pointed by one. Three strings in all six
+  catalogues.
+- **Fail-then-pass.** The four link tests were written before the type existed: without it the module is
+  red with `E0433` (12 errors), and green with
+  `a_pairing_link_round_trips_the_address_the_pin_and_the_code`,
+  `a_link_without_a_fingerprint_is_only_for_this_machine`,
+  `what_is_not_exactly_a_pairing_link_is_refused` and
+  `a_port_or_a_code_the_wire_could_not_use_is_refused`. Also new: `a_start_prints_a_link_the_phone_reads_back`
+  (`sortlens-server`), `a_link_is_read_once_and_the_last_open_wins`, `a_link_fills_the_form_and_spends_nothing`
+  and `a_paired_phone_is_not_repointed_by_a_link` (`sortlens-mobile`), and
+  `the_bundle_claims_the_pairing_link_scheme` (`xtask`).
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-remote`, `sortlens-server`,
+  `sortlens-mobile` and `xtask` with `--all-targets -- -D warnings` (exit 0);
+  `cargo test -p sortlens-mobile --lib` (167 passed), `cargo test -p sortlens-remote` (71 passed),
+  `cargo test -p sortlens-server` (9 unit and 24 integration passed); `cargo xtask ci` (exit 0, including
+  `layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (exit 0, five goldens unchanged);
+  `cargo xtask mobile ios` (exit 0); `cargo xtask ios sim` (exit 0) rebuilt and installed the bundle, whose
+  `Info.plist` declares the scheme, and `simctl openurl` resolves a link to Sortlens (iOS offers
+  `Open in “Sortlens”?`); the tap was not automated on this headless simulator, so the fill was not observed on
+  the device. Not run: `cargo xtask screenshots` — no scene opens a pairing form from a URL and this Mac's
+  renderer still fails 24 of the 31 scenes; the Android half of `cargo xtask mobile` (no NDK here). Android's intent filter is not declared yet, so Android cannot open the link.
+- **Files.** `crates/remote/src/{link,lib}.rs`, `apps/sortlens-server/src/main.rs`,
+  `apps/sortlens-mobile/src/{pairlink,entry,lib}.rs`, `apps/sortlens-mobile/ios/main.m`, `xtask/src/ios.rs`,
+  `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** The QR and the link on the desktop's Sync & devices screen, Android's intent filter, then the
+  rest of SL-J11.8: revocation UI, a VPN guide, plaintext refusal off loopback and Android Keystore parity.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

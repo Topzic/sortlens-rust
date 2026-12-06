@@ -1342,3 +1342,6 @@
 	No photographs are selected	未選取任何照片
 	Held for the computer; it goes when it answers	已為電腦保留，電腦回應時送出
 	On server	在伺服器上
+	The pairing link filled the form; test the connection, then pair.	配對連結已填入表單；請先測試連線，再進行配對。
+	This phone is paired already; forget the desktop in Settings to pair with another.	這支手機已配對；如要配對另一部電腦，請在設定中忘記目前的電腦。
+	That pairing link could not be used: {reason}	無法使用該配對連結：{reason}

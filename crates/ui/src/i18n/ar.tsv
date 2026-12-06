@@ -1343,3 +1343,6 @@
 	No photographs are selected	لم يتم تحديد أي صورة
 	Held for the computer; it goes when it answers	محفوظ للحاسوب؛ يُرَسَل عندما يجيب
 	On server	على الخادم
+	The pairing link filled the form; test the connection, then pair.	ملأ رابط الاقتران النموذج؛ اختبر الاتصال ثم اقترن.
+	This phone is paired already; forget the desktop in Settings to pair with another.	هذا الهاتف مقترن بالفعل؛ انسَ الحاسوب في الإعدادات لتقترن بآخر.
+	That pairing link could not be used: {reason}	تعذر استخدام رابط الاقتران: {reason}

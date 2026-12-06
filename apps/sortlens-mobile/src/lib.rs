@@ -19,6 +19,7 @@ pub mod launch;
 pub mod mirror;
 pub mod network;
 pub mod page_cache;
+pub mod pairlink;
 pub mod pending;
 pub mod photos;
 pub mod photos_cache;
@@ -284,6 +285,9 @@ impl App {
         appearance::remember(&cc.egui_ctx);
         keyboard::remember(&cc.egui_ctx);
         back::remember(&cc.egui_ctx);
+        // A pairing link (SL-J11.8) arrives before the first frame on a cold start, so the door is
+        // installed with the others and the first pass that runs reads it.
+        pairlink::remember(&cc.egui_ctx);
         if let Some(text) = prefs::notice(&report) {
             ui.notice(text);
         }
@@ -545,6 +549,30 @@ impl App {
             self.ui.system_back = true;
             ctx.request_repaint();
         }
+    }
+
+    /// Take a pairing link the system opened and put it in the form (SL-J11.8).
+    ///
+    /// The grammar is `sortlens_remote::link`'s; this only decides what the person sees. A link
+    /// that names another computer fills the address, the certificate and the code and opens the
+    /// connect page, where Test and Pair are still the person's taps. A phone already paired keeps
+    /// its computer: re-pointing it would need the old token forgotten, which is a button in
+    /// Settings, not something a link may do. A link the grammar refuses says why, since the line
+    /// came from outside this app.
+    fn poll_pairing_link(&mut self, ctx: &egui::Context) {
+        let Some(url) = pairlink::take() else { return };
+        match sortlens_remote::link::PairingLink::from_uri(&url) {
+            Ok(link) => match pairlink::fill(&mut self.ui, &link) {
+                Some(notice) => self.ui.notice(i18n::tr(notice)),
+                None => self.ui.notice(i18n::tr(
+                    "This phone is paired already; forget the desktop in Settings to pair with another.",
+                )),
+            },
+            Err(reason) => self
+                .ui
+                .notice(i18n::fmt("That pairing link could not be used: {reason}", &[("reason", &reason)])),
+        }
+        ctx.request_repaint();
     }
 
     /// Queue folders for the engine, which accepts one scan at a time.
@@ -1312,6 +1340,7 @@ impl eframe::App for App {
         // Before the frame paints, so a light/dark change lands on the first pass that sees it.
         self.poll_appearance(&ctx);
         self.poll_back(&ctx);
+        self.poll_pairing_link(&ctx);
         self.poll_activation(&ctx);
         self.poll_import(&ctx);
         // After the page is collected, so a change heard while it ran is reported once the page that

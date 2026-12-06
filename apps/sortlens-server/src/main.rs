@@ -21,7 +21,7 @@ use sortlens_engine::Engine;
 use sortlens_remote::discovery::{Announcer, Beacon, DEFAULT_NAME, PORT as DISCOVERY_PORT};
 use sortlens_remote::pairing::{CODE_TTL_SECS, PairingGate};
 use sortlens_remote::tokens::{Permissions, TokenStore};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -210,7 +210,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     println!("album {}", album.display());
     println!("tokens {}", tokens.display());
+    let fingerprint = tls_identity.as_ref().map(|identity| identity.pin().to_string());
     println!("pairing {}", server.pairing_code());
+    // The link is the same three fields on one line the phone can open (SL-J11.8). It is printed
+    // beside the code because the code is what expires: a fresh code gets a fresh link.
+    if let Some(link) = pairing_link(exposure, port, fingerprint.as_deref(), &server.pairing_code()) {
+        println!("pairing-link {link}");
+    }
     println!("paired devices: {}", if server_is_empty(&server) { "none yet" } else { "some" });
     use std::io::Write;
     let _ = std::io::stdout().flush();
@@ -233,6 +239,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let fresh = sortlens_remote::pairing::generate_code(&entropy);
             server.rotate_pairing(fresh, unix_now());
             println!("pairing {}", server.pairing_code());
+            if let Some(link) = pairing_link(exposure, port, fingerprint.as_deref(), &server.pairing_code()) {
+                println!("pairing-link {link}");
+            }
             let _ = std::io::stdout().flush();
         }
     }
@@ -303,6 +312,33 @@ cross the network unencrypted, so trust only a private network and never forward
     }
 }
 
+/// The pairing link this start offers, when it can name an address a phone reaches.
+///
+/// The fields are the settings screen's — address, port, certificate, code — on the one line a
+/// phone opens. A LAN bind names every interface, so the address has to be learned; a plaintext
+/// LAN start has no certificate to pin and `PairingLink::new` refuses it here, so no link is ever
+/// printed that would send a code across an unproven wire.
+fn pairing_link(exposure: Deployment, port: u16, fingerprint: Option<&str>, code: &str) -> Option<String> {
+    let host = if exposure.lan { lan_address()? } else { "127.0.0.1".to_string() };
+    let link = sortlens_remote::link::PairingLink::new(&host, port, fingerprint.unwrap_or(""), code).ok()?;
+    Some(link.to_uri())
+}
+
+/// The IPv4 address this machine would leave its network from, or none when it has no route.
+///
+/// `connect` on a UDP socket asks the routing table for the source address and sends nothing; the
+/// destination is TEST-NET-1 (RFC 5737), which is documentation, not a host.
+fn lan_address() -> Option<String> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    if address.is_loopback() || address.is_unspecified() {
+        None
+    } else {
+        Some(address.to_string())
+    }
+}
+
 /// Answer one accepted connection, over TLS when the server was started with it, then let the
 /// other end know the answer ended cleanly. A failed handshake never reaches the HTTP parser.
 fn serve(stream: TcpStream, server: &mut Server, tls: Option<&sortlens_remote::tls::Identity>) {
@@ -370,7 +406,7 @@ fn unix_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{USAGE, deployment, deployment_line};
+    use super::{USAGE, deployment, deployment_line, pairing_link};
 
     #[test]
     fn a_lan_bind_serves_pinned_tls_unless_plaintext_is_asked_for_by_name() {
@@ -414,6 +450,29 @@ mod tests {
         assert!(
             plaintext.contains("unencrypted"),
             "the plaintext line says what crosses it: {plaintext}"
+        );
+    }
+
+    /// The line a start prints is the line the phone reads back: the host it can dial, the port it
+    /// serves, the certificate the wire pins and the code that is live right now. A plaintext LAN
+    /// start, which has no certificate, prints no link at all.
+    #[test]
+    fn a_start_prints_a_link_the_phone_reads_back() {
+        let fingerprint = format!("sha256:{}", "ab".repeat(32));
+        let uri = pairing_link(deployment(false, true, false), 52_114, Some(fingerprint.as_str()), "448821").expect("a loopback link");
+        let link = sortlens_remote::link::PairingLink::from_uri(&uri).expect("its own printed line");
+        assert_eq!(link.host(), "127.0.0.1");
+        assert_eq!(link.port(), 52_114);
+        assert_eq!(link.fingerprint(), fingerprint);
+        assert_eq!(link.code(), "448821");
+        assert!(
+            pairing_link(deployment(false, false, false), 1, None, "448821").is_some(),
+            "the plain loopback link needs no certificate"
+        );
+        assert_eq!(
+            pairing_link(deployment(true, false, true), 1, None, "448821"),
+            None,
+            "a plaintext LAN start has no certificate to pin, so it prints no link"
         );
     }
 

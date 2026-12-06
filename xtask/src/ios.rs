@@ -47,6 +47,11 @@ pub const LAUNCH_REPORT_WAIT: Duration = Duration::from_secs(10);
 /// The delegate class ios/main.m implements and the scene manifest names.
 pub const SCENE_DELEGATE: &str = "SortlensSceneDelegate";
 
+/// The URL scheme a pairing link opens with (SL-J11.8). It is registered here so a link tapped in
+/// Messages or Files reaches this app; the link's own grammar is `sortlens_remote::link`, which
+/// refuses a scheme that is not exactly this one.
+pub const URL_SCHEME: &str = "sortlens";
+
 /// The usage descriptions the host will need before it reads the photo library or talks to a paired
 /// desktop. Both paths are still being built out (M2/M7); the strings are here so a permission is
 /// never asked for under a placeholder.
@@ -200,6 +205,13 @@ pub fn plist(version: &str) -> String {
     // The Photos library itself is M3; this is the folder source M2 can finish first.
     rows.push_str("  <key>UIFileSharingEnabled</key>\n  <true/>\n");
     rows.push_str("  <key>LSSupportsOpeningDocumentsInPlace</key>\n  <true/>\n");
+    // The pairing link (SL-J11.8) is how a desktop's address, certificate and one-time code reach
+    // the phone without being typed: the scheme is this app's, and nothing else claims it.
+    rows.push_str("  <key>CFBundleURLTypes</key>\n  <array><dict>\n");
+    rows.push_str(&format!(
+        "    <key>CFBundleURLName</key>\n    <string>{BUNDLE_ID}</string>\n    <key>CFBundleURLSchemes</key>\n    <array><string>{URL_SCHEME}</string></array>\n"
+    ));
+    rows.push_str("  </dict></array>\n");
     rows.push_str("  <key>UIDeviceFamily</key>\n  <array><integer>1</integer><integer>2</integer></array>\n");
     rows.push_str("  <key>UILaunchScreen</key>\n  <dict/>\n");
     rows.push_str("  <key>UISupportedInterfaceOrientations</key>\n  <array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>\n");
@@ -935,6 +947,17 @@ mod tests {
         assert!(plist.contains(BUNDLE_ID));
         assert!(plist.contains(EXECUTABLE));
         assert!(plist.contains(MINIMUM_OS));
+    }
+
+    /// A pairing link is opened by this app or not at all (SL-J11.8): the scheme is registered
+    /// under the bundle's own name, so the system hands the URL here instead of to a browser.
+    #[test]
+    fn the_bundle_claims_the_pairing_link_scheme() {
+        let plist = plist("0.1.0");
+        assert!(plist.contains("<key>CFBundleURLTypes</key>"));
+        assert!(plist.contains(&format!("<key>CFBundleURLName</key>\n    <string>{BUNDLE_ID}</string>")));
+        assert!(plist.contains(&format!("<array><string>{URL_SCHEME}</string></array>")), "{plist}");
+        assert_eq!(URL_SCHEME, "sortlens", "the scheme sortlens-remote::link reads");
     }
 
     /// The installed app is the product, so it wears the product's face. The plist names the

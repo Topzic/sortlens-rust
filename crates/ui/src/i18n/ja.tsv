@@ -1343,3 +1343,6 @@
 	No photographs are selected	写真が選択されていません
 	Held for the computer; it goes when it answers	コンピューター宛てに保留中です。応答すると送信されます
 	On server	サーバー上
+	The pairing link filled the form; test the connection, then pair.	ペアリングリンクがフォームを入力しました。接続をテストしてからペアリングしてください。
+	This phone is paired already; forget the desktop in Settings to pair with another.	このスマートフォンはすでにペアリング済みです。別のコンピューターとペアリングするには設定でこのコンピューターを忘れてください。
+	That pairing link could not be used: {reason}	そのペアリングリンクは使用できません: {reason}

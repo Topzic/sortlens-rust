@@ -4732,6 +4732,52 @@ differently and this Mac's renderer still fails 24 of the 31 recorded scenes; th
 `cargo xtask mobile` (no NDK here). No new string, so the six catalogues are unchanged. Next: SL-J11.8's
 deep-link pairing payload (host, port, fingerprint, one-time code), or phase 7 if the owner opts in.
 
+**Progress (2026-12-06, the computer hands its pairing over as one link).** SL-J11.8's pairing-link
+rung. A desktop's address, its pinned certificate and its one-time code are three things a person
+reads off one screen and types into another; `sortlens_remote::link` now carries them as
+`sortlens://pair?host=…&port=…&code=…&fingerprint=…`. The grammar is exact: the scheme and the `pair`
+authority are the only ones, each field appears once, unknown fields and fragments are refused, the
+host must be a hostname or IPv4 literal a phone could dial (never `0.0.0.0`, never a path), the port is
+1–65535 and the code exactly six digits; the fingerprint is the wire's own `Pin::parse`, normalized to
+`sha256:…`. A link that names another computer and carries no fingerprint is refused rather than
+filled in, because the form spends a pairing code over a wire nothing proved — the plaintext-LAN rule
+applied to the one handoff that carries a credential. `sortlens-server` prints `pairing-link …` under
+`pairing …`, and reprints it when the code expires: a loopback start names `127.0.0.1`, a LAN start the
+address the machine would leave by (a UDP route lookup that sends nothing, to TEST-NET-1), and a
+`--allow-plaintext-lan` start prints no link at all. On the phone, `apps/sortlens-mobile/src/pairlink.rs`
+remembers the opened URL and wakes a frame; the scene delegate in `ios/main.m` forwards both a cold
+start's `connectionOptions.URLContexts` and a later `openURLContexts`; the bundle declares the
+`sortlens` scheme (`xtask/src/ios.rs`, pinned by a test); and the frame after a link fills address,
+port, fingerprint and code and opens the connect page. The door is read once and a later open wins; a
+link never pairs on its own — Test and Pair are still the person's taps — and a phone that already has
+a computer is not re-pointed by one (forgetting it stays a Settings button). Three new strings in all
+six catalogues (filled, already paired, refused with `{reason}`). Fail-then-pass: the four
+`sortlens-remote` link tests were written before the type existed; the tree without `PairingLink` is
+red with `E0433` (12 errors), and
+`a_pairing_link_round_trips_the_address_the_pin_and_the_code`,
+`a_link_without_a_fingerprint_is_only_for_this_machine`,
+`what_is_not_exactly_a_pairing_link_is_refused` and
+`a_port_or_a_code_the_wire_could_not_use_is_refused` pass with it. Also new: `sortlens-server`'s
+`a_start_prints_a_link_the_phone_reads_back` (the printed line round-trips; a plaintext LAN start prints
+none), `sortlens-mobile`'s `a_link_is_read_once_and_the_last_open_wins`,
+`a_link_fills_the_form_and_spends_nothing` and `a_paired_phone_is_not_repointed_by_a_link`, and
+`xtask`'s `the_bundle_claims_the_pairing_link_scheme`. Files: `crates/remote/src/{link,lib}.rs`,
+`apps/sortlens-server/src/main.rs`, `apps/sortlens-mobile/src/{pairlink,entry,lib}.rs`,
+`apps/sortlens-mobile/ios/main.m`, `xtask/src/ios.rs`, the six catalogues, this section,
+`docs/ROADMAP.md`, `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy on
+`sortlens-remote`, `sortlens-server`, `sortlens-mobile` and `xtask` with `--all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-mobile --lib` (167 passed), `cargo test -p sortlens-remote` (71
+passed), `cargo test -p sortlens-server` (9 unit and 24 integration passed); `cargo xtask ci` (exit 0,
+including `layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (exit 0, five goldens
+unchanged); `cargo xtask mobile ios` (exit 0); `cargo xtask ios sim` (exit 0) rebuilt and installed the
+simulator bundle, whose `Info.plist` now declares the scheme, and `simctl openurl` resolves a link to
+Sortlens (iOS offers `Open in “Sortlens”?`); the tap itself was not automated on this headless simulator, so
+the fill was not observed on the device. Not run: `cargo xtask screenshots` — no recorded scene opens a
+pairing form from a URL and this Mac's renderer still fails 24 of the 31 scenes; the Android half of
+`cargo xtask mobile` (no NDK here). Not in this rung: Android's intent filter, so Android cannot open
+the link yet; the QR and the link on the desktop's Sync & devices screen. Next: those, then revocation
+UI, a VPN guide, plaintext refusal off loopback and Android Keystore parity.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

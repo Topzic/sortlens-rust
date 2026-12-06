@@ -15,6 +15,7 @@
 pub mod allowlist;
 pub mod client;
 pub mod discovery;
+pub mod link;
 pub mod pairing;
 pub mod send;
 pub mod supervise;

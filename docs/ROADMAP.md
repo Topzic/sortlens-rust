@@ -4195,6 +4195,13 @@ the on-device Files/Documents round trip remains open.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.
+    - [x] The pairing link: `sortlens_remote::link` carries the address, port, pinned certificate and
+      one-time code as `sortlens://pair?…`; every field is read exactly once and a link to another
+      computer without a fingerprint is refused rather than filled in. `sortlens-server` prints
+      `pairing-link …` beside the code (loopback, or the LAN address the machine would leave by, and
+      nothing for a plaintext LAN start); the iPhone bundle registers the scheme, the scene delegate
+      forwards a cold start's and a later open's URL, and the phone fills the form without pairing on
+      its own. Android's intent filter and a QR are not in this rung. Landed 2026-12-06.
     - [x] Reconnect and backoff: a launch whose snapshot read is refused asks again after five
       seconds, doubling to a minute and starting over when a read lands, so a computer that comes
       back fills the mirror without the person switching sources. Landed 2026-12-06.

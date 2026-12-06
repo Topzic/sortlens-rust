@@ -175,6 +175,7 @@ void sortlens_mobile_system_back(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
 void sortlens_mobile_keyboard_inset(double points);
+void sortlens_mobile_open_url(const char *url);
 
 // The phone's link (SL-J11.6): a Wi-Fi-only send needs the device's own answer about the network
 // it is on, which only Network.framework has — an address cannot tell Wi-Fi from a mobile hotspot.
@@ -392,6 +393,26 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
 @end
 
 @implementation SortlensSceneDelegate
+// A pairing link (SL-J11.8) is handed to Rust as the string the system opened, cold start or not:
+// the link names the desktop, its certificate and the one-time code, and Rust is where the grammar
+// and the "is this link for this app" rule live. Nothing is opened here, so a link that names
+// another scheme never becomes a pairing.
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
+        options:(UISceneConnectionOptions *)connectionOptions {
+    (void)scene;
+    (void)session;
+    for (UIOpenURLContext *context in connectionOptions.URLContexts) {
+        sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
+    }
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+    (void)scene;
+    for (UIOpenURLContext *context in URLContexts) {
+        sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
+    }
+}
+
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     if (![scene isKindOfClass:[UIWindowScene class]]) {
         return;
