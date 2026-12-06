@@ -4099,9 +4099,11 @@ the on-device Files/Documents round trip remains open.
     reconciled by re-reading the page rather than painting the refused tap. Also 2026-12-05: a collection
     edit made while the computer's library is open goes to the computer as `collection.addTo` instead of
     into its copy — the mirror would otherwise hold a local change that the next sync refuses to replace —
-    and the copy is read again once the computer stores the membership; a write the wire cannot carry is
-    refused rather than held, because `pending.rs` holds no collection write yet. The staged cull, the
-    delete scope, the audit entry and the undo receipt are next.
+    and the copy is read again once the computer stores the membership. Also 2026-12-05: a membership the
+    wire cannot carry is held in `pending.rs` beside the annotations (`CollectionWrite`, merged per
+    collection, bounded at eight, written through the relaunch and sent on the next answered frame) instead
+    of being refused and dropped. The staged cull, the delete scope, the audit entry and the undo receipt
+    are next.
   - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged

@@ -1,5 +1,45 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirty-third) — a collection membership the wire cannot carry waits instead of refusing
+
+- **Slice.** SL-J11.5's held collection write, the gap the previous entry's own Next named. `Add to
+  Collection` against the computer's library sent `collection.addTo`; when the wire could not carry it the
+  membership was said as a refusal and dropped, because `pending.rs` held annotations and nothing else.
+  `pending.rs` now holds collections too: `CollectionWrite { collection, ids }` with `merge` (a later add
+  of the same collection joins the held rows, no duplicates, in tap order), `Snapshot.collections` behind
+  `#[serde(default)]` so a queue written before this build still opens, `MAX_COLLECTIONS = 8`, and
+  `bounded()` dropping the oldest collection exactly as it drops the oldest edit. `DesktopLink` keeps them
+  in `collections: VecDeque<pending::CollectionWrite>`: `with_page_cache` reads them back, `remember_edits`
+  writes them beside the annotations, and a pairing change or `forget` empties them so a membership naming
+  one library's rows is never replayed against another. `add_to_collection` splits its worker into
+  `spawn_collection`, so the first tap and the retry send the same call. `poll_collection`'s Held arm holds
+  and answers `AnnotationOutcome::Held` instead of refusing; its Stored arm spends what it covered
+  (`spend_collection`: a held membership of that collection naming no further row leaves, one naming rows
+  this write did not send stays minus the stored rows); `flush_edits` asks the annotations first, then the
+  oldest held collection, one write at a time, and `held_collections()` lets a test or the shell ask.
+  The shell says `Held for the computer; it goes when it answers`, one new string in all six catalogues.
+- **Fail-then-pass.** Red with the hold removed from `hold_collection` (the previous build's behaviour):
+  `assertion left == right failed: and the phone says it is holding one`, 0 against 1, exit 101. Green:
+  `send`'s `a_collection_the_desktop_cannot_take_is_held_and_goes_when_it_answers` runs four fake
+  connections — two away, then a `library.page`, then `collection.addTo` — and proves the two taps are
+  held, merge 4/7 with 7/9 into [4, 7, 9], survive a relaunch through the file, go out as one stored write
+  when the desktop answers, and leave the queue empty with no `expect`; `pending`'s
+  `a_held_collection_round_trips_and_merges_the_rows_it_names`,
+  `an_older_queue_without_a_collection_still_reads` (a queue written before this build opens with an empty
+  list) and `the_queue_keeps_the_newest_collections_and_no_more` pass. Lib suites read 155 (mobile) and 6
+  (the UI's `i18n::`).
+- **Gates.** `cargo fmt --all` clean; clippy `-p sortlens-mobile -p sortlens-ui --all-targets -- -D
+  warnings` (exit 0); `cargo test -p sortlens-mobile --lib` (155 passed) and `cargo test -p sortlens-ui
+  --lib i18n::` (6 passed); the full `cargo xtask ci` (exit 0, its `layers`, `roots`, `assets`, `a11y`,
+  `docs`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published
+  outputs unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — the change
+  paints an existing notice path differently and adds no new scene, and this Mac's renderer still fails 24
+  of the 31 scenes recorded before. Not run: the Android half of `cargo xtask mobile` (no NDK on this
+  machine).
+- **Files.** `apps/sortlens-mobile/src/{pending,send,lib}.rs`, the six `crates/ui/src/i18n` catalogues,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.5's remaining write: staged cull syncing with the server-side delete scope behind a
+  confirmation naming the count and destination, the audit entry and the undo receipt.
 ## 2026-12-05 (two-hundred-and-thirty-second) — the computer's library files a collection membership on the computer
 
 - **Slice.** SL-J11.5's second rung, the collection allow-list on the write path. The gap was in the shell:

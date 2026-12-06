@@ -1588,7 +1588,13 @@ impl App {
                         .notice_problem(i18n::fmt("The collection was not changed: {reason}", &[("reason", &reason)]));
                     ctx.request_repaint();
                 }
-                send::AnnotationOutcome::Started | send::AnnotationOutcome::Held => {}
+                // A membership the computer could not be reached for is held and asked again on
+                // the next frame it answers (SL-J11.5); the bar says so instead of a notice.
+                send::AnnotationOutcome::Held => {
+                    self.ui.notice(i18n::tr("Held for the computer; it goes when it answers"));
+                    ctx.request_repaint();
+                }
+                send::AnnotationOutcome::Started => {}
             }
         }
         self.ui.send = self.link.surface();
@@ -1837,6 +1843,10 @@ mod tests {
             "Backed up {files} file(s) to {folder}",
             "Restored {files} file(s) into {folder} — that folder is the open library now; {previous} is kept as the rollback folder",
             "No backup file is in the phone's backup folder.",
+            "Added to collection",
+            "The collection was not changed: {reason}",
+            "No photographs are selected",
+            "Held for the computer; it goes when it answers",
         ] {
             assert!(keys.iter().any(|seen| seen == key), "the listing lost {key:?}");
         }

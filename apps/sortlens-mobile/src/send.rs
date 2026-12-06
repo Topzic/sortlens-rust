@@ -185,8 +185,8 @@ struct Annotation {
 
 /// One add-to-collection write in flight (SL-J11.5): the rows the person selected, the
 /// collection they chose, and the answer once the desktop gives one. A collection write names
-/// many rows, so it is not a `pending::Edit` and is not held in the queue; the link refuses a
-/// second write while one is out rather than promising a retry this build does not make.
+/// many rows, so it is not a `pending::Edit`; a desktop it cannot reach holds it as a
+/// `pending::CollectionWrite` beside the annotations and the queue asks it again.
 struct Collecting {
     ids: Vec<PhotoId>,
     collection: CollectionId,
@@ -286,6 +286,9 @@ pub struct DesktopLink {
     /// The changes the desktop has not confirmed, oldest first (M9's pending writes). A write
     /// that cannot reach the desktop waits here and is retried, in order, when one answers.
     edits: VecDeque<pending::Edit>,
+    /// The collection memberships the desktop has not confirmed, oldest first (SL-J11.5), held
+    /// and asked again exactly as the annotations are.
+    collections: VecDeque<pending::CollectionWrite>,
     /// Where the held edits are kept between launches: the page cache's folder, the same small
     /// JSON discipline. `None` keeps them in memory only, as a test link does.
     edits_path: Option<PathBuf>,
@@ -329,6 +332,7 @@ impl DesktopLink {
             annotation: None,
             collecting: Vec::new(),
             edits: VecDeque::new(),
+            collections: VecDeque::new(),
             edits_path: None,
             discovery_ran: false,
             check_last: None,
@@ -357,6 +361,7 @@ impl DesktopLink {
             && snapshot.answers(&self.host, self.port)
         {
             self.edits = snapshot.edits.into();
+            self.collections = snapshot.collections.into();
         }
         self.edits_path = Some(edits);
         self.page_cache = Some(path);
@@ -450,6 +455,7 @@ impl DesktopLink {
             // that desktop's catalogue, and its ids mean nothing here.
             if self.host != host || self.port != port {
                 self.edits.clear();
+                self.collections.clear();
                 self.remember_edits();
                 // The write in flight is the old desktop's, and its failure must not refill the
                 // queue this pairing just emptied.
@@ -886,6 +892,7 @@ impl DesktopLink {
         // Held changes name this desktop's rows. A later pairing must not send them to another
         // library, and a change the desktop never received cannot be replayed against a stranger.
         self.edits.clear();
+        self.collections.clear();
         if let Some(path) = self.edits_path.as_ref() {
             let _ = std::fs::remove_file(path);
         }
@@ -1192,11 +1199,29 @@ impl DesktopLink {
         if ids.is_empty() {
             return AnnotationOutcome::Refused(i18n::tr("No photographs are selected").to_owned());
         }
+        let answer = self.spawn_collection(token, ids.to_vec(), collection);
+        self.collecting.push(Collecting {
+            ids: ids.to_vec(),
+            collection,
+            answer,
+        });
+        AnnotationOutcome::Started
+    }
+
+    /// Ask the paired desktop to store one collection membership on its own worker: the token
+    /// and address are taken now, so a pairing that changes underneath the worker cannot send
+    /// the write anywhere but where it was asked. The address is the one the link already uses,
+    /// which needs a host to have been paired.
+    fn spawn_collection(
+        &self,
+        token: String,
+        rows: Vec<PhotoId>,
+        collection: CollectionId,
+    ) -> Arc<Mutex<Option<Result<(), AnnotationFailure>>>> {
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
         let answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
-        let rows = ids.to_vec();
         let spawned = std::thread::Builder::new().name("sortlens-collection".into()).spawn(move || {
             let mut client = Client::paired(token, Wire::new(addr, pin));
             // A count of zero is the desktop already holding every row: the membership the
@@ -1218,12 +1243,7 @@ impl DesktopLink {
         {
             *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
         }
-        self.collecting.push(Collecting {
-            ids: ids.to_vec(),
-            collection,
-            answer,
-        });
-        AnnotationOutcome::Started
+        answer
     }
 
     /// Whether a collection write is still on the wire, so the host keeps repainting while it is.
@@ -1233,9 +1253,8 @@ impl DesktopLink {
     }
 
     /// Take one landed collection write, if this frame had one. A desktop that could not be
-    /// reached is a refusal rather than a held edit: this build holds no collection write in
-    /// `pending.rs`, so the shell says the membership was not changed instead of promising a
-    /// retry it would never make.
+    /// reached holds the membership in the queue rather than losing it, so the next answered
+    /// frame asks again; a refusal is the desktop's own answer and is never retried.
     pub fn poll_collection(&mut self) -> Option<(Vec<PhotoId>, CollectionId, AnnotationOutcome)> {
         let index = self
             .collecting
@@ -1249,11 +1268,13 @@ impl DesktopLink {
         let outcome = match answer {
             Ok(()) => {
                 self.link = LinkState::Reachable;
+                self.spend_collection(write.collection, &write.ids);
                 AnnotationOutcome::Stored
             }
-            Err(AnnotationFailure::Held(reason)) => {
+            Err(AnnotationFailure::Held(_)) => {
                 self.link = LinkState::Away;
-                AnnotationOutcome::Refused(reason)
+                self.hold_collection(write.collection, &write.ids);
+                AnnotationOutcome::Held
             }
             Err(AnnotationFailure::Stale(reason) | AnnotationFailure::Refused(reason)) => {
                 self.link = LinkState::Reachable;
@@ -1452,6 +1473,48 @@ impl DesktopLink {
         self.remember_edits();
     }
 
+    /// Hold a collection membership the desktop could not be reached for. A later membership of
+    /// the same collection joins the held one rather than queueing twice, so adding four rows in
+    /// one go and two in the next is one write of six. Past `pending::MAX_COLLECTIONS` the
+    /// oldest collection leaves, the same bound and the same rule the annotations follow.
+    fn hold_collection(&mut self, collection: CollectionId, ids: &[PhotoId]) {
+        let next = pending::CollectionWrite {
+            collection,
+            ids: ids.to_vec(),
+        };
+        if let Some(held) = self.collections.iter_mut().find(|held| held.collection == collection) {
+            held.merge(&next);
+        } else {
+            while self.collections.len() >= pending::MAX_COLLECTIONS {
+                self.collections.pop_front();
+            }
+            self.collections.push_back(next);
+        }
+        self.remember_edits();
+    }
+
+    /// The desktop stored a collection write: a held membership of the same collection that
+    /// names no row this write did not wins nothing, so it leaves the queue. A held membership
+    /// that names rows the stored write did not is another ask (the rows came from a later tap)
+    /// and stays, minus the rows this write has just put in the collection.
+    fn spend_collection(&mut self, collection: CollectionId, ids: &[PhotoId]) {
+        let before = self.collections.len();
+        self.collections = self
+            .collections
+            .iter()
+            .filter_map(|held| {
+                if held.collection != collection {
+                    return Some(held.clone());
+                }
+                let rows: Vec<PhotoId> = held.ids.iter().copied().filter(|id| !ids.contains(id)).collect();
+                (!rows.is_empty()).then_some(pending::CollectionWrite { collection, ids: rows })
+            })
+            .collect();
+        if self.collections.len() != before {
+            self.remember_edits();
+        }
+    }
+
     /// Keep the queue where the next launch reads it. A file that cannot be written is dropped
     /// without a word: it must never stand between a person and the change they asked for.
     fn remember_edits(&self) {
@@ -1462,6 +1525,7 @@ impl DesktopLink {
             host: self.host.clone(),
             port: self.port,
             edits: self.edits.iter().cloned().collect(),
+            collections: self.collections.iter().cloned().collect(),
         };
         let _ = pending::save(path, &snapshot);
     }
@@ -1469,20 +1533,52 @@ impl DesktopLink {
     /// Try the oldest held change again, once the desktop has answered something. The host calls
     /// this when a page or a preview lands, so a phone that wakes up with the desktop back sends
     /// what it held instead of waiting for a timer or for another tap.
+    ///
+    /// Annotations go first, one at a time, in the order they were made; the oldest held
+    /// collection membership goes only when no annotation is waiting, because a collection write
+    /// is one worker of its own and two of the link's writes in flight would let the bar's order
+    /// and the collection's order reach the desktop out of turn.
     pub fn flush_edits(&mut self) {
-        if self.annotation.is_some() || self.token.is_none() {
+        if self.token.is_none() {
             return;
         }
-        let Some(next) = self.edits.front().cloned() else {
+        if !self.edits.is_empty() {
+            if self.annotation.is_some() {
+                return;
+            }
+            if let Some(next) = self.edits.front().cloned() {
+                let _ = self.start_annotation(next.id, next.kind, true, None);
+            }
+            return;
+        }
+        if !self.collecting.is_empty() {
+            return;
+        }
+        let Some(next) = self.collections.front().cloned() else {
             return;
         };
-        let _ = self.start_annotation(next.id, next.kind, true, None);
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let answer = self.spawn_collection(token, next.ids.clone(), next.collection);
+        self.collecting.push(Collecting {
+            ids: next.ids,
+            collection: next.collection,
+            answer,
+        });
     }
 
     /// How many changes the phone is holding for the desktop, for the screen's own sentence.
     #[must_use]
     pub fn held_edits(&self) -> usize {
         self.edits.len()
+    }
+
+    /// How many collection memberships the phone is holding, for the test that proves a held
+    /// one goes when the desktop answers.
+    #[must_use]
+    pub fn held_collections(&self) -> usize {
+        self.collections.len()
     }
 
     /// Whether an annotation write is in flight, so the viewer keeps its sentence up.
@@ -3405,5 +3501,169 @@ mod tests {
             wants_preview(sortlens_thumbs::DETAIL * 2),
             "the viewer asks past the edge the route serves"
         );
+    }
+
+    /// A fake desktop for a test that needs more than one address. Each entry is one
+    /// connection: the method the test expects and the answer body, or `("", None)` for a
+    /// desktop that closes the connection with no answer at all (away). The captured calls are
+    /// keyed by their own `method`, so the order the test asserts is the wire's own.
+    fn serve_calls(calls: &[(&str, Option<&str>)], workers: usize) -> FakeDesktop {
+        use std::io::Write as _;
+        let mut addresses = Vec::new();
+        let wire = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let mut handles = Vec::new();
+        let answers: Vec<(String, Option<String>)> = calls
+            .iter()
+            .map(|(method, answer)| ((*method).to_string(), answer.map(str::to_string)))
+            .collect();
+        for worker in 0..workers {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a test port binds");
+            addresses.push(listener.local_addr().expect("local addr"));
+            let wire = Arc::clone(&wire);
+            let answers = answers.clone();
+            handles.push(std::thread::spawn(move || {
+                for (_, answer) in answers.iter().skip(worker).step_by(workers) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        return;
+                    };
+                    let Some(answer) = answer else {
+                        // An away desktop still receives the call; it just never answers it.
+                        if let (Some(call), Ok(mut slot)) = (read_call(&mut stream), wire.lock()) {
+                            slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                        }
+                        drop(stream);
+                        continue;
+                    };
+                    let Some(call) = read_call(&mut stream) else {
+                        return;
+                    };
+                    if let Ok(mut slot) = wire.lock() {
+                        slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                    }
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            }));
+        }
+        FakeDesktop {
+            addresses,
+            wire,
+            workers: handles,
+        }
+    }
+
+    /// What [`serve_calls`] left running: one address per worker, every call the fakes
+    /// received (method and params), and the workers themselves.
+    struct FakeDesktop {
+        addresses: Vec<std::net::SocketAddr>,
+        wire: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        workers: Vec<std::thread::JoinHandle<()>>,
+    }
+
+    /// The one registry call a connection carries.
+    fn read_call(stream: &mut std::net::TcpStream) -> Option<serde_json::Value> {
+        use std::io::Read as _;
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).ok()? == 0 {
+                return None;
+            }
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head).to_string();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    /// Wait for one page read to answer, the way the host's frame loop polls it.
+    fn poll_page(link: &mut DesktopLink) -> Option<Result<RemotePage, String>> {
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_page() {
+                return Some(answer);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        None
+    }
+
+    /// SL-J11.5's held collection membership. A membership the desktop could not be reached for
+    /// used to be said as a refusal and dropped; it is now kept like an annotation: it survives
+    /// the relaunch, and the first page the desktop answers after that sends every row held for
+    /// that collection as one write, which leaves the queue only once the desktop stored it.
+    #[test]
+    fn a_collection_the_desktop_cannot_take_is_held_and_goes_when_it_answers() {
+        let FakeDesktop { addresses, wire, workers } = serve_calls(
+            &[
+                ("away", None),
+                ("away", None),
+                (
+                    "library.page",
+                    Some(r#"{"ok":true,"result":{"total":0,"offset":0,"sort":"natural","photos":[]}}"#),
+                ),
+                ("collection.addTo", Some(r#"{"ok":true,"result":{"changed":3}}"#)),
+            ],
+            1,
+        );
+        let fixture = sortlens_testkit::Fixture::new("phone-held-collection");
+        let cache = crate::page_cache::path(fixture.root());
+        let addr = addresses[0];
+        let open = || DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-collection", DEVICE).with_page_cache(&cache);
+        let mut link = open();
+        assert_eq!(
+            link.add_to_collection(&[PhotoId(4), PhotoId(7)], sortlens_core::CollectionId(3)),
+            AnnotationOutcome::Started
+        );
+        let (rows, collection, outcome) = poll_collection(&mut link);
+        assert_eq!((rows, collection), (vec![PhotoId(4), PhotoId(7)], sortlens_core::CollectionId(3)));
+        assert_eq!(outcome, AnnotationOutcome::Held, "an unreachable desktop holds the membership");
+        assert_eq!(link.held_collections(), 1, "and the phone says it is holding one");
+        assert_eq!(link.held_edits(), 0, "the membership is not an annotation edit");
+        // A second membership of the same collection, from a later tap while the first is held,
+        // joins the held one: adding a row twice is adding it once.
+        assert_eq!(
+            link.add_to_collection(&[PhotoId(7), PhotoId(9)], sortlens_core::CollectionId(3)),
+            AnnotationOutcome::Started
+        );
+        assert_eq!(poll_collection(&mut link).2, AnnotationOutcome::Held);
+        assert_eq!(link.held_collections(), 1, "one held write for one collection");
+        assert_eq!(open().held_collections(), 1, "the membership survives the relaunch");
+
+        // The desktop answers a page: the first page a fresh launch reads sends every row held
+        // for the collection as one write, and that write leaves the queue once it is stored.
+        let mut back = open();
+        back.read_page(0, 24, &sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural);
+        assert!(
+            poll_page(&mut back).is_some_and(|answer| answer.is_ok()),
+            "the desktop answers the page"
+        );
+        let (rows, collection, outcome) = poll_collection(&mut back);
+        assert_eq!(
+            (rows, collection),
+            (vec![PhotoId(4), PhotoId(7), PhotoId(9)], sortlens_core::CollectionId(3))
+        );
+        assert_eq!(outcome, AnnotationOutcome::Stored);
+        assert_eq!(back.held_collections(), 0, "a stored membership is no longer held");
+        assert_eq!(open().held_collections(), 0, "and the file holds none either");
+        for worker in workers {
+            worker.join().expect("the fake desktop finishes");
+        }
+        let calls = wire.lock().expect("the calls").clone();
+        let asked: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            asked,
+            vec!["collection.addTo", "collection.addTo", "library.page", "collection.addTo"],
+            "two taps met the away desktop, then the page, then the held membership"
+        );
+        assert_eq!(calls[3].1["id"], serde_json::json!(3), "the collection");
+        assert_eq!(calls[3].1["ids"], serde_json::json!([4, 7, 9]), "every held row, once each");
+        assert!(calls[3].1.get("expect").is_none(), "a held membership claims no revision");
     }
 }
