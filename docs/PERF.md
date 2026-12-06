@@ -195,6 +195,33 @@ What changed between S0 and S1:
    synchronously on the first request; Slice 2 addresses cold RAW/JPEG decode cost and background
    pre-warming, and Slice 3 adds concurrency/caching on the phone side.
 
+### S2 (post-scan pre-warm, in-flight dedupe, typed 415 refusals, bounded RAF reads)
+
+After S2:
+
+* **Background grid pre-warming:** when a scan completes (`Server::pump` collecting
+  `Engine::poll() -> Some(ScanFinished)`), a single low-priority worker (`Prewarmer` in
+  `crates/thumbs/src/derived.rs`) walks the catalog newest-first and fills `Tier::Grid` (320 px
+  WebP) only, capped at 200 photos per quiet period so large libraries do not saturate a laptop.
+  Foreground HTTP requests, desktop activity, or active engine jobs pause pre-warming immediately;
+  it resumes only after 60 s of quiet. The first phone launch after a scan hits the warm `~300–500 µs`
+  derivative cache above rather than paying cold decode latency.
+* **In-flight deduplication:** `DerivativeCache::get_or_encode` tracks in-flight
+  `(photo.key, tier, format)` slots via `Arc<OnceLock<_>>` so concurrent callers (including a live
+  request racing background pre-warm) share one decode/encode and receive byte-identical output or
+  the same typed error.
+* **Typed RAW refusals:** a RAW file with no readable embedded preview (and not a mislabelled
+  decodable still) returns `Error::UnsupportedFormat`, and `GET /thumb` answers `415 Unsupported
+  Media Type` with a JSON reason; pre-warm records failed keys as skipped for the session so broken
+  files never loop or stall valid photos beside them.
+* **Bounded RAW preview reads:** `crates/thumbs/src/lib.rs` opens RAW files once, reads
+  `craft_raw::PREVIEW_PREFIX` (4 KiB), and calls `craft_raw::bounded_preview` (growing the prefix
+  progressively up to 16 MiB when a declared extent runs past the initial prefix) before
+  `craft_raw::embedded_preview_from_range`. **Status at the pinned `craft-libs` revision
+  (`23acc70`):** `bounded_preview` locates the preview for **Fujifilm RAF only**; TIFF-based raws
+  (`.dng`, `.nef`, `.arw`, `.cr2`, `.orf`, `.rw2`) and Canon `.cr3` return `None` and fall back to
+  reading the remainder of the open file cleanly.
+
 ### Confirmed current server behaviour for RAW thumbnails and previews
 
 Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib.rs`:
@@ -204,17 +231,19 @@ Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib
   `photo.root + photo.rel`, called `sortlens_thumbs::decode_file(&path, edge)`, and encoded the
   resulting RGBA buffer as lossless PNG (`craft_image_codecs::Format::Png`). S1 raises the ceiling
   to `2048`, maps `edge` to fixed tiers (`320 / 384 / 1024 / 2048`), caches encoded lossy WebP /
-  JPEG derivatives on disk, and answers `304 Not Modified` on matching `ETag`. Neither S0 nor S1
-  ever serves RAW sensor bytes on `/thumb` (originals are served by `Server::original`, which reads
-  the whole file via `fs::read`).
+  JPEG derivatives on disk, and answers `304 Not Modified` on matching `ETag`. Neither S0, S1, nor
+  S2 ever serves RAW sensor bytes on `/thumb` (originals are served by `Server::original`, which
+  reads the whole file via `fs::read`).
 * On a cache miss for a RAW extension (`sortlens_core::is_raw_path` in `crates/core/src/media.rs:136`),
-  `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs:188–197`) still reads the **entire file**
-  into memory with `fs::read(path)` before extracting the preview — tens of megabytes per miss.
-* It then calls `decode_raw_preview` (`crates/thumbs/src/lib.rs:135–138`), which calls
-  `craft_raw::embedded_preview(&bytes)` to extract the largest embedded JPEG (or DNG 1.7 JPEG XL)
-  preview without demosaicing sensor data, and decodes + box-filter resizes it to `max_edge` via
-  `decode_image` / `decode_jpeg`. If no embedded preview is found, `decode_file` falls back to
-  `decode_still(&bytes, max_edge)`; if that also fails, `Server::thumb` answers `404`.
+  `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs`) now tries `craft_raw::bounded_preview`
+  from a `craft_raw::PREVIEW_PREFIX` (4 KiB) read first (avoiding the sensor tail for Fujifilm RAF
+  files). For TIFF-based raws and CR3 — where `bounded_preview` returns `None` at the pinned
+  `craft-libs` revision — it reads the remainder of the open file and calls `decode_raw_preview`,
+  which calls `craft_raw::embedded_preview(&bytes)` to extract the largest embedded JPEG (or DNG 1.7
+  JPEG XL) preview without demosaicing sensor data, and decodes + box-filter resizes it to `max_edge`
+  via `decode_image` / `decode_jpeg`. If no embedded preview is found, `decode_file` tries
+  `decode_still(&bytes, max_edge)` for mislabelled stills and otherwise returns
+  `Error::UnsupportedFormat`, which `Server::thumb` answers as `415 Unsupported Media Type`.
 * **No real RAW fixture ships in this repository.** The 40 MiB padded JPEG above models only the
   whole-file `fs::read` cost; real `.dng`/`.raf`/`.cr3` preview timings require a manual run
   against real camera files.

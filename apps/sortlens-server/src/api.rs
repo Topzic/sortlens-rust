@@ -26,6 +26,7 @@ pub struct Server {
     tokens: TokenStore,
     gate: Mutex<PairingGate>,
     derivatives: DerivativeCache,
+    prewarm: derived::Prewarmer,
     thumb_encodes: AtomicU64,
     /// Where uploads land.
     pub album: PathBuf,
@@ -54,17 +55,74 @@ pub struct ServerConfig {
 impl Server {
     /// Assemble from the parts `main` parsed.
     pub fn new(engine: Engine, tokens: TokenStore, gate: PairingGate, config: ServerConfig) -> Self {
+        let prewarm = derived::Prewarmer::spawn(config.derivatives.clone(), derived::PrewarmConfig::default());
         Self {
             engine,
             tokens,
             gate: Mutex::new(gate),
             derivatives: config.derivatives,
+            prewarm,
             thumb_encodes: AtomicU64::new(0),
             album: config.album,
             grants: config.grants,
             max_upload: config.max_upload,
             pairing_file: config.pairing_file,
         }
+    }
+
+    /// Notify the background pre-warmer that the desktop is active so it pauses until quiet.
+    #[allow(dead_code)]
+    pub fn report_desktop_activity(&self) {
+        self.prewarm.pause_for_activity();
+    }
+
+    /// Drive the engine's finished background work and trigger grid-tier pre-warming after a
+    /// completed scan whenever the library is idle.
+    pub fn pump(&mut self) {
+        let mut scan_completed = false;
+        let mut quiet = 0u32;
+        while quiet < 20 {
+            if let Some(finished) = self.engine.poll() {
+                if !finished.cancelled {
+                    scan_completed = true;
+                }
+                quiet = 0;
+                continue;
+            }
+            if self.engine.scan_progress().is_some() {
+                self.prewarm.pause_for_activity();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            quiet += 1;
+        }
+        if scan_completed {
+            self.enqueue_prewarm_if_idle();
+        }
+    }
+
+    fn library_is_idle(&self) -> bool {
+        self.engine.scan_progress().is_none() && !self.engine.jobs().iter().any(|job| job.status.is_running())
+    }
+
+    fn enqueue_prewarm_if_idle(&self) {
+        if !self.library_is_idle() {
+            self.prewarm.pause_for_activity();
+            return;
+        }
+        let page = self
+            .engine
+            .page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Newest, 0, usize::MAX);
+        let items = page
+            .photos
+            .into_iter()
+            .filter(|photo| !photo.missing)
+            .map(|photo| derived::PrewarmItem {
+                key: photo.key,
+                path: PathBuf::from(&photo.root).join(&photo.rel),
+            })
+            .collect();
+        self.prewarm.enqueue_after_scan(items);
     }
 
     /// How many thumbnail derivatives this server instance has decoded and encoded on cache misses.
@@ -112,13 +170,26 @@ impl Server {
         self.tokens.len()
     }
 
-    /// The engine, for the serve loop's background pump.
+    /// The engine, for tests inspecting catalog rows directly.
+    #[cfg(test)]
     pub fn engine_mut(&mut self) -> &mut Engine {
         &mut self.engine
     }
 
     /// Serve one request.
     pub fn handle(&mut self, request: &Request, now_unix: u64) -> Response {
+        let user_activity = request.path != "/health";
+        if user_activity {
+            self.prewarm.begin_activity();
+        }
+        let response = self.route(request, now_unix);
+        if user_activity {
+            self.prewarm.end_activity();
+        }
+        response
+    }
+
+    fn route(&mut self, request: &Request, now_unix: u64) -> Response {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/health") => self.health(),
             ("POST", "/pair") => self.pair(request, now_unix),
@@ -338,48 +409,42 @@ impl Server {
             return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
         }
 
-        if let Some(cached) = self.derivatives.get(photo.key, tier, format) {
-            headers.push(("X-Sortlens-Cache", "hit".to_string()));
-            println!(
-                "remote {} thumb {} {}px tier={} {} hit ({} B)",
-                device.device,
-                id,
-                edge,
-                tier.edge(),
-                format.ext(),
-                cached.len()
-            );
-            return Response::bytes_with(200, format.mime(), cached, headers);
-        }
-
-        let decoded = match sortlens_thumbs::decode_file(&path, tier.edge()) {
-            Ok(decoded) => decoded,
+        let (bytes, hit) = match self
+            .derivatives
+            .get_or_encode(photo.key, tier, format, || sortlens_thumbs::decode_file(&path, tier.edge()))
+        {
+            Ok(outcome) => outcome,
+            Err(sortlens_core::Error::UnsupportedFormat(reason)) => {
+                return Response::json(415, json!({ "ok": false, "error": format!("unsupported media format: {reason}") }));
+            }
+            Err(sortlens_core::Error::Invalid(reason)) => {
+                return Response::json(
+                    422,
+                    json!({ "ok": false, "error": format!("the photo's file could not be decoded: {reason}") }),
+                );
+            }
             Err(_) => {
                 return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
             }
         };
-        let encoded = match derived::encode_format(tier, format, &decoded) {
-            Ok(encoded) => encoded,
-            Err(_) => {
-                return Response::json(500, json!({ "ok": false, "error": "the thumbnail could not be encoded" }));
+        if !hit {
+            let encodes = self.thumb_encodes.fetch_add(1, Ordering::Relaxed) + 1;
+            if encodes.is_multiple_of(32) || self.derivatives.budget() < 64 * 1024 * 1024 {
+                let _ = self.derivatives.enforce_budget();
             }
-        };
-        let encodes = self.thumb_encodes.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.derivatives.put(photo.key, tier, format, &encoded);
-        if encodes.is_multiple_of(32) || self.derivatives.budget() < 64 * 1024 * 1024 {
-            let _ = self.derivatives.enforce_budget();
         }
-        headers.push(("X-Sortlens-Cache", "miss".to_string()));
+        let cache_state = if hit { "hit" } else { "miss" };
+        headers.push(("X-Sortlens-Cache", cache_state.to_string()));
         println!(
-            "remote {} thumb {} {}px tier={} {} miss ({} B)",
+            "remote {} thumb {} {}px tier={} {} {cache_state} ({} B)",
             device.device,
             id,
             edge,
             tier.edge(),
             format.ext(),
-            encoded.len()
+            bytes.len()
         );
-        Response::bytes_with(200, format.mime(), encoded, headers)
+        Response::bytes_with(200, format.mime(), bytes, headers)
     }
 
     /// One photograph's own file as the bytes the catalog holds: `GET /original/<photo-id>`

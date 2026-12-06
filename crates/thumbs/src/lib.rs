@@ -13,9 +13,14 @@
 use sortlens_core::{Error, Result};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
+
+/// Maximum prefix read when growing a bounded raw preview window (e.g. a 5–10 MiB camera JPEG
+/// inside a 50+ MiB Fujifilm RAF) before falling back to a whole-file read.
+const BOUNDED_PREVIEW_MAX: usize = 16 * 1024 * 1024;
 
 // Poster decoding needs a seekable file reader, which a path always offers here.
 /// Server-side encoded derivative tiers and byte-bounded LRU disk cache.
@@ -182,8 +187,10 @@ pub fn histogram_file(path: &Path, max_edge: u32) -> Result<Histogram> {
 
 /// Read a file and decode it, if the format is one this build understands.
 ///
-/// Raw files are read whole so their preview can be located; that is tens of megabytes per file
-/// on a cold scan, which is why the result goes straight into the content-addressed cache.
+/// Raw files first try a bounded preview read via [`craft_raw::bounded_preview`] so containers
+/// whose header locates the preview (currently Fujifilm RAF) do not pull tens of megabytes of
+/// sensor data. Formats whose preview pointer cannot be bounded from the header (TIFF-based raws
+/// and CR3) fall back to reading the remainder of the open file.
 /// Videos are routed by *header* before anything is read whole: a clip can be gigabytes, its poster
 /// needs none of the file after the first GOP, and the demuxer wants a seekable source, not a buffer.
 /// A clip renamed `.jpg` still gets its poster and a still named `.mp4` is still a still.
@@ -191,17 +198,101 @@ pub fn decode_file(path: &Path, max_edge: u32) -> Result<Thumbnail> {
     // A raw is routed by name before any byte is read: a CR3 wears an ISO base-media brand like a
     // video's, and its header must never send a sensor dump to the poster decoder.
     if sortlens_core::is_raw_path(path) {
-        let bytes = fs::read(path).map_err(|error| Error::io(path.display().to_string(), error))?;
-        if let Ok(thumbnail) = decode_raw_preview(&bytes, max_edge) {
-            return Ok(thumbnail);
-        }
-        return decode_still(&bytes, max_edge);
+        return decode_raw_file(path, max_edge);
     }
     if poster::header_is_video(path) {
         return poster::decode_video_poster(path, max_edge);
     }
     let bytes = fs::read(path).map_err(|error| Error::io(path.display().to_string(), error))?;
     decode_still(&bytes, max_edge)
+}
+
+fn decode_raw_file(path: &Path, max_edge: u32) -> Result<Thumbnail> {
+    let mut file = fs::File::open(path).map_err(|error| Error::io(path.display().to_string(), error))?;
+    decode_raw_reader(&mut file, max_edge, &path.display().to_string())
+}
+
+fn decode_raw_reader<R: Read + Seek>(reader: &mut R, max_edge: u32, label: &str) -> Result<Thumbnail> {
+    let mut bytes = Vec::new();
+    read_up_to(reader, &mut bytes, craft_raw::PREVIEW_PREFIX).map_err(|error| Error::io(label.to_string(), error))?;
+
+    if let Some(thumbnail) = try_bounded_raw_preview(reader, &mut bytes, max_edge) {
+        return Ok(thumbnail);
+    }
+
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::io(label.to_string(), error))?;
+    match decode_raw_preview(&bytes, max_edge) {
+        Ok(thumbnail) => Ok(thumbnail),
+        Err(raw_err) => decode_still(&bytes, max_edge).map_err(|_| raw_preview_error(raw_err)),
+    }
+}
+
+/// Attempt to locate and decode a raw's embedded preview without reading the whole file.
+///
+/// Starts with the [`craft_raw::PREVIEW_PREFIX`] bytes already in `prefix`. If
+/// [`craft_raw::bounded_preview`] reports a range clamped to the end of `prefix` (as RAF does
+/// when the embedded JPEG exceeds 4 KiB), grows `prefix` progressively up to
+/// [`BOUNDED_PREVIEW_MAX`] so the raw sensor tail is never read. Returns `None` on any format
+/// `bounded_preview` declines (TIFF-based raws, CR3) or if the bounded window does not decode,
+/// leaving `reader` positioned right after `prefix` for the whole-file fallback.
+fn try_bounded_raw_preview<R: Read + Seek>(reader: &mut R, prefix: &mut Vec<u8>, max_edge: u32) -> Option<Thumbnail> {
+    let mut range = craft_raw::bounded_preview(prefix)?;
+    while range.offset.saturating_add(range.window_len) >= prefix.len() as u64 && prefix.len() < BOUNDED_PREVIEW_MAX {
+        let target = next_prefix_len(prefix.len()).min(BOUNDED_PREVIEW_MAX);
+        let added = read_up_to(reader, prefix, target.saturating_sub(prefix.len())).ok()?;
+        if added == 0 {
+            break;
+        }
+        range = craft_raw::bounded_preview(prefix)?;
+    }
+
+    let end = range.offset.checked_add(range.window_len)?;
+    let preview = if end <= prefix.len() as u64 {
+        let start = usize::try_from(range.offset).ok()?;
+        let stop = usize::try_from(end).ok()?;
+        let window = prefix.get(start..stop)?;
+        craft_raw::embedded_preview_from_range(window, range)?
+    } else if range.window_len <= BOUNDED_PREVIEW_MAX as u64 {
+        let window = read_seek_window(reader, range.offset, usize::try_from(range.window_len).ok()?, prefix.len() as u64)?;
+        craft_raw::embedded_preview_from_range(&window, range)?
+    } else {
+        return None;
+    };
+
+    decode_image(&preview, max_edge).or_else(|_| decode_jpeg(&preview, max_edge)).ok()
+}
+
+fn read_seek_window<R: Read + Seek>(reader: &mut R, offset: u64, len: usize, resume_pos: u64) -> Option<Vec<u8>> {
+    let mut window = Vec::new();
+    let result = reader
+        .seek(SeekFrom::Start(offset))
+        .and_then(|_| read_up_to(reader, &mut window, len));
+    let _ = reader.seek(SeekFrom::Start(resume_pos));
+    result.ok()?;
+    Some(window)
+}
+
+fn next_prefix_len(current: usize) -> usize {
+    if current < 64 * 1024 {
+        current.saturating_mul(4)
+    } else {
+        current.saturating_mul(2)
+    }
+}
+
+fn read_up_to<R: Read>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: usize) -> std::io::Result<usize> {
+    let mut limited = reader.take(max_bytes as u64);
+    limited.read_to_end(buf)
+}
+
+fn raw_preview_error(error: Error) -> Error {
+    match error {
+        Error::UnsupportedFormat(reason) => Error::UnsupportedFormat(reason),
+        Error::Invalid(reason) => Error::UnsupportedFormat(format!("raw file has no readable preview ({reason})")),
+        other => other,
+    }
 }
 
 /// Decode still bytes: HEIF by header, then the generic image codec, then the JPEG path.
@@ -1308,6 +1399,148 @@ mod tests {
             cache.get(9, GRID).is_some(),
             "so the picture that is over the whole budget is still there"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_raw_without_a_preview_returns_unsupported_format() {
+        let dir = std::env::temp_dir().join(format!("sortlens-raw-nopreview-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        // A .dng carrying TIFF header bytes with no embedded JPEG/JXL preview and no decodable still image.
+        let path = dir.join("broken.dng");
+        let mut fake_raw = b"II*\0\x08\0\0\0".to_vec();
+        fake_raw.extend_from_slice(&[0u8; 64]);
+        fs::write(&path, &fake_raw).expect("write");
+
+        let error = decode_file(&path, 320).expect_err("a raw without a preview must fail");
+        assert!(
+            matches!(error, Error::UnsupportedFormat(_)),
+            "expected Error::UnsupportedFormat, got {error:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct CountingReader<R> {
+        inner: R,
+        bytes_read: usize,
+    }
+
+    impl<R> CountingReader<R> {
+        fn new(inner: R) -> Self {
+            Self { inner, bytes_read: 0 }
+        }
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.bytes_read += n;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for CountingReader<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    fn synthetic_raf(jpeg: &[u8], raw_tail_bytes: usize) -> Vec<u8> {
+        let jpeg_off: usize = 160;
+        let mut out = vec![0u8; jpeg_off];
+        out[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        out[84..88].copy_from_slice(&(jpeg_off as u32).to_be_bytes());
+        out[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        out.extend_from_slice(jpeg);
+        out.extend(std::iter::repeat_n(0x33u8, raw_tail_bytes));
+        out
+    }
+
+    /// Minimal little-endian TIFF with a JPEGInterchangeFormat (0x0201) + Length (0x0202) preview,
+    /// matching how TIFF-based raws (NEF/ARW/DNG/CR2) embed previews where `bounded_preview` returns `None`.
+    fn synthetic_tiff_raw_with_jpeg_preview(jpeg: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        // Header: little-endian TIFF ("II"), magic 42, IFD0 at offset 8.
+        out.extend_from_slice(b"II");
+        out.extend_from_slice(&42u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        // IFD0: 2 entries (2 + 2*12 + 4 = 30 bytes), JPEG starts at offset 38.
+        let jpeg_offset = 8u32 + 2 + 2 * 12 + 4;
+        out.extend_from_slice(&2u16.to_le_bytes());
+        // Tag 0x0201 JPEGInterchangeFormat (LONG, count 1, value = jpeg_offset)
+        out.extend_from_slice(&0x0201u16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&jpeg_offset.to_le_bytes());
+        // Tag 0x0202 JPEGInterchangeFormatLength (LONG, count 1, value = jpeg.len())
+        out.extend_from_slice(&0x0202u16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+        // Next IFD offset = 0.
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(jpeg);
+        out
+    }
+
+    #[test]
+    fn a_raf_preview_is_read_without_reading_the_whole_file() {
+        // Case 1: small preview fitting inside PREVIEW_PREFIX (4 KiB), followed by 4 MiB sensor tail.
+        let small_jpeg = craft_jpeg::encode_baseline(&gradient(48, 32), 48, 32, 3, 80, craft_jpeg::ChromaSubsampling::S420, &[])
+            .expect("encode small jpeg");
+        assert!(small_jpeg.len() + 160 < craft_raw::PREVIEW_PREFIX);
+        let small_raf = synthetic_raf(&small_jpeg, 4 * 1024 * 1024);
+        let mut reader = CountingReader::new(std::io::Cursor::new(&small_raf));
+        let thumb = decode_raw_reader(&mut reader, 320, "small.raf").expect("bounded small raf decodes");
+        assert_eq!((thumb.width, thumb.height), (48, 32));
+        assert_eq!(
+            reader.bytes_read,
+            craft_raw::PREVIEW_PREFIX,
+            "small RAF reads only PREVIEW_PREFIX bytes, never the 4 MiB tail"
+        );
+
+        // Case 2: larger preview (> 4 KiB) followed by 4 MiB sensor tail — grows prefix, still skips tail.
+        let large_jpeg = craft_jpeg::encode_baseline(&gradient(480, 320), 480, 320, 3, 92, craft_jpeg::ChromaSubsampling::S444, &[])
+            .expect("encode large jpeg");
+        assert!(
+            large_jpeg.len() > craft_raw::PREVIEW_PREFIX,
+            "fixture JPEG ({} B) exceeds PREVIEW_PREFIX",
+            large_jpeg.len()
+        );
+        let large_raf = synthetic_raf(&large_jpeg, 4 * 1024 * 1024);
+        let mut reader = CountingReader::new(std::io::Cursor::new(&large_raf));
+        let thumb = decode_raw_reader(&mut reader, 320, "large.raf").expect("bounded large raf decodes");
+        assert_eq!((thumb.width, thumb.height), (320, 213));
+        assert!(
+            reader.bytes_read <= 256 * 1024 && reader.bytes_read < large_raf.len() / 10,
+            "large RAF bounded read ({} B) must stay far below full file size ({} B)",
+            reader.bytes_read,
+            large_raf.len()
+        );
+    }
+
+    #[test]
+    fn a_file_with_no_bounded_preview_is_still_decoded() {
+        let dir = std::env::temp_dir().join(format!("sortlens-raw-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+
+        // A TIFF-based raw (.dng) with an embedded JPEG preview: `bounded_preview` returns `None`,
+        // so `decode_file` must fall back cleanly to the whole-file read and decode the preview.
+        let jpeg =
+            craft_jpeg::encode_baseline(&gradient(96, 64), 96, 64, 3, 85, craft_jpeg::ChromaSubsampling::S420, &[]).expect("encode jpeg");
+        let dng = synthetic_tiff_raw_with_jpeg_preview(&jpeg);
+        assert_eq!(
+            craft_raw::bounded_preview(&dng[..dng.len().min(craft_raw::PREVIEW_PREFIX)]),
+            None,
+            "TIFF-based raw has no bounded preview at pinned craft-raw rev"
+        );
+        let dng_path = dir.join("sample.dng");
+        fs::write(&dng_path, &dng).expect("write dng");
+        let thumb = decode_file(&dng_path, 320).expect("fallback whole-file read decodes dng preview");
+        assert_eq!((thumb.width, thumb.height), (96, 64));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

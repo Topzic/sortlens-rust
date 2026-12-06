@@ -7,9 +7,13 @@
 
 use crate::{Pruned, Thumbnail};
 use sortlens_core::{Error, Result};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Bumped whenever the encoder or quality targets change so stale derivatives are bypassed.
 pub const ENCODER_VERSION: &str = "v1";
@@ -17,7 +21,90 @@ pub const ENCODER_VERSION: &str = "v1";
 /// Default server derivative cache cap in MiB (2 GiB).
 pub const DEFAULT_CACHE_MB: u64 = 2048;
 
+/// Hard cap on photos pre-warmed per quiet period so a 50k library does not chew a laptop for hours.
+pub const DEFAULT_PREWARM_CAP: usize = 200;
+
+/// Quiet time required after user or desktop activity before background pre-warming resumes.
+pub const DEFAULT_PREWARM_QUIET: Duration = Duration::from_secs(60);
+
+/// Gentle yield between pre-warmed photos so background work stays low priority.
+pub const DEFAULT_PREWARM_STEP_PAUSE: Duration = Duration::from_millis(5);
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+type DerivativeKey = (u64, Tier, EncodedFormat);
+type InFlightSlot = Arc<OnceLock<std::result::Result<Vec<u8>, CachedError>>>;
+type InFlightMap = Arc<Mutex<HashMap<DerivativeKey, InFlightSlot>>>;
+
+/// Cloneable error summary shared among waiters deduplicated onto one in-flight decode.
+#[derive(Debug, Clone)]
+enum CachedError {
+    UnsupportedFormat(String),
+    Invalid(String),
+    Io(String),
+}
+
+impl CachedError {
+    fn from_error(error: &Error) -> Self {
+        match error {
+            Error::UnsupportedFormat(reason) => Self::UnsupportedFormat(reason.clone()),
+            Error::Io { path, source } => Self::Io(format!("{path}: {source}")),
+            other => Self::Invalid(other.to_string()),
+        }
+    }
+
+    fn into_error(self) -> Error {
+        match self {
+            Self::UnsupportedFormat(reason) => Error::UnsupportedFormat(reason),
+            Self::Io(message) => Error::Io {
+                path: message,
+                source: std::io::Error::other("derivative read failed"),
+            },
+            Self::Invalid(reason) => Error::Invalid(reason),
+        }
+    }
+}
+
+/// RAII guard for the leader of an in-flight derivative encode.
+///
+/// Guarantees that waiters are always unblocked and the map entry is always removed — even if
+/// the producer closure returns early or panics.
+struct InFlightGuard {
+    map: InFlightMap,
+    key: DerivativeKey,
+    slot: InFlightSlot,
+    finished: bool,
+}
+
+impl InFlightGuard {
+    fn finish(mut self, outcome: std::result::Result<Vec<u8>, CachedError>) {
+        let _ = self.slot.set(outcome);
+        self.finished = true;
+        self.remove_entry();
+    }
+
+    fn remove_entry(&self) {
+        let mut map = self.map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.remove(&self.key);
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self
+                .slot
+                .set(Err(CachedError::Invalid("derivative worker did not complete".into())));
+            self.remove_entry();
+        }
+    }
+}
+
+enum SlotClaim {
+    Hit(Vec<u8>),
+    Wait(InFlightSlot),
+    Lead(InFlightGuard),
+}
 
 /// Quantised derivative tiers. Arbitrary edges fragment every cache, so callers asking for any
 /// edge map to the smallest tier that covers it, clamped to [`Tier::Full`].
@@ -235,17 +322,25 @@ pub fn encode_format(tier: Tier, format: EncodedFormat, thumbnail: &Thumbnail) -
 }
 
 /// On-disk byte-bounded LRU cache of encoded derivatives, keyed by `(content_key, tier, format, ENCODER_VERSION)`.
+///
+/// Clones share an in-flight deduplication table so two concurrent requests (or a live request
+/// racing a background pre-warm) encode each `(key, tier, format)` only once.
 #[derive(Debug, Clone)]
 pub struct DerivativeCache {
     dir: PathBuf,
     budget: u64,
+    in_flight: InFlightMap,
 }
 
 impl DerivativeCache {
     /// A derivative cache rooted at `dir` with a `budget`-byte cap.
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>, budget: u64) -> Self {
-        Self { dir: dir.into(), budget }
+        Self {
+            dir: dir.into(),
+            budget,
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     /// Directory holding the cached derivative files.
@@ -288,7 +383,8 @@ impl DerivativeCache {
         fs::rename(&tmp, &path)
     }
 
-    /// Return cached bytes on hit, or invoke `produce`, encode, store, and return `(bytes, hit)`.
+    /// Return cached bytes on hit, wait on an identical in-flight decode if one is already running,
+    /// or invoke `produce`, encode, store, and return `(bytes, hit_or_deduped)`.
     pub fn get_or_encode<F>(&self, key: u64, tier: Tier, format: EncodedFormat, produce: F) -> Result<(Vec<u8>, bool)>
     where
         F: FnOnce() -> Result<Thumbnail>,
@@ -296,9 +392,51 @@ impl DerivativeCache {
         if let Some(cached) = self.get(key, tier, format) {
             return Ok((cached, true));
         }
-        let thumbnail = produce()?;
-        let encoded = encode_format(tier, format, &thumbnail)?;
+        match self.claim_slot((key, tier, format)) {
+            SlotClaim::Hit(cached) => Ok((cached, true)),
+            SlotClaim::Wait(slot) => match slot.wait() {
+                Ok(bytes) => Ok((bytes.clone(), true)),
+                Err(error) => Err(error.clone().into_error()),
+            },
+            SlotClaim::Lead(guard) => self.produce_and_store(key, tier, format, produce, guard),
+        }
+    }
+
+    fn claim_slot(&self, k: DerivativeKey) -> SlotClaim {
+        let mut map = self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.entry(k) {
+            Entry::Occupied(entry) => SlotClaim::Wait(Arc::clone(entry.get())),
+            Entry::Vacant(entry) => {
+                // Re-check disk under lock to close the window where a previous leader just wrote
+                // the derivative and removed its in-flight entry.
+                if let Some(cached) = self.get(k.0, k.1, k.2) {
+                    return SlotClaim::Hit(cached);
+                }
+                let slot = Arc::new(OnceLock::new());
+                entry.insert(Arc::clone(&slot));
+                SlotClaim::Lead(InFlightGuard {
+                    map: Arc::clone(&self.in_flight),
+                    key: k,
+                    slot,
+                    finished: false,
+                })
+            }
+        }
+    }
+
+    fn produce_and_store<F>(&self, key: u64, tier: Tier, format: EncodedFormat, produce: F, guard: InFlightGuard) -> Result<(Vec<u8>, bool)>
+    where
+        F: FnOnce() -> Result<Thumbnail>,
+    {
+        let encoded = match produce().and_then(|thumbnail| encode_format(tier, format, &thumbnail)) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                guard.finish(Err(CachedError::from_error(&error)));
+                return Err(error);
+            }
+        };
         let _ = self.put(key, tier, format, &encoded);
+        guard.finish(Ok(encoded.clone()));
         Ok((encoded, false))
     }
 
@@ -357,6 +495,279 @@ fn collect_bucket(entries: fs::ReadDir, held: &mut Vec<(std::time::SystemTime, S
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         *total = total.saturating_add(metadata.len());
         held.push((age, name, path, metadata.len()));
+    }
+}
+
+/// One photograph scheduled for background grid-tier pre-warming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrewarmItem {
+    /// Content key (`photo.key`), matching [`DerivativeCache`].
+    pub key: u64,
+    /// On-disk path of the source file.
+    pub path: PathBuf,
+}
+
+/// Bounds for background grid-tier pre-warming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrewarmConfig {
+    /// Hard cap on newly encoded photos per quiet period (default 200).
+    pub cap_per_period: usize,
+    /// Quiet period required after user/desktop activity before resuming (default 60 s).
+    pub quiet_period: Duration,
+    /// Low-priority pause between consecutive photos (default 5 ms).
+    pub step_pause: Duration,
+}
+
+impl Default for PrewarmConfig {
+    fn default() -> Self {
+        Self {
+            cap_per_period: DEFAULT_PREWARM_CAP,
+            quiet_period: DEFAULT_PREWARM_QUIET,
+            step_pause: DEFAULT_PREWARM_STEP_PAUSE,
+        }
+    }
+}
+
+struct PrewarmState {
+    queue: VecDeque<PrewarmItem>,
+    skipped: HashSet<u64>,
+    paused_until: Option<Instant>,
+    busy: bool,
+    warmed_in_period: usize,
+    warmed_total: u64,
+    working: bool,
+    shutdown: bool,
+}
+
+/// Low-priority single-worker background pre-warmer for [`Tier::Grid`] WebP derivatives.
+///
+/// Triggered when a scan finishes, walks the catalog newest-first, decodes at most one photo at a
+/// time, caps work at [`PrewarmConfig::cap_per_period`] photos per quiet period, skips corrupt or
+/// unsupported files without retrying them, and pauses immediately on user or desktop activity
+/// until [`PrewarmConfig::quiet_period`] of quiet has passed.
+pub struct Prewarmer {
+    shared: Arc<(Mutex<PrewarmState>, Condvar)>,
+    config: PrewarmConfig,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Prewarmer {
+    /// Spawn the single low-priority background pre-warm worker sharing `cache`.
+    #[must_use]
+    pub fn spawn(cache: DerivativeCache, config: PrewarmConfig) -> Self {
+        let state = PrewarmState {
+            queue: VecDeque::new(),
+            skipped: HashSet::new(),
+            paused_until: None,
+            busy: false,
+            warmed_in_period: 0,
+            warmed_total: 0,
+            working: false,
+            shutdown: false,
+        };
+        let shared = Arc::new((Mutex::new(state), Condvar::new()));
+        let thread_shared = Arc::clone(&shared);
+        let worker = std::thread::Builder::new()
+            .name("sortlens-prewarm".into())
+            .spawn(move || run_prewarm_loop(&cache, config, &thread_shared))
+            .ok();
+        Self { shared, config, worker }
+    }
+
+    /// Replace the pending batch with `items` (ordered newest-first) after a scan finishes.
+    ///
+    /// Resets the per-period cap and starts warming immediately if no foreground activity is active.
+    pub fn enqueue_after_scan(&self, items: Vec<PrewarmItem>) {
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.queue = items.into();
+        state.warmed_in_period = 0;
+        if !state.busy {
+            state.paused_until = None;
+        }
+        cvar.notify_all();
+    }
+
+    /// Mark foreground user/server activity as started: pause pre-warm immediately.
+    pub fn begin_activity(&self) {
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.busy = true;
+        state.paused_until = Some(Instant::now() + self.config.quiet_period);
+        cvar.notify_all();
+    }
+
+    /// Mark foreground activity as ended: stay paused until [`PrewarmConfig::quiet_period`] elapses.
+    pub fn end_activity(&self) {
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.busy = false;
+        state.paused_until = Some(Instant::now() + self.config.quiet_period);
+        cvar.notify_all();
+    }
+
+    /// Pause pre-warm due to desktop or non-idle library activity until [`PrewarmConfig::quiet_period`] of quiet.
+    pub fn pause_for_activity(&self) {
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.paused_until = Some(Instant::now() + self.config.quiet_period);
+        cvar.notify_all();
+    }
+
+    /// Total grid derivatives newly encoded by this pre-warmer.
+    #[must_use]
+    pub fn warmed_total(&self) -> u64 {
+        let (lock, _) = &*self.shared;
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).warmed_total
+    }
+
+    /// Number of content keys skipped because decoding failed (e.g. corrupt or previewless raws).
+    #[must_use]
+    pub fn skipped_count(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).skipped.len()
+    }
+
+    /// Block until the current batch finishes (or is parked at its cap) or `timeout` expires.
+    #[must_use]
+    pub fn wait_until_idle(&self, timeout: Duration) -> bool {
+        let (lock, cvar) = &*self.shared;
+        let deadline = Instant::now() + timeout;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !state.queue.is_empty() || state.working {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, _) = cvar.wait_timeout(state, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+        }
+        true
+    }
+}
+
+impl Drop for Prewarmer {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_prewarm_loop(cache: &DerivativeCache, config: PrewarmConfig, shared: &Arc<(Mutex<PrewarmState>, Condvar)>) {
+    let mut encodes_since_trim = 0usize;
+    while let Some(item) = next_prewarm_item(shared, config.cap_per_period) {
+        let outcome = warm_one_item(cache, &item);
+        let should_trim = finish_prewarm_item(shared, item.key, outcome, &mut encodes_since_trim);
+        if should_trim {
+            let _ = cache.enforce_budget();
+            encodes_since_trim = 0;
+        }
+        pause_between_items(shared, config.step_pause);
+    }
+}
+
+fn next_prewarm_item(shared: &Arc<(Mutex<PrewarmState>, Condvar)>, cap: usize) -> Option<PrewarmItem> {
+    let (lock, cvar) = &**shared;
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        if state.shutdown {
+            return None;
+        }
+        if state.busy || state.queue.is_empty() {
+            state = cvar.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            continue;
+        }
+        if state.warmed_in_period >= cap {
+            state.queue.clear();
+            cvar.notify_all();
+            continue;
+        }
+        if let Some(until) = state.paused_until {
+            if let Some(remaining) = until.checked_duration_since(Instant::now())
+                && !remaining.is_zero()
+            {
+                let (next, _) = cvar.wait_timeout(state, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = next;
+                continue;
+            }
+            state.paused_until = None;
+        }
+        let Some(item) = state.queue.pop_front() else {
+            continue;
+        };
+        if state.skipped.contains(&item.key) {
+            if state.queue.is_empty() {
+                cvar.notify_all();
+            }
+            continue;
+        }
+        state.working = true;
+        return Some(item);
+    }
+}
+
+enum WarmOutcome {
+    AlreadyCached,
+    Encoded,
+    Failed,
+}
+
+fn warm_one_item(cache: &DerivativeCache, item: &PrewarmItem) -> WarmOutcome {
+    if cache.get(item.key, Tier::Grid, EncodedFormat::WebP).is_some() {
+        return WarmOutcome::AlreadyCached;
+    }
+    match cache.get_or_encode(item.key, Tier::Grid, EncodedFormat::WebP, || {
+        crate::decode_file(&item.path, Tier::Grid.edge())
+    }) {
+        Ok((_, true)) => WarmOutcome::AlreadyCached,
+        Ok((_, false)) => WarmOutcome::Encoded,
+        Err(_) => WarmOutcome::Failed,
+    }
+}
+
+fn finish_prewarm_item(
+    shared: &Arc<(Mutex<PrewarmState>, Condvar)>,
+    key: u64,
+    outcome: WarmOutcome,
+    encodes_since_trim: &mut usize,
+) -> bool {
+    let (lock, cvar) = &**shared;
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match outcome {
+        WarmOutcome::AlreadyCached => {}
+        WarmOutcome::Encoded => {
+            state.warmed_in_period += 1;
+            state.warmed_total += 1;
+            *encodes_since_trim += 1;
+        }
+        WarmOutcome::Failed => {
+            state.skipped.insert(key);
+        }
+    }
+    let batch_done = state.queue.is_empty();
+    state.working = false;
+    cvar.notify_all();
+    *encodes_since_trim >= 32 || (batch_done && *encodes_since_trim > 0)
+}
+
+fn pause_between_items(shared: &Arc<(Mutex<PrewarmState>, Condvar)>, step_pause: Duration) {
+    if step_pause.is_zero() {
+        std::thread::yield_now();
+        return;
+    }
+    let (lock, cvar) = &**shared;
+    let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !state.shutdown && !state.busy && state.paused_until.is_none() && !state.queue.is_empty() {
+        let _ = cvar.wait_timeout(state, step_pause);
     }
 }
 
@@ -519,5 +930,172 @@ mod tests {
         assert!(etag_matches(&format!("\"other\", {webp_tag}"), &webp_tag));
         assert!(etag_matches("*", &webp_tag));
         assert!(!etag_matches(&jpeg_tag, &webp_tag));
+    }
+
+    #[test]
+    fn two_requests_for_one_derivative_share_a_single_decode() {
+        let dir = std::env::temp_dir().join(format!("sortlens-derived-dedupe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = DerivativeCache::new(&dir, 10 * 1024 * 1024);
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let cache_a = cache.clone();
+        let calls_a = std::sync::Arc::clone(&calls);
+        let worker_a = std::thread::spawn(move || {
+            cache_a
+                .get_or_encode(0xCAFE_BABE, Tier::Grid, EncodedFormat::WebP, || {
+                    calls_a.fetch_add(1, Ordering::SeqCst);
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+                    Ok(noisy_thumb(320, 213, 7))
+                })
+                .expect("first caller succeeds")
+        });
+
+        // Wait until worker A is definitely inside the decode closure before worker B starts.
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker A entered decode");
+
+        let cache_b = cache.clone();
+        let calls_b = std::sync::Arc::clone(&calls);
+        let (b_done_tx, b_done_rx) = std::sync::mpsc::channel::<(Vec<u8>, bool)>();
+        let worker_b = std::thread::spawn(move || {
+            let outcome = cache_b
+                .get_or_encode(0xCAFE_BABE, Tier::Grid, EncodedFormat::WebP, || {
+                    calls_b.fetch_add(1, Ordering::SeqCst);
+                    Ok(noisy_thumb(320, 213, 7))
+                })
+                .expect("second caller succeeds");
+            let _ = b_done_tx.send(outcome);
+        });
+
+        // Give worker B time to enter `get_or_encode` and block on A's in-flight slot.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let _ = release_tx.send(());
+
+        let (bytes_a, hit_a) = worker_a.join().expect("worker A joined");
+        let (bytes_b, hit_b) = b_done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker B answered");
+        worker_b.join().expect("worker B joined");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "two concurrent requests share a single decode");
+        assert!(!hit_a, "leader performed the decode");
+        assert!(hit_b, "waiter reused the leader's result");
+        assert_eq!(bytes_a, bytes_b, "both callers receive byte-identical WebP");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_requests_for_a_failing_derivative_share_the_error_without_deadlock() {
+        let dir = std::env::temp_dir().join(format!("sortlens-derived-dedupe-err-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = DerivativeCache::new(&dir, 10 * 1024 * 1024);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let cache_a = cache.clone();
+        let calls_a = Arc::clone(&calls);
+        let worker_a = std::thread::spawn(move || {
+            cache_a.get_or_encode(0xDEAD_BEEF, Tier::Grid, EncodedFormat::WebP, || {
+                calls_a.fetch_add(1, Ordering::SeqCst);
+                let _ = started_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                Err(Error::UnsupportedFormat("raw file has no embedded preview".into()))
+            })
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(5)).expect("worker A entered");
+        let cache_b = cache.clone();
+        let calls_b = Arc::clone(&calls);
+        let worker_b = std::thread::spawn(move || {
+            cache_b.get_or_encode(0xDEAD_BEEF, Tier::Grid, EncodedFormat::WebP, || {
+                calls_b.fetch_add(1, Ordering::SeqCst);
+                Ok(noisy_thumb(320, 213, 1))
+            })
+        });
+
+        std::thread::sleep(Duration::from_millis(30));
+        let _ = release_tx.send(());
+
+        let err_a = worker_a.join().expect("A joined").expect_err("A fails");
+        let err_b = worker_b.join().expect("B joined").expect_err("B shares error");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "only the leader attempted decode");
+        assert!(matches!(err_a, Error::UnsupportedFormat(_)), "{err_a:?}");
+        assert!(matches!(err_b, Error::UnsupportedFormat(_)), "{err_b:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prewarm_caps_work_newest_first_pauses_on_activity_and_skips_broken_raws() {
+        let dir = std::env::temp_dir().join(format!("sortlens-prewarm-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+
+        let mut items = Vec::new();
+        // Item 0 is a broken raw with no preview (must be skipped without poisoning the queue).
+        let broken_path = dir.join("broken.dng");
+        let mut fake_raw = b"II*\0\x08\0\0\0".to_vec();
+        fake_raw.extend_from_slice(&[0u8; 64]);
+        fs::write(&broken_path, &fake_raw).expect("write broken dng");
+        items.push(PrewarmItem {
+            key: 999,
+            path: broken_path,
+        });
+
+        // Items 1..=5 are valid JPEGs ordered newest-first; cap is 3, so keys 1, 2, 3 warm and 4, 5 do not.
+        for key in 1..=5u64 {
+            let path = dir.join(format!("p{key}.jpg"));
+            let samples = vec![((key * 40) % 255) as u8; 64 * 48 * 3];
+            let jpeg = craft_jpeg::encode_baseline(&samples, 64, 48, 3, 85, craft_jpeg::ChromaSubsampling::S420, &[]).expect("encode jpeg");
+            fs::write(&path, &jpeg).expect("write jpeg");
+            items.push(PrewarmItem { key, path });
+        }
+
+        let cache = DerivativeCache::new(dir.join("derivatives"), 10 * 1024 * 1024);
+        let prewarmer = Prewarmer::spawn(
+            cache.clone(),
+            PrewarmConfig {
+                cap_per_period: 3,
+                quiet_period: Duration::from_millis(250),
+                step_pause: Duration::ZERO,
+            },
+        );
+
+        // Activity pauses pre-warm until quiet_period elapses.
+        prewarmer.begin_activity();
+        prewarmer.enqueue_after_scan(items);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(prewarmer.warmed_total(), 0, "pre-warm does not run while busy");
+
+        prewarmer.end_activity();
+        assert_eq!(prewarmer.warmed_total(), 0, "pre-warm does not immediately resume on end_activity");
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(prewarmer.warmed_total(), 0, "pre-warm waits for quiet_period before resuming");
+
+        assert!(
+            prewarmer.wait_until_idle(Duration::from_secs(5)),
+            "pre-warm resumes after quiet_period and drains up to cap"
+        );
+        assert_eq!(prewarmer.warmed_total(), 3, "capped at 3 newly encoded photos");
+        assert_eq!(prewarmer.skipped_count(), 1, "broken raw skipped once and recorded");
+        assert!(cache.get(1, Tier::Grid, EncodedFormat::WebP).is_some(), "newest warmed");
+        assert!(cache.get(2, Tier::Grid, EncodedFormat::WebP).is_some(), "2nd newest warmed");
+        assert!(cache.get(3, Tier::Grid, EncodedFormat::WebP).is_some(), "3rd newest warmed");
+        assert!(cache.get(4, Tier::Grid, EncodedFormat::WebP).is_none(), "beyond cap stays cold");
+        assert!(cache.get(5, Tier::Grid, EncodedFormat::WebP).is_none(), "beyond cap stays cold");
+        assert!(
+            cache.get(1, Tier::Preview, EncodedFormat::WebP).is_none(),
+            "only Tier::Grid is warmed"
+        );
+
+        drop(prewarmer);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

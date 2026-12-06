@@ -480,6 +480,147 @@ fn a_thumbnail_falls_back_to_jpeg_when_webp_is_not_accepted() {
     );
 }
 
+/// After a scan finishes, the server pre-warms `Tier::Grid` derivatives in the background so the
+/// first phone launch hits the cache for every photo without paying cold decode latency.
+#[test]
+fn a_scan_leaves_grid_tiers_warm_for_the_next_launch() {
+    let fixture = Fixture::new("client-prewarm-12");
+    for idx in 0..12u64 {
+        fixture.jpeg_detailed(&format!("Photos/p{idx:02}.jpg"), 320, 240, idx + 1);
+    }
+    let library_dir = fixture.root().join("library");
+    let photos_dir = fixture.root().join("Photos");
+    let album_dir = fixture.root().join("inbox");
+    let deriv_dir = fixture.root().join("derivatives-prewarm");
+    {
+        let mut engine = Engine::open(&library_dir).expect("library opens");
+        engine
+            .run("library.addFolder", &json!({ "path": photos_dir.to_string_lossy() }))
+            .expect("scan starts");
+        while engine.poll().is_some() || engine.scan_progress().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        engine.close().expect("library closes");
+    }
+    let library = Library {
+        _fixture: fixture,
+        library: library_dir,
+        album: album_dir,
+    };
+    let deriv_arg = deriv_dir.to_string_lossy().into_owned();
+    let server = Server::spawn(
+        &library,
+        &["--code", "112233", "--derivatives", &deriv_arg, "--derivatives-mb", "64"],
+    );
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    // Trigger a scan over the wire; once `pump()` collects `ScanFinished`, background pre-warm
+    // fills `Tier::Grid` (320 px WebP) for all 12 photos.
+    device.call("library.rescan", &json!({})).expect("rescan triggers");
+
+    // Wait up to 5 seconds for all 12 grid `.webp` files to land on disk.
+    let mut cached_grid_files = 0usize;
+    for _ in 0..100 {
+        cached_grid_files = count_files_with_ext(&deriv_dir, "webp");
+        if cached_grid_files == 12 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        cached_grid_files, 12,
+        "all 12 Tier::Grid WebP derivatives should be pre-warmed on disk"
+    );
+
+    // Next phone launch hits the cache for every photo (zero cold encodes on /thumb 320).
+    for id in 1..=12u64 {
+        let (status, headers, body) = raw_thumb(&server.addr, &token, id, 320, &[("Accept", "image/webp")]);
+        assert_eq!(status, 200, "photo {id} served cleanly");
+        assert_eq!(
+            header_value(&headers, "x-sortlens-cache").as_deref(),
+            Some("hit"),
+            "photo {id} should be a cache hit on first launch: {headers}"
+        );
+        assert!(body.len() >= 12 && &body[0..4] == b"RIFF" && &body[8..12] == b"WEBP");
+    }
+}
+
+/// A camera raw with no readable embedded preview returns a typed `415 Unsupported Media Type`
+/// refusal (not a 500, not a generic 404, and never poisoning the queue for valid photos beside it).
+#[test]
+fn a_raw_without_a_preview_is_a_typed_refusal_not_a_retry_loop() {
+    let fixture = Fixture::new("client-raw-415");
+    fixture.jpeg("Photos/good.jpg", [40, 160, 80], 64, 48);
+    // A .dng carrying TIFF header bytes with no embedded JPEG/JXL preview.
+    let mut broken_raw = b"II*\0\x08\0\0\0".to_vec();
+    broken_raw.extend_from_slice(&[0u8; 64]);
+    std::fs::write(fixture.root().join("Photos/broken.dng"), &broken_raw).expect("write broken dng");
+
+    let library_dir = fixture.root().join("library");
+    let photos_dir = fixture.root().join("Photos");
+    let album_dir = fixture.root().join("inbox");
+    let raw_id;
+    let good_id;
+    {
+        let mut engine = Engine::open(&library_dir).expect("library opens");
+        engine
+            .run("library.addFolder", &json!({ "path": photos_dir.to_string_lossy() }))
+            .expect("scan starts");
+        while engine.poll().is_some() || engine.scan_progress().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let photos = engine.all_photos();
+        raw_id = photos.iter().find(|p| p.rel.ends_with(".dng")).expect("broken.dng indexed").id;
+        good_id = photos.iter().find(|p| p.rel.ends_with(".jpg")).expect("good.jpg indexed").id;
+        engine.close().expect("library closes");
+    }
+    let library = Library {
+        _fixture: fixture,
+        library: library_dir,
+        album: album_dir,
+    };
+    let server = Server::spawn(&library, &["--code", "445566"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let (status, _headers, body) = raw_thumb(&server.addr, &token, raw_id.0, 320, &[("Accept", "image/webp")]);
+    assert_eq!(
+        status,
+        415,
+        "previewless raw must answer 415 Unsupported Media Type, got {status}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let error = device
+        .thumbnail(raw_id, 320)
+        .expect_err("client sees a typed refusal for the previewless raw");
+    assert!(error.to_string().contains("415"), "client refusal names 415: {error}");
+
+    // Valid photos beside the broken raw continue to decode and serve normally.
+    let ok_webp = device.thumbnail(good_id, 320).expect("valid photo still serves");
+    assert!(ok_webp.len() >= 12 && &ok_webp[0..4] == b"RIFF" && &ok_webp[8..12] == b"WEBP");
+}
+
+fn count_files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
+    let Ok(buckets) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for bucket in buckets.flatten() {
+        let Ok(entries) = std::fs::read_dir(bucket.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some(ext) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 fn raw_thumb(addr: &str, token: &str, id: u64, edge: u32, extra_headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
     use std::io::{Read as _, Write as _};
     use std::net::TcpStream;

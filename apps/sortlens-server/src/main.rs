@@ -250,8 +250,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
         };
         serve(stream, &mut server, tls_identity.as_ref());
         // The engine owns the scan worker; between connections is where its finished work is
-        // collected, so a phone's rescan actually lands while the process serves.
-        pump(&mut server);
+        // collected, so a phone's rescan actually lands while the process serves and pre-warms
+        // grid derivatives once idle.
+        server.pump();
         // The pairing code keeps its ten minutes even while nothing is connected.
         if server.pairing_expired(unix_now()) {
             let entropy = sortlens_remote::pairing::os_entropy().map_err(|error| error.to_string())?;
@@ -417,22 +418,6 @@ fn answer<S: std::io::Read + std::io::Write>(stream: &mut S, server: &mut Server
 
 fn server_is_empty(server: &Server) -> bool {
     server.paired_devices() == 0
-}
-
-/// Drive the engine's finished background work.
-fn pump(server: &mut Server) {
-    let mut quiet = 0u32;
-    while quiet < 20 {
-        if server.engine_mut().poll().is_some() {
-            quiet = 0;
-            continue;
-        }
-        if server.engine_mut().scan_progress().is_some() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            continue;
-        }
-        quiet += 1;
-    }
 }
 
 fn unix_now() -> u64 {

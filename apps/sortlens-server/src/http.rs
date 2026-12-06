@@ -206,6 +206,7 @@ impl Response {
             405 => "Method Not Allowed",
             409 => "Conflict",
             413 => "Payload Too Large",
+            415 => "Unsupported Media Type",
             422 => "Unprocessable Entity",
             501 => "Not Implemented",
             _ => "Error",
