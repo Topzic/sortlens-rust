@@ -4869,6 +4869,36 @@ nothing paints; the Android half of `cargo xtask mobile` (no NDK here). No new i
 so the six catalogues are unchanged. Next: SL-J11.8's remaining rungs — a QR code and Android's
 intent filter, then Keystore parity — then SL-J11.9.
 
+**Progress (2026-12-06, the pairing line is painted as a QR a camera can open).** SL-J11.8's QR rung:
+the link was a line to type or open, and a camera had nothing to read. `crates/remote/src/qr.rs`'s
+`PairingQr::of_link` encodes the exact `sortlens://pair` string with `qrcodegen` at medium error
+correction and composes the specification's four-module quiet zone around it; `dark(x, y)` reads the
+symbol and the border as one grid, and `terminal_lines` paints two module rows per character cell
+(`█`, `▀`, `▄`, space) under an explicit black-on-white colour pair, so a dark terminal theme cannot
+invert the code and a terminal font taller than it is wide still gets square modules. The server prints
+the block under `pairing-link` at start and when the code rotates, but only when stdout is a terminal:
+a redirected start keeps the parseable line and writes no escape codes, and a link that no symbol can
+hold keeps its line rather than half a picture. `docs/REMOTE.md` says a scanned link fills the same form,
+so filling is still not pairing, and Android still cannot open a link until its intent filter exists.
+
+Fail-then-pass: red first against the previous build — `crates/remote` did not compile (E0432/E0425 for
+`PairingQr`, `DARK_ON_WHITE` and `RESET`) and `sortlens-server` did not compile (E0432 for
+`pairing_lines`). With the module and the print block:
+`a_pairing_link_becomes_a_qr_a_camera_can_locate` (the light quiet zone, the three finder rings, both
+timing runs, determinism, a changed code changing the picture, and a payload no symbol holds refused),
+`the_terminal_paints_black_on_white_square_cells` and `a_terminal_start_paints_the_pairing_link_as_a_qr`
+pass. `qrcodegen` is MIT, dependency-free and attributed in `docs/ATTRIBUTION.md`. Files:
+`crates/remote/src/{qr,lib}.rs`, `crates/remote/Cargo.toml`, `Cargo.lock`,
+`apps/sortlens-server/src/main.rs`, `docs/REMOTE.md`, `docs/ATTRIBUTION.md`, `docs/USER_TESTING.md`,
+this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy
+on `sortlens-remote` and `sortlens-server` with `--all-targets -- -D warnings` (exit 0); `cargo test -p
+sortlens-remote --lib` (76 passed) and `cargo test -p sortlens-server` (its unit, loopback and TLS
+suites, 35 passed); the full `cargo xtask ci` (exit 0, its `docs`, `layers`, `attribution` and `a11y`
+gates included) and `cargo xtask snapshot` (exit 0, five goldens unchanged). Not run:
+`cargo xtask screenshots` — nothing paints in the shell and the known renderer gap stands; the Android
+half of `cargo xtask mobile` (no NDK here). No new interface string, so the six catalogues are
+unchanged. Next: Android's intent filter and Keystore parity, then SL-J11.9's sweep.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

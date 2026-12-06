@@ -17,6 +17,7 @@ pub mod client;
 pub mod discovery;
 pub mod link;
 pub mod pairing;
+pub mod qr;
 pub mod send;
 pub mod supervise;
 pub mod tls;

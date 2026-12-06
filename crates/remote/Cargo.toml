@@ -23,6 +23,9 @@ getrandom = "0.3.4"
 # a certificate authority: a phone that has not pinned this host refuses it. ring is the provider
 # already in the lock through ureq, so this adds no C toolchain beyond what the build already runs.
 rustls = { workspace = true }
+# A pairing link as a QR code (SL-J11.8): the same `sortlens://pair` line the terminal
+# prints, at the workspace's pinned version, rather than a second payload.
+qrcodegen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -72,6 +72,12 @@ port, the pinned certificate and the code, and the connect page opens. Filling i
 re-pointed by a link it opens. Android cannot open the link yet (its intent filter is a named
 follow-up), so on Android type the address, the fingerprint and the code into the same form.
 
+When the start's output is a terminal, the same link is painted under that line as a QR code —
+black modules on white with the margin a scanner needs — so the iPhone's camera can open the link
+without anything being typed. It is the very same `sortlens://pair` string, not a second payload.
+A start whose output is redirected to a file prints only the `pairing-link` line, with no escape
+codes, because that is the line a script reads.
+
 The code lives ten minutes. When it expires the server prints a new `pairing` code and a new
 `pairing-link`; the certificate fingerprint does not change, so a typed address usually needs
 only the new code.

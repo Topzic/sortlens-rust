@@ -12847,6 +12847,30 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11.8's remaining rungs — a QR code and Android's intent filter, then Keystore
   parity — then SL-J11.9's sweep.
 
+## 2026-12-06 (two-hundred-and-sixth) — a camera reads the pairing line without a typist
+
+- **Slice.** SL-J11.8's QR rung: the start printed the `sortlens://pair` link as one line, and a
+  phone camera had nothing to read. `crates/remote/src/qr.rs`'s `PairingQr` now encodes that exact
+  string with `qrcodegen` at medium error correction, composes the specification's four-module quiet
+  zone, and paints two module rows per character cell under an explicit black-on-white pair. The
+  server prints the block under `pairing-link` at start and on a code rotation, only when stdout is a
+  terminal; a redirected start keeps the parseable line and no escapes.
+- **Fail-then-pass.** Red first: `crates/remote` failed to compile with E0432/E0425 for `PairingQr`,
+  `DARK_ON_WHITE` and `RESET`, and `sortlens-server` with E0432 for `pairing_lines`. Green:
+  `a_pairing_link_becomes_a_qr_a_camera_can_locate` (quiet zone, finder rings, timing runs,
+  determinism, refusal), `the_terminal_paints_black_on_white_square_cells` and
+  `a_terminal_start_paints_the_pairing_link_as_a_qr`.
+- **Gates.** fmt clean; clippy on both crates with `--all-targets -- -D warnings` (exit 0);
+  `cargo test -p sortlens-remote --lib` (76 passed) and `cargo test -p sortlens-server` (35 passed);
+  `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (exit 0, five goldens unchanged). Not run:
+  `cargo xtask screenshots` (the shell paints nothing new; the Mac renderer gap stands) and the
+  Android half of `cargo xtask mobile` (no NDK here). No new interface string.
+- **Files.** `crates/remote/src/{qr,lib}.rs`, `crates/remote/Cargo.toml`, `Cargo.lock`,
+  `apps/sortlens-server/src/main.rs`, `docs/REMOTE.md`, `docs/ATTRIBUTION.md`,
+  `docs/USER_TESTING.md`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** Android's intent filter and Android Keystore parity, then SL-J11.9's verification and
+  docs sweep.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -12862,6 +12886,12 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.8's QR rung: `sortlens_remote::qr::PairingQr` paints the same
+`sortlens://pair` line the terminal prints as a black-on-white QR (medium error correction, the
+specification's quiet zone, two module rows per half-block cell), and `sortlens-server` prints it under
+`pairing-link` only when stdout is a terminal, so a redirected start keeps its parseable line. Red on
+the missing module and print block, green after; `cargo xtask ci` and `snapshot` were clean.
+**Next:** Android's intent filter and Keystore parity, then SL-J11.9.
 **Latest (2026-12-06).** Shipped SL-J11.8's guide rung: `docs/REMOTE.md` says how a phone reaches a
 computer that is not its own machine (one LAN, or the owner's own VPN/overlay; `--bind lan` and its
 pinned fingerprint; the `sortlens://pair` line; Test before Pair; the retry schedule; revocation; no

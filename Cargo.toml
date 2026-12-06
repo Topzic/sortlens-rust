@@ -80,6 +80,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The server's self-signed identity, minted on first start; the ring backend matches rustls's.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+# The pairing link as a QR code (SL-J11.8). Pure Rust, no dependencies, no unsafe, MIT.
+qrcodegen = "1.8.0"
 # The pinned 0.23.10 is the exact tract build every model pin was verified to load and run under
 # before its digest was recorded; a different minor may refuse the same files.
 tract-onnx = "=0.23.10"

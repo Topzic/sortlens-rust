@@ -20,7 +20,9 @@ use serde_json::json;
 use sortlens_engine::Engine;
 use sortlens_remote::discovery::{Announcer, Beacon, DEFAULT_NAME, PORT as DISCOVERY_PORT};
 use sortlens_remote::pairing::{CODE_TTL_SECS, PairingGate};
+use sortlens_remote::qr::PairingQr;
 use sortlens_remote::tokens::{Permissions, TokenStore};
+use std::io::IsTerminal;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -213,9 +215,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let fingerprint = tls_identity.as_ref().map(|identity| identity.pin().to_string());
     println!("pairing {}", server.pairing_code());
     // The link is the same three fields on one line the phone can open (SL-J11.8). It is printed
-    // beside the code because the code is what expires: a fresh code gets a fresh link.
+    // beside the code because the code is what expires: a fresh code gets a fresh link. A start
+    // on a terminal prints the same link as a QR as well, so a camera can carry it across.
     if let Some(link) = pairing_link(exposure, port, fingerprint.as_deref(), &server.pairing_code()) {
-        println!("pairing-link {link}");
+        for line in pairing_lines(&link, std::io::stdout().is_terminal()) {
+            println!("{line}");
+        }
     }
     println!("paired devices: {}", if server_is_empty(&server) { "none yet" } else { "some" });
     use std::io::Write;
@@ -240,7 +245,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
             server.rotate_pairing(fresh, unix_now());
             println!("pairing {}", server.pairing_code());
             if let Some(link) = pairing_link(exposure, port, fingerprint.as_deref(), &server.pairing_code()) {
-                println!("pairing-link {link}");
+                for line in pairing_lines(&link, std::io::stdout().is_terminal()) {
+                    println!("{line}");
+                }
             }
             let _ = std::io::stdout().flush();
         }
@@ -322,6 +329,20 @@ fn pairing_link(exposure: Deployment, port: u16, fingerprint: Option<&str>, code
     let host = if exposure.lan { lan_address()? } else { "127.0.0.1".to_string() };
     let link = sortlens_remote::link::PairingLink::new(&host, port, fingerprint.unwrap_or(""), code).ok()?;
     Some(link.to_uri())
+}
+
+/// The lines a start prints for a pairing link: the line itself, then — only when the output is
+/// a terminal — the same link as a QR a camera can open (SL-J11.8).
+///
+/// The picture is black on white and states its own colours, so it reads on either terminal
+/// theme; a redirected start writes only the parseable line, and a link too large for a symbol
+/// keeps its line rather than printing half a code.
+fn pairing_lines(link: &str, painted: bool) -> Vec<String> {
+    let mut lines = vec![format!("pairing-link {link}")];
+    if let (true, Some(qr)) = (painted, PairingQr::of_link(link)) {
+        lines.extend(qr.terminal_lines());
+    }
+    lines
 }
 
 /// The IPv4 address this machine would leave its network from, or none when it has no route.
@@ -406,7 +427,7 @@ fn unix_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{USAGE, deployment, deployment_line, pairing_link};
+    use super::{USAGE, deployment, deployment_line, pairing_lines, pairing_link};
 
     #[test]
     fn a_lan_bind_serves_pinned_tls_unless_plaintext_is_asked_for_by_name() {
@@ -473,6 +494,32 @@ mod tests {
             pairing_link(deployment(true, false, true), 1, None, "448821"),
             None,
             "a plaintext LAN start has no certificate to pin, so it prints no link"
+        );
+    }
+
+    /// The QR is the link again, for a camera: a terminal gets the same line it always got and
+    /// the picture under it, a redirected start gets only the line, and a payload too large for a
+    /// symbol still gets its line rather than a broken picture.
+    #[test]
+    fn a_terminal_start_paints_the_pairing_link_as_a_qr() {
+        let link = "sortlens://pair?host=127.0.0.1&port=52114&code=448821";
+        let painted = pairing_lines(link, true);
+        assert_eq!(painted.first().map(String::as_str), Some(format!("pairing-link {link}").as_str()));
+        assert!(painted.len() > 1, "the picture follows its line: {painted:?}");
+        assert!(
+            painted[1..].iter().all(|line| line.starts_with("\x1b[30;47m")),
+            "every printed row is black on white"
+        );
+        assert_eq!(
+            pairing_lines(link, false),
+            vec![format!("pairing-link {link}")],
+            "a redirected start gets the line it can parse and no escape codes"
+        );
+        let long = format!("sortlens://pair?host=127.0.0.1&code={}", "9".repeat(5_000));
+        assert_eq!(
+            pairing_lines(&long, true),
+            vec![format!("pairing-link {long}")],
+            "a payload no symbol holds is not a half picture"
         );
     }
 

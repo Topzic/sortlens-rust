@@ -4224,7 +4224,14 @@ the on-device Files/Documents round trip remains open.
       that Android still keeps its token in a `0600` file rather than the Keystore, which is the
       honest note this row allows in place of that parity. `cargo xtask docs` now fails when the
       guide stops naming the link, the flag or the plaintext route. Landed 2026-12-06.
-    - [ ] Still open in this row: a QR code, Android's intent filter, and Android Keystore parity.
+    - [x] A QR code: `sortlens_remote::qr::PairingQr` encodes the same `sortlens://pair` line with
+      `qrcodegen` (medium error correction and the specification's four-module quiet zone) and paints
+      it black on white in half-block cells, two module rows per character; `sortlens-server` prints it
+      under `pairing-link` only when stdout is a terminal, so a redirected start keeps a parseable
+      line, and a link too large for a symbol keeps its line rather than half a picture. Proven by
+      `crates/remote`'s `a_pairing_link_becomes_a_qr_a_camera_can_locate` and the server's
+      `a_terminal_start_paints_the_pairing_link_as_a_qr`. Landed 2026-12-06.
+    - [ ] Still open in this row: Android's intent filter and Android Keystore parity.
   - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
 
