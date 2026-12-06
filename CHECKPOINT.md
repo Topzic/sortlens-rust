@@ -12936,6 +12936,43 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   renderer this Mac does not have, and SL-J11.7 on an original-bytes route, while SL-J11.8's Android
   rungs need the NDK and a JNI layer.
 
+## 2026-12-06 (two-hundred-and-eighth) — the computer's library takes no photographs from this phone
+
+- **Slice.** SL-J11.3's last recorded limit (the 2026-12-04 phase-2 note): the phone-only actions applied
+  to whichever catalog was open, and the computer's copy is the one catalog they must never write. With
+  `library_active == LibraryChoice::Server`, an empty copy now paints “This is the computer’s library”
+  and “Add photos on the computer; they arrive here on the next sync.” instead of the first-run card
+  whose button scanned this phone into the copy; the sidebar's add-folder glyph is painted only on this
+  phone's library; `PaletteCommand::AddFolder` answers with that sentence instead of pushing
+  `Action::PickFolder`, `PaletteCommand::Rescan` and the `library.addFolder`/`library.rescan` keymap
+  chords refuse in the same words, and `phone_backup_page` paints “Its backups are made on the computer.”
+  with no “Back up library…”, “Restore into a folder…” or rollback row. The host is the floor: the new
+  `phone_only_refusal(active, &action)` refuses `PickFolder`, `Rescan`, `RemoveRoot`, `Backup`,
+  `BackupNow`, `RestoreBackup`, `RestoreBackupNow` and `ReopenRollbackLibrary` with that sentence or
+  the backup one, and `App::apply` notices it before `prefs::record` or any work runs; sending and every
+  other action pass through. Three rows were added to each of the six catalogues.
+- **Fail-then-pass.** Red first: `crates/ui/src/shell.rs`'s
+  `the_computers_empty_library_offers_no_photo_import_from_this_phone` failed at
+  `assertion left == right failed` (the copy's title, `left: 0, right: 1`) before the card existed.
+  Green: it now paints the card and the sentence, offers no “Add photos” or Files-folder line, holds no
+  `Action::PickFolder`, gets “computer” back from `PaletteCommand::AddFolder` with no actions pushed,
+  paints the backup page's sentence without the archive rows, and Phone active restores “Add photos”.
+  `apps/sortlens-mobile/src/lib.rs`'s `a_phone_only_action_is_refused_while_the_computers_library_is_open`
+  (written with the guard) holds all eight actions refused on the computer's library, accepted on this
+  phone's own, and leaves sending unrefused.
+- **Gates.** fmt clean; clippy on `sortlens-ui` and `sortlens-mobile` with `--all-targets -- -D warnings`
+  (exit 0); `cargo test -p sortlens-ui --lib` (428 passed) and `cargo test -p sortlens-mobile --lib`
+  (173 passed); `cargo xtask ci` (exit 0, `layers`, `roots`, `assets`, `docs`, `a11y` and `workflows`
+  included) and `cargo xtask snapshot` (5 passed, five goldens unchanged); `cargo xtask mobile ios`
+  (exit 0). Not run: `cargo xtask screenshots` (this Mac's renderer gap stands, so no new frame could be
+  checked) and the Android half of `cargo xtask mobile` (no NDK here).
+- **Files.** `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`,
+  `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11.9's verification and docs sweep; SL-J11.3's row stays unticked until its screenshot
+  baseline can be painted, SL-J11.7 still waits on an original-bytes route, and SL-J11.8's Android rungs
+  on the NDK and a JNI layer.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

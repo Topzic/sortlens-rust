@@ -1356,3 +1356,6 @@
 	Renamed #{tag} on the computer	已在電腦上將 #{tag} 改名
 	#{tag} was deleted on the computer	已在電腦上刪除 #{tag}
 	The keyword was not changed: {reason}	關鍵字未變更：{reason}
+	This is the computer’s library	這是電腦的圖庫
+	Add photos on the computer; they arrive here on the next sync.	在電腦上新增照片，下次同步時就會送到這裡。
+	Its backups are made on the computer.	備份是在電腦上建立的。

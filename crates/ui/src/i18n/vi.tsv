@@ -1356,3 +1356,6 @@
 	Renamed #{tag} on the computer	Đã đổi tên #{tag} trên máy tính
 	#{tag} was deleted on the computer	Đã xóa #{tag} trên máy tính
 	The keyword was not changed: {reason}	Từ khóa không được thay đổi: {reason}
+	This is the computer’s library	Đây là thư viện của máy tính
+	Add photos on the computer; they arrive here on the next sync.	Thêm ảnh trên máy tính; chúng sẽ đến đây trong lần đồng bộ tiếp theo.
+	Its backups are made on the computer.	Bản sao lưu được tạo trên máy tính.

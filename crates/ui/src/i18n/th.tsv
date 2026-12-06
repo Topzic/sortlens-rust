@@ -1358,3 +1358,6 @@
 	Renamed #{tag} on the computer	เปลี่ยนชื่อ #{tag} บนคอมพิวเตอร์แล้ว
 	#{tag} was deleted on the computer	ลบ #{tag} บนคอมพิวเตอร์แล้ว
 	The keyword was not changed: {reason}	คีย์เวิร์ดไม่เปลี่ยนแปลง: {reason}
+	This is the computer’s library	นี่คือคลังภาพของคอมพิวเตอร์
+	Add photos on the computer; they arrive here on the next sync.	เพิ่มรูปภาพบนคอมพิวเตอร์ แล้วรูปจะมาถึงที่นี่ในการซิงก์ครั้งถัดไป
+	Its backups are made on the computer.	การสำรองข้อมูลทำบนคอมพิวเตอร์

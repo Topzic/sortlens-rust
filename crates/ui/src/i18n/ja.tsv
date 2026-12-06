@@ -1357,3 +1357,6 @@
 	Renamed #{tag} on the computer	コンピュータで #{tag} の名前を変更しました
 	#{tag} was deleted on the computer	コンピュータで #{tag} を削除しました
 	The keyword was not changed: {reason}	キーワードは変更されませんでした: {reason}
+	This is the computer’s library	これはコンピュータのライブラリです
+	Add photos on the computer; they arrive here on the next sync.	写真はコンピュータで追加してください。次回の同期でここに届きます。
+	Its backups are made on the computer.	バックアップはコンピュータで作成されます。

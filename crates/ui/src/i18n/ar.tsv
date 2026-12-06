@@ -1357,3 +1357,6 @@
 	Renamed #{tag} on the computer	أُعيدت تسمية #{tag} على الحاسوب
 	#{tag} was deleted on the computer	حُذف #{tag} على الحاسوب
 	The keyword was not changed: {reason}	لم تتغيّر الكلمة المفتاحية: {reason}
+	This is the computer’s library	هذه مكتبة الحاسوب
+	Add photos on the computer; they arrive here on the next sync.	أضف الصور على الحاسوب؛ ستصل إلى هنا عند المزامنة التالية.
+	Its backups are made on the computer.	تُنشأ نسخها الاحتياطية على الحاسوب.

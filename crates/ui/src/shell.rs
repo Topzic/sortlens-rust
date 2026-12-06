@@ -4086,6 +4086,9 @@ impl PaletteCommand {
                 Ok(())
             }
             Self::AddFolder => {
+                if state.library_active == LibraryChoice::Server {
+                    return Err(tl!("Add photos on the computer; they arrive here on the next sync.").to_string());
+                }
                 actions.push(Action::PickFolder);
                 Ok(())
             }
@@ -6003,7 +6006,11 @@ fn left_panel(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine,
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tl!("Library")).size(12.0).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if glyph_button(ui, t, crate::icons::Icon::FolderPlus, "Add a folder to index", false).clicked() {
+                    // This phone's own photographs are added from this phone's library; the
+                    // computer's library is filled on the computer (SL-J11.3).
+                    if state.library_active == LibraryChoice::Phone
+                        && glyph_button(ui, t, crate::icons::Icon::FolderPlus, "Add a folder to index", false).clicked()
+                    {
                         actions.push(Action::PickFolder);
                     }
                 });
@@ -11145,14 +11152,20 @@ fn empty_library(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engi
     let roots = engine.roots().len();
     let scanning = engine.is_scanning();
     let library = engine.stats().total;
+    // The computer's library is its owner's, and this phone reads a copy of it (SL-J11.3): an
+    // empty copy says whose it is and where its photographs come from, instead of the first-run
+    // card whose one button would scan this phone's own photographs into the copy.
+    let reading_computer = state.library_active == LibraryChoice::Server;
     let stage = canvas_empty(roots, scanning, library, shown, state.welcome_dismissed);
     let height = ui.available_height();
     ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(Align::Center), |ui| {
         ui.add_space((height * 0.14).clamp(24.0, 140.0));
         match stage {
+            Empty::Add if reading_computer => welcome_computer(ui, t),
             Empty::Add => welcome_add(ui, t, state, actions),
             Empty::Indexing => welcome_indexing(ui, t, engine),
             Empty::NoMatches { library } => empty_no_matches(ui, t, state, library),
+            Empty::Quiet if reading_computer && !scanning && roots == 0 && library == 0 => welcome_computer(ui, t),
             // A phone has no toolbar to add a folder from, so dismissing the card must not leave the
             // screen with no way back in: the quiet phone library keeps the one action. The desktop
             // keeps its blank grid, where the toolbar's own Add Folder is always in reach.
@@ -11191,6 +11204,18 @@ fn empty_no_matches(ui: &mut Ui, t: &Tokens, state: &mut UiState, library: usize
         state.clear_filters();
     }
     clear.on_hover_text(tl!("Clears the search text and every filter, and forgets the folder scope"));
+}
+
+/// The computer's library is its owner's, so an empty copy explains where its photographs come
+/// from rather than offering this phone's import (SL-J11.3).
+fn welcome_computer(ui: &mut Ui, t: &Tokens) {
+    ui.label(RichText::new(tl!("This is the computer’s library")).size(22.0).strong());
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(tl!("Add photos on the computer; they arrive here on the next sync."))
+            .size(12.5)
+            .color(t.text_muted),
+    );
 }
 
 /// The width of the Welcome rows' glyph column: one 14-point glyph plus its gap.
@@ -11482,10 +11507,19 @@ fn command_keyboard(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, actio
         )
     });
     if open {
-        actions.push(Action::PickFolder);
+        // The computer's library takes no folder from this phone (SL-J11.3).
+        if state.library_active == LibraryChoice::Server {
+            state.notice(tl!("Add photos on the computer; they arrive here on the next sync."));
+        } else {
+            actions.push(Action::PickFolder);
+        }
         return true;
     }
     if rescan {
+        if state.library_active == LibraryChoice::Server {
+            state.notice(tl!("Add photos on the computer; they arrive here on the next sync."));
+            return true;
+        }
         match rescan_root(state, engine) {
             Some(root) => actions.push(Action::Rescan(root)),
             None => state.notice(tl!("Add a folder before rescanning")),
@@ -19753,6 +19787,16 @@ fn phone_backup_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
     }
     let mut open = state.phone_backup;
     dialog_page(ui, t, tl!("Backup"), "phone_backup", &mut open, |ui| {
+        // The computer's library is backed up where it lives (SL-J11.3): this page archives the
+        // catalog that is open, and unpacking a backup over the copy would replace the copy.
+        if state.library_active == LibraryChoice::Server {
+            ui.label(
+                RichText::new(tl!("Its backups are made on the computer."))
+                    .size(12.0)
+                    .color(t.text_muted),
+            );
+            return;
+        }
         ui.label(
             RichText::new(tl!(
                 "Photos are never copied, so a backup holds the index and the review state, not pixels."
@@ -38598,6 +38642,104 @@ mod tests {
         assert!(
             word_rects(&desktop, "My computer · reachable").is_empty(),
             "a desktop window paints no source chip"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.3's remaining switch: the computer's library is its owner's, and this phone only
+    /// reads a copy of it. The first-run card of this phone's own library offers to import; an
+    /// empty copy must not, or the tap would scan this phone's folders into the computer's
+    /// catalog and make the next sync refuse to replace the copy. The command palette's door and
+    /// the phone's backup page are the same rule: an import is this phone's, and a backup is made
+    /// where the library lives.
+    #[test]
+    fn the_computers_empty_library_offers_no_photo_import_from_this_phone() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-computer-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.send.paired = true;
+        state.send.link = LinkState::Paired;
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let mut actions: Vec<Action> = Vec::new();
+
+        // The computer's copy is empty: the canvas says whose library it is and where its
+        // photographs come from, and offers no way to add one here.
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "This is the computer’s library").len(),
+            1,
+            "an empty copy names the library it is a copy of"
+        );
+        assert_eq!(
+            word_rects(&painted, "Add photos on the computer; they arrive here on the next sync.").len(),
+            1,
+            "and says where its photographs come from"
+        );
+        assert!(
+            word_rects(&painted, "Add photos").is_empty(),
+            "the computer's library never offers this phone's import"
+        );
+        assert!(
+            word_rects(
+                &painted,
+                "Put photos in Sortlens in the Files app; they appear here when you return."
+            )
+            .is_empty(),
+            "and never points at this phone's Files folder"
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::PickFolder)),
+            "nothing asked for a folder: {actions:?}"
+        );
+
+        // The command palette opens the same door, and must refuse it in the same words.
+        actions.clear();
+        let refused = PaletteCommand::AddFolder
+            .run(&mut state, &mut engine, &mut actions)
+            .expect_err("the computer's library takes no folder from this phone");
+        assert!(refused.contains("computer"), "the refusal says where: {refused:?}");
+        assert!(actions.is_empty(), "a refused import asks the host for nothing: {actions:?}");
+
+        // The phone's backup page backs up the library that is open; the computer's copy is
+        // backed up on the computer.
+        actions.clear();
+        state.phone_backup = true;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "Its backups are made on the computer.").len(),
+            1,
+            "the backup page says where the computer's library is backed up"
+        );
+        assert!(
+            word_rects(&painted, "Back up library…").is_empty(),
+            "the computer's copy is not this phone's to archive"
+        );
+        assert!(
+            word_rects(&painted, "Restore into a folder…").is_empty(),
+            "and this phone's backup is not unpacked over it"
+        );
+        state.phone_backup = false;
+
+        // This phone's own empty library keeps the first-run card it has always had.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert_eq!(
+            word_rects(&painted, "Add photos").len(),
+            1,
+            "this phone's own empty library still offers its import"
+        );
+        assert!(
+            word_rects(&painted, "This is the computer’s library").is_empty(),
+            "and never names a computer it is not reading"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

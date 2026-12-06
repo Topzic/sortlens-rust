@@ -3927,8 +3927,10 @@ remote-write removal and clean exit goes through the manager; no screen learns w
 
 Two limits are recorded rather than discovered later. The mirror is empty until phase 4 fills it, and
 the phone-only actions (scan, backup, restore) still apply to whichever catalog is open, so phase 3's
-switcher must gate them while the mirror is the active source. The thumbnail cache is still one folder
-for both catalogs; it moves apart with the mirror's own thumbnails in phase 4.
+switcher must gate them while the mirror is the active source — **closed 2026-12-06**: the empty copy
+names itself, every import door refuses in one sentence and the Backup page and host refuse the phone-only
+actions (the note at the end of this section). The thumbnail cache is still one folder for both catalogs;
+it moves apart with the mirror's own thumbnails in phase 4.
 
 Fail-then-pass: the six tests in `sources.rs` did not compile against the previous build (E0432: no
 `SourceManager`, no `catalog_dir`) and pass now. They cover the launch on both sources, a launch after
@@ -4956,6 +4958,37 @@ desktop, `Stored` both, and an unpaired link refusing with the pairing sentence.
 CHECKPOINT.md. Not run: `cargo xtask screenshots` — no scene paints differently; the Android half of
 `cargo xtask mobile` (no NDK here). Next: SL-J11.9's verification sweep; SL-J11.3's screenshot baseline
 still waits on a renderer this Mac does not have, and SL-J11.7 on an original-bytes route.
+
+**Progress (2026-12-06, the computer's library takes none of this phone's photographs).** SL-J11.3 closed
+the limit the phase-2 note recorded. While `library_active == LibraryChoice::Server`, an empty copy paints
+“This is the computer’s library” with “Add photos on the computer; they arrive here on the next sync.”
+instead of the first-run card whose one button scanned this phone's folders into the copy (a scan writes
+the rows the next sync must refuse to replace); the sidebar's add-folder glyph is painted only on this
+phone's own library; `PaletteCommand::AddFolder` returns that sentence instead of pushing
+`Action::PickFolder`, `PaletteCommand::Rescan` and the two keymap chords (`library.addFolder`,
+`library.rescan`) refuse in the same words, and `phone_backup_page` paints “Its backups are made on the
+computer.” with no “Back up library…”, “Restore into a folder…” or rollback row. The host is the floor
+under a page the shell does not paint: `phone_only_refusal(active, &action)` refuses `PickFolder`,
+`Rescan`, `RemoveRoot`, `Backup`, `BackupNow`, `RestoreBackup`, `RestoreBackupNow` and
+`ReopenRollbackLibrary` with that sentence or the backup one, and `App::apply` notices it before anything
+runs, while sending and the rest of the shell pass through.
+
+Fail-then-pass: `crates/ui/src/shell.rs`'s
+`the_computers_empty_library_offers_no_photo_import_from_this_phone` was red first (`assertion left ==
+right failed … left: 0, right: 1`, the copy's title absent) and is green with the card, the hidden glyph,
+the refused palette row and the backup page's sentence, then Phone active restores “Add photos”. The
+host's `a_phone_only_action_is_refused_while_the_computers_library_is_open` (added with the guard) pins
+the same refusal for the eight actions on the computer's library, accepts every one on this phone's own,
+and keeps sending unrefused. Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`, three
+rows added to each of the six `crates/ui/src/i18n/*.tsv` catalogues, this section, `docs/ROADMAP.md` and
+`CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy on `sortlens-ui` and
+`sortlens-mobile` with `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib` (428
+passed) and `cargo test -p sortlens-mobile --lib` (173 passed); `cargo xtask ci`, `cargo xtask snapshot`
+(five goldens unchanged) and `cargo xtask mobile ios` as reported in CHECKPOINT.md. Not run: `cargo xtask
+screenshots` — this Mac's renderer gap stands, so no new frame could be checked; the Android half of
+`cargo xtask mobile` (no NDK here). No `SL-J11.x` row is ticked: SL-J11.3's code is now complete but its
+screenshot baseline still waits on that renderer. Next: SL-J11.9's verification sweep; SL-J11.7 on an
+original-bytes route.
 
 ## Next slice and execution rules
 

@@ -4112,9 +4112,16 @@ the on-device Files/Documents round trip remains open.
     **Landed 2026-12-04:** the connect flow opens from the question's `Connect your computer` while nothing
     is paired, paints the very form Settings paints (find, address, fingerprint, test, code, Pair), and its
     `Done` returns to the question with the computer rows open; the page chooses neither Server nor Both for
-    the person. The code half of this row is complete; the screenshot baseline is the only named item left,
-    and this Mac's renderer fails 24 of 30 scenes and writes no PNG, so CI's committed frames remain that
-    gate. Next: SL-J11.4's mirror driver.
+    the person. **Part landed 2026-12-06:** the limit the phase-2 note recorded — the phone-only actions
+    applying to whichever catalog is open — is closed. While the computer's library is open, an empty copy
+    names itself and where its photographs come from instead of the first-run card; the sidebar's
+    add-folder glyph is painted only on this phone's library; `library.addFolder`, `library.rescan` and
+    their two keymap chords refuse in that sentence; the Backup page says the computer's backups are made
+    on the computer and offers no backup or restore row; and the host refuses `PickFolder`, `Rescan`,
+    `RemoveRoot`, `Backup`, `BackupNow`, `RestoreBackup`, `RestoreBackupNow` and
+    `ReopenRollbackLibrary` with the same words. The code half of this row is complete; the screenshot
+    baseline is the only named item left, and this Mac's renderer fails 24 of 30 scenes and writes no PNG,
+    so CI's committed frames remain that gate. Next: SL-J11.9's verification sweep.
   - [x] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
     **Part landed 2026-12-05:** the trigger and driver — a launch, a switch to the computer's source and

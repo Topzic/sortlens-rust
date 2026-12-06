@@ -1356,3 +1356,6 @@
 	Renamed #{tag} on the computer	컴퓨터에서 #{tag} 이름을 바꿨습니다
 	#{tag} was deleted on the computer	컴퓨터에서 #{tag}을(를) 삭제했습니다
 	The keyword was not changed: {reason}	키워드가 변경되지 않았습니다: {reason}
+	This is the computer’s library	컴퓨터의 라이브러리입니다
+	Add photos on the computer; they arrive here on the next sync.	사진은 컴퓨터에서 추가하세요. 다음 동기화 때 여기에 도착합니다.
+	Its backups are made on the computer.	백업은 컴퓨터에서 만들어집니다.

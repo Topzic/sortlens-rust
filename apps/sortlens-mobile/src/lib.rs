@@ -159,6 +159,29 @@ fn rollback_name(data_dir: &Path) -> Option<String> {
     backup::rollback(data_dir).map(|path| places::folder_name(&path.to_string_lossy()))
 }
 
+/// The sentence that refuses a phone-only action while the computer's library is open (SL-J11.3),
+/// or `None` when the action belongs to whichever library is reading.
+///
+/// The computer's library is its owner's, and this phone holds a copy of it. Scanning a folder or
+/// adding this phone's photographs would write rows the next sync must refuse to replace, and
+/// unpacking a backup over the copy would replace the copy itself; a backup is made where the
+/// library lives. The shell hides these doors too — this is the host's own floor, for a keymap or
+/// a page the shell does not paint.
+fn phone_only_refusal(active: ActiveSource, action: &Action) -> Option<&'static str> {
+    if active != ActiveSource::Server {
+        return None;
+    }
+    match action {
+        Action::PickFolder | Action::Rescan(_) | Action::RemoveRoot(_) => {
+            Some("Add photos on the computer; they arrive here on the next sync.")
+        }
+        Action::Backup | Action::BackupNow | Action::RestoreBackup | Action::RestoreBackupNow | Action::ReopenRollbackLibrary => {
+            Some("Its backups are made on the computer.")
+        }
+        _ => None,
+    }
+}
+
 /// The application: one catalog, one shell, one settings file.
 pub struct App {
     /// The one catalog the shell reads. The library-source choice swaps it (SL-J11).
@@ -1024,6 +1047,11 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        // The computer's library takes none of this phone's own library actions (SL-J11.3).
+        if let Some(sentence) = phone_only_refusal(self.sources.active(), &action) {
+            self.ui.notice(i18n::tr(sentence));
+            return;
+        }
         // Every appearance or order choice is written to the document before it is shown, so the
         // next launch opens the way this one ended: the OS may end the process at any moment, and
         // `tick` is what saves on a debounce (the desktop's own rule).
@@ -1911,7 +1939,10 @@ mod tests {
     use sortlens_testkit::Fixture;
     use sortlens_ui::i18n;
 
-    use super::{PageNotice, content_rect, forget_previous_containers, layout_insets, page_notice, places, rescan_roots, safe_bands};
+    use super::{
+        PageNotice, content_rect, forget_previous_containers, layout_insets, page_notice, phone_only_refusal, places, rescan_roots,
+        safe_bands,
+    };
 
     /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
     /// window is the whole screen, but nothing readable may be painted in the bands iOS reserves.
@@ -1954,6 +1985,48 @@ mod tests {
         assert_eq!(layout_insets(safe, 12.0).0.bottom, 34.0, "a shorter keyboard cannot raise the bar");
         assert_eq!(layout_insets(safe, f32::NAN).0.bottom, 34.0, "a broken frame is keyboard down");
         assert_eq!(content_rect(screen, layout_insets(safe, 4000.0)).height(), 0.0);
+    }
+
+    /// SL-J11.3's switch: while the computer's library is open, this phone's own library actions
+    /// are refused by the host, with a sentence that names where the work belongs, and every
+    /// action that belongs to the wire or the shell itself passes through.
+    #[test]
+    fn a_phone_only_action_is_refused_while_the_computers_library_is_open() {
+        use crate::prefs::ActiveSource;
+        use sortlens_ui::Action;
+
+        let phone_only = [
+            Action::PickFolder,
+            Action::Rescan("Photos".to_owned()),
+            Action::RemoveRoot("Photos".to_owned()),
+            Action::Backup,
+            Action::BackupNow,
+            Action::RestoreBackup,
+            Action::RestoreBackupNow,
+            Action::ReopenRollbackLibrary,
+        ];
+        for action in phone_only {
+            assert!(
+                phone_only_refusal(ActiveSource::Phone, &action).is_none(),
+                "this phone's own library takes {action:?}"
+            );
+            assert!(
+                phone_only_refusal(ActiveSource::Server, &action).is_some(),
+                "the computer's library refuses {action:?}"
+            );
+        }
+        // The two refusals name the two different doors.
+        assert_eq!(
+            phone_only_refusal(ActiveSource::Server, &Action::PickFolder),
+            Some("Add photos on the computer; they arrive here on the next sync.")
+        );
+        assert_eq!(
+            phone_only_refusal(ActiveSource::Server, &Action::BackupNow),
+            Some("Its backups are made on the computer.")
+        );
+        // Sending is not this phone's library: the queue travels to the computer while its copy is open.
+        assert!(phone_only_refusal(ActiveSource::Server, &Action::SetSendWifiOnly(true)).is_none());
+        assert!(phone_only_refusal(ActiveSource::Server, &Action::Quit).is_none());
     }
 
     /// Rotation moves the notch to a side; a desktop reports zero insets and keeps its whole
