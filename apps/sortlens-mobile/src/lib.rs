@@ -185,6 +185,9 @@ pub struct App {
     /// schedules another, at a growing wait, so a launch that found the computer away is not
     /// stuck until the person switches sources.
     mirror_retry: mirror::Reconnect,
+    /// When a mirror that landed is read again (SL-J11.4): a phone left open on the computer's
+    /// library shows the photographs the computer added since, without a switch or a relaunch.
+    mirror_refresh: mirror::Refresh,
     /// The app's private directory, so the Photos import writes beside its catalog.
     data_dir: PathBuf,
     /// Whether the host is exporting the phone's photo library right now.
@@ -337,6 +340,7 @@ impl App {
                 // phone that opens in a tunnel paints what it last saw instead of nothing.
                 .with_page_cache(page_cache::path(&data_dir)),
             mirror_retry: mirror::Reconnect::new(),
+            mirror_refresh: mirror::Refresh::new(),
             data_dir,
             importing: false,
             awaiting_access: false,
@@ -1636,6 +1640,43 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// When the paired computer is asked for its catalogue: the growing wait after a refused
+    /// read (SL-J11.8), or the refresh a mirror that landed is due on (SL-J11.4).
+    ///
+    /// The pending time is consumed before the ask so no frame starts a second read, and a source
+    /// that no longer reads the computer — or a forgotten pairing, or a link with no token — has
+    /// nothing to ask. The refresh is what keeps a phone left open on the computer's library
+    /// current: without it the launch and the switch were the mirror's only two reads. A read is
+    /// still a whole snapshot, because the wire has no change feed, so the interval is minutes.
+    fn poll_mirror_clock(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        if !self.store.get().library_source().reads_server() || !self.store.get().desktop.paired() || !self.link.token_held() {
+            self.mirror_retry.succeeded();
+            self.mirror_refresh.stop();
+            return;
+        }
+        let mut started = false;
+        if !self.link.reading_snapshot() {
+            if self.mirror_retry.due(now) {
+                self.mirror_retry.taken();
+                self.sync_mirror();
+                started = true;
+            } else if self.mirror_refresh.due(now) && self.mirror_retry.idle() {
+                // One clock at a time: a read that is already scheduled for a refusal's wait
+                // keeps the frame, and the refresh is asked for by the answer that lands.
+                self.mirror_refresh.taken();
+                self.sync_mirror();
+                started = true;
+            }
+        }
+        if let Some(wait) = self.mirror_refresh.wait_from(now) {
+            ctx.request_repaint_after(wait);
+        }
+        if started {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
     /// The link's own answers between frames: a pairing that landed (its token is kept on the
     /// device, its reason is said), a finished run (its remove decisions handed to the library's
     /// audited delete path), and the surface the Settings section paints.
@@ -1675,6 +1716,9 @@ impl App {
                         self.ui.library_synced = mirror::synced_at(&self.data_dir);
                         self.remember_mirror_held();
                         self.mirror_retry.succeeded();
+                        // A mirror that landed is dated and then read again on its own clock
+                        // (SL-J11.4), so a phone left open does not keep the rows it opened with.
+                        self.mirror_refresh.succeeded(std::time::Instant::now());
                     }
                     Err(error) => self.ui.notice(i18n::fmt(
                         "The computer’s library could not be synced: {error}",
@@ -1690,16 +1734,7 @@ impl App {
             }
             ctx.request_repaint();
         }
-        // A launch that found the computer away asks again when its wait is up (SL-J11.8). The
-        // pending time is consumed before the ask so no frame starts a second read, and a source
-        // that no longer reads the computer — or a forgotten pairing — has nothing to ask.
-        if !self.store.get().library_source().reads_server() || !self.store.get().desktop.paired() || !self.link.token_held() {
-            self.mirror_retry.succeeded();
-        } else if self.mirror_retry.due(std::time::Instant::now()) && !self.link.reading_snapshot() {
-            self.mirror_retry.taken();
-            self.sync_mirror();
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
-        }
+        self.poll_mirror_clock(ctx);
         // A transport failure is the chip's own answer — the computer is away — and the mirror
         // the phone reads stays exactly as it was.
         if let Some(outcome) = self.link.take_outcome() {

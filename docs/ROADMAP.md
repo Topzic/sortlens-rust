@@ -4117,8 +4117,8 @@ the on-device Files/Documents round trip remains open.
     gate. Next: SL-J11.4's mirror driver.
   - [x] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
-    **Part landed 2026-12-05:** the trigger and driver — a launch and a switch to the computer's source
-    start the paired snapshot read, and `SourceManager::replace_mirror` swaps the open mirror (dropping
+    **Part landed 2026-12-05:** the trigger and driver — a launch, a switch to the computer's source and
+    (since 2026-12-06) a refresh that is due start the paired snapshot read, and `SourceManager::replace_mirror` swaps the open mirror (dropping
     its engine first) or writes it while this phone's library is open; a torn snapshot or one that would
     drop held changes reopens the last mirror. Three tests, red then green; two host strings in all six
     catalogues.
@@ -4146,7 +4146,11 @@ the on-device Files/Documents round trip remains open.
     2000 px ask becomes the route's 1024 and both the ask and the answer are filed at 1024; `put_remote` clamps
     too, so the folder never keeps a smaller picture under a larger name. One test, red then green; no new string.
     The read path is complete for the wire as it exists: a delta needs a change feed the server does not have,
-    so the launch/switch snapshot is the sync.
+    so the launch, switch and refresh snapshot is the sync.
+    **Also 2026-12-06:** the refresh clock — `mirror::Refresh` schedules the next snapshot read five minutes
+    after one lands, `poll_link` starts it when it is due while the reconnect has nothing pending, and a source
+    that stops reading the computer clears it, so a phone left open on the computer's library shows the
+    photographs the computer added since. One test, red then green; no new string.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

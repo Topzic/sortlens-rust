@@ -3764,15 +3764,16 @@ is not a root and must not be scanned, watched or imported from.
   the folder as the catalog the Server source already opens. A mirror whose log holds local operations is
   refused rather than silently replaced, so a sync cannot drop a change the computer has not answered
   for.
-  **Done 2026-12-05:** the trigger is a launch or a switch to the computer's source, and
+  **Done 2026-12-05:** the trigger is a launch, a switch to the computer's source or the refresh
+  clock (2026-12-06), and
   `SourceManager::replace_mirror` swaps or writes the mirror without touching the other library; the
   copy is dated by `mirror::synced_at` in epoch seconds and the chip and Settings say `Last synced …`;
   the computer's cells and viewer read the paired wire and are kept in `Server/Cache/thumbs` under
   `Cache::enforce_budget`; a kept tier is decoded back on the next launch (a damaged copy is re-asked);
   and a remote cache is told the route's largest edge, so the viewer's 2000 px ask is the 1024 the wire
   serves, filed under 1024. The delta is not a slice until the wire grows a change feed the server does
-  not have; the launch/switch snapshot is the sync this phase specified. Evidence in the progress notes
-  below.
+  not have; the launch, switch and refresh snapshot is the sync this phase specified. Evidence in the
+  progress notes below.
 - **5 — Server write path.** Rate, flag, label, tag and collection through the allow-list and
   `pending.rs`, optimistic apply, reconcile on `StaleRevision`; staged cull syncing; the server-side
   delete scope behind its own confirmation, audit entry and undo receipt.
@@ -4898,6 +4899,31 @@ gates included) and `cargo xtask snapshot` (exit 0, five goldens unchanged). Not
 `cargo xtask screenshots` — nothing paints in the shell and the known renderer gap stands; the Android
 half of `cargo xtask mobile` (no NDK here). No new interface string, so the six catalogues are
 unchanged. Next: Android's intent filter and Keystore parity, then SL-J11.9's sweep.
+
+**Progress (2026-12-06, a mirror that landed is read again on its own clock).** SL-J11.4's last open half
+was the refresh: a launch and a switch were the only two snapshot reads, so a phone left open on the
+computer's library painted the catalogue it opened with however long it stayed, until the person
+relaunched or switched sources and back. `apps/sortlens-mobile/src/mirror.rs` gains `Refresh`: a read
+that lands schedules the next one `Refresh::EVERY` (five minutes) later, a due ask is consumed once so
+no frame starts two, and a source that stops reading the computer — no pairing, or a mode that reads
+only this phone — clears the schedule. `poll_link` starts the read when it is due and the reconnect
+has nothing pending, so a refused read's growing wait still owns the clock, and it asks the frame clock
+for that moment rather than repainting every frame. The mirror is still replaced by a whole snapshot,
+because the wire has no change feed; the interval is minutes for that reason, and the delta stays named
+as the wire's missing half.
+
+Fail-then-pass: `apps/sortlens-mobile/src/mirror.rs`'s
+`a_mirror_that_landed_is_asked_for_again_on_its_own_clock` was written before `Refresh` existed and is
+red on the tree without it (`E0432`: no `Refresh`, no `Refresh::EVERY`); it is green with the first
+interval, the ask consumed once, the next one scheduled by each landed read, and a stopped source
+scheduling nothing. Files: `apps/sortlens-mobile/src/{mirror,lib}.rs`, this section and
+`docs/ROADMAP.md`. Gates: `cargo fmt --all -- --check` clean; clippy on `sortlens-mobile` with
+`--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-mobile --lib` (171 passed);
+`cargo xtask ci` (exit 0, `layers`, `docs`, `a11y` and `workflows` included); `cargo xtask
+snapshot` (5 passed, every published output unchanged); `cargo xtask mobile ios` (exit 0). Not run:
+`cargo xtask screenshots` — nothing paints differently; the Android half of `cargo xtask mobile` (no NDK
+here). No new interface string, so the six catalogues are unchanged. Next: the delta itself (a change
+feed on the server) or SL-J11.8's Android rungs (blocked here: no NDK), then SL-J11.9's sweep.
 
 ## Next slice and execution rules
 

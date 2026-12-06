@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-sixth) — a mirror that landed is read again on its own clock
+
+- **Slice.** SL-J11.4's refresh: a launch and a switch were the mirror's only two snapshot reads, so a
+  phone left open on the computer's library kept the catalogue it opened with for as long as it
+  stayed, until the person relaunched or switched sources and back. `apps/sortlens-mobile/src/mirror.rs`
+  gains `Refresh`: a read that lands schedules the next one `Refresh::EVERY` (five minutes) later, a
+  due ask is consumed once so no frame starts two, and a source that stops reading the computer — no
+  pairing, or a mode that reads only this phone — clears the schedule. `apps/sortlens-mobile/src/lib.rs`
+  holds one on the app, schedules it after every successful `replace_mirror`, and `poll_mirror_clock`
+  starts the read when it is due and the reconnect has nothing pending, asking the frame clock for that
+  moment rather than repainting every frame. The read is still a whole snapshot, because the wire has
+  no change feed, which is why the interval is minutes; the delta stays named as the wire's missing half.
+- **Fail-then-pass.** `a_mirror_that_landed_is_asked_for_again_on_its_own_clock` was written before
+  `Refresh` existed and is red on the tree without it (`E0432`: no `Refresh` in `mirror`); green with
+  the first interval, the ask consumed once, each landed read scheduling the next, and a stopped source
+  scheduling nothing. `cargo test -p sortlens-mobile --lib` grew from 170 to 171.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-mobile` with `--all-targets -- -D
+  warnings` (exit 0 — `poll_link` was already near the cognitive-complexity limit, so the clock is its
+  own method); `cargo test -p sortlens-mobile --lib` (171 passed); `cargo xtask ci` (exit 0, including
+  `layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every published output
+  unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — nothing paints
+  differently; the Android half of `cargo xtask mobile` (no NDK here).
+- **Files.** `apps/sortlens-mobile/src/{mirror,lib}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`. No new interface string; the six catalogues are unchanged.
+- **Next.** The wire's delta (a change feed the server does not have) or SL-J11.8's Android rungs, which
+  need an NDK this Mac does not have; then SL-J11.9's sweep.
+
 ## 2026-12-06 (two-hundred-and-forty-fifth) — a phone hands its pairing back before it forgets it
 
 - **Slice.** SL-J11.8's revocation rung. "Forget this desktop" was local-only — the phone dropped its

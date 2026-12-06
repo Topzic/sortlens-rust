@@ -84,6 +84,69 @@ impl Default for Reconnect {
     }
 }
 
+/// How often a mirror that landed is read again while the app runs (SL-J11.4).
+///
+/// The launch and the switch were the mirror's only two reads, so a phone left open on the
+/// computer's library kept the catalogue it opened with however long the person stayed. This holder
+/// schedules the next read after one lands: a due ask is consumed once, the frame clock is asked
+/// for that moment rather than every frame, and a source that stops reading the computer has
+/// nothing pending. It is a whole snapshot, not a delta, because the wire still has no change feed
+/// — which is why the interval is minutes rather than seconds.
+#[derive(Clone, Debug)]
+pub struct Refresh {
+    next: Option<Instant>,
+}
+
+impl Refresh {
+    /// How long a mirror that landed stays the copy the phone reads.
+    pub const EVERY: Duration = Duration::from_secs(300);
+
+    /// Nothing scheduled: this launch has not landed a read yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { next: None }
+    }
+
+    /// A read landed: another is due after `EVERY`.
+    pub fn succeeded(&mut self, now: Instant) {
+        self.next = Some(now + Self::EVERY);
+    }
+
+    /// Nothing is scheduled: no pairing, or the source no longer reads the computer.
+    pub fn stop(&mut self) {
+        self.next = None;
+    }
+
+    /// The due read was started: the next one is scheduled by its answer.
+    pub fn taken(&mut self) {
+        self.next = None;
+    }
+
+    /// No refresh is pending.
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        self.next.is_none()
+    }
+
+    /// The next refresh's time has come.
+    #[must_use]
+    pub fn due(&self, now: Instant) -> bool {
+        self.next.is_some_and(|at| now >= at)
+    }
+
+    /// How long until the next refresh, for the frame clock; `None` when nothing is pending.
+    #[must_use]
+    pub fn wait_from(&self, now: Instant) -> Option<Duration> {
+        self.next.map(|at| at.saturating_duration_since(now))
+    }
+}
+
+impl Default for Refresh {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// What the computer's pictures may take on this phone (SL-J11.4).
 ///
 /// In bytes, not files: a grid tier is about 65 KiB and the viewer's about four Megabytes, so the
@@ -250,7 +313,7 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::{Reconnect, held_by_mirror, last_synced, snapshot_path, synced_at, write};
+    use super::{Reconnect, Refresh, held_by_mirror, last_synced, snapshot_path, synced_at, write};
     use crate::prefs::ActiveSource;
     use crate::sources::SourceManager;
 
@@ -458,6 +521,39 @@ mod tests {
             Vec::<u64>::new(),
             "0 is no identity, and a key the mirror does not carry is not held"
         );
+    }
+
+    /// A mirror that landed is read again on its own clock (SL-J11.4). The launch and the switch
+    /// were the only two reads, so a phone left open on the computer's library kept the
+    /// catalogue it opened with for ever. A read that lands now schedules the next one, the ask
+    /// is consumed once so no frame starts a second, and a source that stops reading the
+    /// computer has nothing pending.
+    #[test]
+    fn a_mirror_that_landed_is_asked_for_again_on_its_own_clock() {
+        let now = Instant::now();
+        let mut refresh = Refresh::new();
+        assert!(refresh.idle(), "a launch has not synced yet");
+        assert!(!refresh.due(now), "and nothing is due before a read has landed");
+        assert_eq!(refresh.wait_from(now), None, "and it has no wait to paint");
+
+        refresh.succeeded(now);
+        assert!(!refresh.idle(), "a landed read schedules the next one");
+        assert_eq!(refresh.wait_from(now), Some(Refresh::EVERY));
+        assert!(
+            !refresh.due(now + Refresh::EVERY - Duration::from_secs(1)),
+            "the refresh is not a busy loop"
+        );
+        assert!(refresh.due(now + Refresh::EVERY), "the mirror is read again after its interval");
+
+        // The ask is in flight: consume the pending time so no frame asks a second time.
+        refresh.taken();
+        assert!(refresh.idle(), "the read in flight has nothing else scheduled");
+
+        refresh.succeeded(now + Refresh::EVERY);
+        assert!(refresh.due(now + Refresh::EVERY * 2), "each landed read schedules the next");
+        refresh.stop();
+        assert!(refresh.idle(), "a source that stopped reading the computer has nothing to ask");
+        assert_eq!(refresh.wait_from(now + Refresh::EVERY * 2), None);
     }
 
     /// A launch behind a sleeping computer used to ask the wire once and stay away until the
