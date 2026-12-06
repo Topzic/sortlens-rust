@@ -54,6 +54,14 @@
 	Revoke	Thu hồi
 	Send to desktop	Gửi tới máy tính
 	Forget this desktop	Quên máy tính này
+	Revoke on the desktop	Thu hồi trên máy tính
+	The desktop has not answered yet	Máy tính chưa trả lời
+	Stop the run before revoking the pairing it sends under	Dừng lượt gửi trước khi thu hồi cặp đôi đang dùng để gửi
+	Removes this phone's token from the desktop; pairing again needs a fresh code	Xóa mã của điện thoại này khỏi máy tính; ghép đôi lại cần mã mới
+	Asking the desktop to forget this phone…	Đang yêu cầu máy tính quên điện thoại này…
+	The desktop forgot this phone; pairing again needs a fresh code	Máy tính đã quên điện thoại này; ghép đôi lại cần mã mới
+	The desktop could not forget this phone: {reason}	Máy tính không thể quên điện thoại này: {reason}
+	the revoke thread could not start: {error}	không thể khởi động luồng thu hồi: {error}
 	Find nearby desktops	Tìm máy tính để bàn gần đây
 	Listens on this network for a desktop started with `--announce`	Lắng nghe trên mạng này một máy tính để bàn khởi động với `--announce`
 	Looking for a desktop on this network…	Đang tìm máy tính để bàn trên mạng này…

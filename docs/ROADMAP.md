@@ -4205,6 +4205,11 @@ the on-device Files/Documents round trip remains open.
     - [x] Reconnect and backoff: a launch whose snapshot read is refused asks again after five
       seconds, doubling to a minute and starting over when a read lands, so a computer that comes
       back fills the mirror without the person switching sources. Landed 2026-12-06.
+    - [x] Revocation UI: `POST /revoke` removes exactly the bearer's own token from the store — the
+      API's one route outside the allow-list, because it asks for no library command — the phone's
+      Send section offers `Revoke on the desktop` beside Forget, and the host forgets the pairing only
+      after the desktop says the row is gone; a refusal keeps the pairing and says why. Landed
+      2026-12-06.
     - [x] Plaintext refusal off loopback: `Wire::new` answers a `Result`, `ClientError::Plaintext`
       names the computer, and the plain HTTP wire is allowed only where `is_local_host` says this
       machine; the pairing, the connection test, the page, the snapshot, a thumbnail, a preview, an

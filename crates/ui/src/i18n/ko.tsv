@@ -54,6 +54,14 @@
 	Revoke	취소
 	Send to desktop	데스크톱으로 보내기
 	Forget this desktop	이 데스크톱 잊기
+	Revoke on the desktop	데스크톱에서 취소
+	The desktop has not answered yet	데스크톱이 아직 응답하지 않았습니다
+	Stop the run before revoking the pairing it sends under	전송 중인 페어링을 해지하기 전에 실행을 중지하세요
+	Removes this phone's token from the desktop; pairing again needs a fresh code	이 휴대폰의 토큰을 데스크톱에서 제거합니다. 다시 페어링하려면 새 코드가 필요합니다
+	Asking the desktop to forget this phone…	데스크톱에 이 휴대폰을 잊으라고 요청하는 중…
+	The desktop forgot this phone; pairing again needs a fresh code	데스크톱이 이 휴대폰을 잊었습니다. 다시 페어링하려면 새 코드가 필요합니다
+	The desktop could not forget this phone: {reason}	데스크톱이 이 휴대폰을 잊지 못했습니다: {reason}
+	the revoke thread could not start: {error}	해지 스레드를 시작하지 못했습니다: {error}
 	Find nearby desktops	근처 데스크톱 찾기
 	Listens on this network for a desktop started with `--announce`	`--announce`로 시작한 데스크톱을 이 네트워크에서 찾습니다
 	Looking for a desktop on this network…	이 네트워크에서 데스크톱을 찾는 중…

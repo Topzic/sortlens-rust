@@ -107,13 +107,14 @@ impl Server {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/health") => self.health(),
             ("POST", "/pair") => self.pair(request, now_unix),
+            ("POST", "/revoke") => self.revoke(request),
             ("POST", "/api") => self.api(request),
             ("POST", "/upload") => self.upload(request),
             ("GET", path) if path.starts_with("/upload/") => self.upload_status(request, &path["/upload/".len()..]),
             ("GET", path) if path.starts_with("/thumb/") => self.thumb(request, &path["/thumb/".len()..]),
             ("GET", "/") => Response::json(
                 200,
-                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/api", "/upload", "/thumb"] }),
+                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/revoke", "/api", "/upload", "/thumb"] }),
             ),
             ("GET", _) | ("POST", _) => Response::json(404, json!({ "ok": false, "error": "no such route" })),
             _ => Response::json(405, json!({ "ok": false, "error": "method not allowed" })),
@@ -178,6 +179,21 @@ impl Server {
                     "permissions": issued.permissions.to_list().iter().map(|p| p.id()).collect::<Vec<_>>(),
                 }),
             ),
+            Err(error) => Response::json(500, json!({ "ok": false, "error": error.to_string() })),
+        }
+    }
+
+    /// `POST /revoke` (SL-J11.8): the device hands its own token back and the desktop removes
+    /// exactly that row. The bearer names the row; there is no device list here and no field that
+    /// could name another token. An unknown token is refused the same way the API refuses it, so
+    /// the route cannot be used to ask which tokens exist.
+    fn revoke(&mut self, request: &Request) -> Response {
+        let Some(token) = request.bearer() else {
+            return Response::json(401, json!({ "ok": false, "error": "no bearer token; pair first" }));
+        };
+        match self.tokens.revoke(token) {
+            Ok(true) => Response::json(200, json!({ "ok": true, "revoked": true })),
+            Ok(false) => Response::json(401, json!({ "ok": false, "error": "unknown token" })),
             Err(error) => Response::json(500, json!({ "ok": false, "error": error.to_string() })),
         }
     }

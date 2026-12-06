@@ -54,6 +54,14 @@
 	Revoke	إبطال
 	Send to desktop	الإرسال إلى سطح المكتب
 	Forget this desktop	نسيان سطح المكتب هذا
+	Revoke on the desktop	إبطال على سطح المكتب
+	The desktop has not answered yet	لم يُجب سطح المكتب بعد
+	Stop the run before revoking the pairing it sends under	أوقف الإرسال قبل إبطال الاقتران الذي يرسل عبره
+	Removes this phone's token from the desktop; pairing again needs a fresh code	يزيل رمز هذا الهاتف من سطح المكتب؛ الاقتران من جديد يحتاج رمزًا جديدًا
+	Asking the desktop to forget this phone…	يُطلب من سطح المكتب نسيان هذا الهاتف…
+	The desktop forgot this phone; pairing again needs a fresh code	نسي سطح المكتب هذا الهاتف؛ الاقتران من جديد يحتاج رمزًا جديدًا
+	The desktop could not forget this phone: {reason}	تعذّر على سطح المكتب نسيان هذا الهاتف: {reason}
+	the revoke thread could not start: {error}	تعذّر بدء خيط الإبطال: {error}
 	Find nearby desktops	البحث عن أجهزة سطح مكتب قريبة
 	Listens on this network for a desktop started with `--announce`	يستمع على هذه الشبكة إلى جهاز سطح مكتب بدأ باستخدام `--announce`
 	Looking for a desktop on this network…	جارٍ البحث عن جهاز سطح مكتب على هذه الشبكة…

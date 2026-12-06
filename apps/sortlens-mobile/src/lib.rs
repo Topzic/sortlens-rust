@@ -1178,6 +1178,14 @@ impl App {
                 self.ui
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
+            Action::SendRevoke => {
+                // The revocation names the token the link holds now, on the paired wire; the
+                // answer is polled in `poll_link`, and only then does the pairing leave the phone.
+                if self.link.token_held() {
+                    self.link.revoke();
+                    self.ui.notice(i18n::tr("Asking the desktop to forget this phone…"));
+                }
+            }
             Action::Backup => self.ui.phone_backup = true,
             Action::BackupNow => self.back_up_library(),
             Action::RestoreBackupNow => self.restore_library(),
@@ -1608,6 +1616,26 @@ impl App {
         });
     }
 
+    /// Apply the desktop's answer to a revocation (SL-J11.8): success means the row is gone, so
+    /// the pairing leaves the phone too; a refusal leaves it in place and says why, because the
+    /// token the desktop still holds is still valid there.
+    fn apply_revoke(&mut self, answer: Result<(), String>, ctx: &egui::Context) {
+        match answer {
+            Ok(()) => {
+                self.link.forget();
+                self.save_link();
+                self.ui.forget_on_server();
+                self.ui
+                    .notice(i18n::tr("The desktop forgot this phone; pairing again needs a fresh code"));
+            }
+            Err(reason) => self.ui.notice(i18n::fmt(
+                "The desktop could not forget this phone: {reason}",
+                &[("reason", &reason)],
+            )),
+        }
+        ctx.request_repaint();
+    }
+
     /// The link's own answers between frames: a pairing that landed (its token is kept on the
     /// device, its reason is said), a finished run (its remove decisions handed to the library's
     /// audited delete path), and the surface the Settings section paints.
@@ -1626,6 +1654,9 @@ impl App {
         if let Some(sentence) = self.link.poll_test() {
             self.ui.notice(sentence);
             ctx.request_repaint();
+        }
+        if let Some(answer) = self.link.poll_revoke() {
+            self.apply_revoke(answer, ctx);
         }
         if self.link.poll_discover().is_some() {
             ctx.request_repaint();

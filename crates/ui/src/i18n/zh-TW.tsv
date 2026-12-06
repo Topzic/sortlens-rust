@@ -54,6 +54,14 @@
 	Revoke	撤銷
 	Send to desktop	傳送到電腦
 	Forget this desktop	忘記這台電腦
+	Revoke on the desktop	在電腦上撤銷
+	The desktop has not answered yet	電腦尚未回應
+	Stop the run before revoking the pairing it sends under	請先停止傳送，再撤銷它正在使用的配對
+	Removes this phone's token from the desktop; pairing again needs a fresh code	從電腦移除這支手機的權杖；再次配對需要新的代碼
+	Asking the desktop to forget this phone…	正在請電腦忘記這支手機…
+	The desktop forgot this phone; pairing again needs a fresh code	電腦已忘記這支手機；再次配對需要新的代碼
+	The desktop could not forget this phone: {reason}	電腦無法忘記這支手機：{reason}
+	the revoke thread could not start: {error}	無法啟動撤銷執行緒：{error}
 	Find nearby desktops	尋找附近的電腦
 	Listens on this network for a desktop started with `--announce`	在此網路上監聽以 `--announce` 啟動的電腦
 	Looking for a desktop on this network…	正在此網路上尋找電腦…

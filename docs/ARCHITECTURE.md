@@ -1078,7 +1078,9 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   wrong attempts lock it out) becomes a scoped device token stored as
   `<library>/remote-tokens.json` with per-token permissions (`read`, `upload`, `annotate`, `cull`).
   Routes: `GET /health` (the connection test, no token), `POST /pair`, `POST /api`
-  (`{method, params}` → the registry's answer), `POST /upload`, `GET /upload/<id>`, and
+  (`{method, params}` → the registry's answer), `POST /revoke` (the bearer's own token, removed
+  from the store — the one route about the credential rather than the library, landed 2026-12-06),
+  `POST /upload`, `GET /upload/<id>`, and
   `GET /thumb/<photo-id>/<edge>` (the export path's lossless PNG, decoded through the desktop
   grid's `sortlens-thumbs` path, bounded to 16–1024 px, under `read`).
 - The desktop's own surface (shipped 2026-11-24, Phase 4 item 3): Settings → Sync & devices spawns
@@ -1092,7 +1094,9 @@ model store (sha256, size, licence, packs)   ← explicit download, no auto-fetc
   table names every id the wire accepts with the scope it needs, is audited against `Registry::v0()` at
   startup, and refuses a host-effect command (`app.quit`, `photo.reveal`, the model/update network
   calls, library surgery) without leaking whether it exists. A phone culling session is the same
-  `cull.*` commands the window runs.
+  `cull.*` commands the window runs. `POST /revoke` is the one route outside the table: it asks
+  for no library command and removes exactly the token the caller's bearer names, which is how a
+  phone being forgotten hands its own credential back (2026-12-06, SL-J11.8).
 - Uploads are resumable, verified by size + SHA-256 (the suite's own), and land in a configured album
   folder. Chunks append to `<album>/.uploads/<id>.part`, so the file length is the received count and a
   restart loses nothing; the completing chunk is hashed before it is appended, so a digest mismatch

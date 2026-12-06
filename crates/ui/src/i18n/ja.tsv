@@ -54,6 +54,14 @@
 	Revoke	取り消す
 	Send to desktop	デスクトップへ送る
 	Forget this desktop	このデスクトップを忘れる
+	Revoke on the desktop	デスクトップ側で取り消す
+	The desktop has not answered yet	デスクトップはまだ応答していません
+	Stop the run before revoking the pairing it sends under	送信中のペアリングを取り消す前に、実行を停止してください
+	Removes this phone's token from the desktop; pairing again needs a fresh code	このスマートフォンのトークンをデスクトップから削除します。再度のペアリングには新しいコードが必要です
+	Asking the desktop to forget this phone…	デスクトップにこのスマートフォンを忘れるよう求めています…
+	The desktop forgot this phone; pairing again needs a fresh code	デスクトップはこのスマートフォンを忘れました。再度のペアリングには新しいコードが必要です
+	The desktop could not forget this phone: {reason}	デスクトップはこのスマートフォンを忘れられませんでした: {reason}
+	the revoke thread could not start: {error}	取り消しスレッドを開始できませんでした: {error}
 	Find nearby desktops	近くのデスクトップを探す
 	Listens on this network for a desktop started with `--announce`	`--announce` で起動したデスクトップをこのネットワークで待ち受けます
 	Looking for a desktop on this network…	このネットワークでデスクトップを探しています…

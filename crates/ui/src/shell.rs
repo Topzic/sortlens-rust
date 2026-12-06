@@ -406,6 +406,9 @@ pub enum Action {
     },
     /// Forget the paired desktop: the stored token is dropped and the link is unpaired.
     SendForget,
+    /// Ask the desktop to remove this phone's token (SL-J11.8). The host forgets the pair only
+    /// when the desktop says the row is gone.
+    SendRevoke,
     /// Clear this phone's caches, saved choices and desktop pairing. The host owns the files and
     /// the vault, so the shell only asks; the library and its photographs are never in the wipe.
     ClearLocalData,
@@ -542,6 +545,9 @@ pub struct SendSurface {
     pub port: u16,
     /// A send run is in flight.
     pub sending: bool,
+    /// A revocation is in flight: this phone handed its token back and the desktop has not
+    /// answered yet (SL-J11.8).
+    pub revoking: bool,
     /// Photographs finished this run — landed or failed, both count as finished.
     pub done: usize,
     /// Photographs queued this run.
@@ -21544,6 +21550,23 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
         if forget.clicked() {
             actions.push(Action::SendForget);
         }
+        // Revoking is the desktop's copy of the token, not this phone's: a pair that is forgotten
+        // here but still accepted there is exactly the credential a lost phone leaves behind, so
+        // the row asks the wire and the host forgets only after it answers.
+        let revoke = ui.add_enabled(
+            !send.sending && !send.revoking,
+            Button::new(RichText::new(tl!("Revoke on the desktop")).size(12.0)),
+        );
+        let revoke = if send.revoking {
+            revoke.on_hover_text(tl!("The desktop has not answered yet"))
+        } else if send.sending {
+            revoke.on_hover_text(tl!("Stop the run before revoking the pairing it sends under"))
+        } else {
+            revoke.on_hover_text(tl!("Removes this phone's token from the desktop; pairing again needs a fresh code"))
+        };
+        if !send.sending && !send.revoking && revoke.clicked() {
+            actions.push(Action::SendRevoke);
+        }
     } else {
         pairing_form(ui, state, t, actions);
     }
@@ -42510,6 +42533,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Revoke is its own row: the desktop's copy of the token is the thing it removes, so a tap
+    /// hands the action over instead of pretending the local Forget did it.
+    #[track_caller]
+    fn revoke_handed_over(actions: &[Action]) {
+        assert!(actions.contains(&Action::SendRevoke), "Revoke hands the revocation over");
+    }
+
     /// Settings → Sync & devices: the stopped state offers Start; the running state names the
     /// port and the live pairing code and refuses revoke while the process holds its own token
     /// store; once stopped, a paired device's Revoke hands the exact token to the host. The
@@ -43037,6 +43067,11 @@ mod tests {
         let at = button_rect(&output, "Forget this desktop").center();
         tap(&mut state, at);
         assert!(actions_cell.borrow().iter().any(|a| matches!(a, Action::SendForget)));
+        // Revoking is its own row: the desktop's copy of the token is the thing it removes, so a
+        // tap hands the action over instead of pretending the local Forget did it.
+        let at = button_rect(&output, "Revoke on the desktop").center();
+        tap(&mut state, at);
+        revoke_handed_over(&actions_cell.borrow());
 
         // A chosen selection: Send hands the ids over, with the toggle's answer riding along.
         state.send_remove = false;

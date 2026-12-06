@@ -54,6 +54,14 @@
 	Revoke	เพิกถอน
 	Send to desktop	ส่งไปยังเดสก์ท็อป
 	Forget this desktop	ลืมเดสก์ท็อปนี้
+	Revoke on the desktop	เพิกถอนบนเดสก์ท็อป
+	The desktop has not answered yet	เดสก์ท็อปยังไม่ตอบกลับ
+	Stop the run before revoking the pairing it sends under	หยุดการส่งก่อนเพิกถอนการจับคู่ที่ใช้ส่งอยู่
+	Removes this phone's token from the desktop; pairing again needs a fresh code	นำโทเค็นของโทรศัพท์นี้ออกจากเดสก์ท็อป การจับคู่อีกครั้งต้องใช้รหัสใหม่
+	Asking the desktop to forget this phone…	กำลังขอให้เดสก์ท็อปลืมโทรศัพท์นี้…
+	The desktop forgot this phone; pairing again needs a fresh code	เดสก์ท็อปลืมโทรศัพท์นี้แล้ว การจับคู่อีกครั้งต้องใช้รหัสใหม่
+	The desktop could not forget this phone: {reason}	เดสก์ท็อปไม่สามารถลืมโทรศัพท์นี้ได้: {reason}
+	the revoke thread could not start: {error}	ไม่สามารถเริ่มเธรดการเพิกถอนได้: {error}
 	Find nearby desktops	ค้นหาเดสก์ท็อปใกล้เคียง
 	Listens on this network for a desktop started with `--announce`	รอฟังเดสก์ท็อปที่เริ่มด้วย `--announce` ในเครือข่ายนี้
 	Looking for a desktop on this network…	กำลังค้นหาเดสก์ท็อปในเครือข่ายนี้…

@@ -203,6 +203,12 @@ impl Client {
         let response = self.post_json("/api", Some(token), json!({ "method": method, "params": params }));
         (response.status, response.json())
     }
+
+    /// Hand this device's own credential back through `/revoke`.
+    fn revoke(&self, token: Option<&str>) -> (u16, Value) {
+        let response = self.post_json("/revoke", token, json!({}));
+        (response.status, response.json())
+    }
 }
 
 fn chunk_request(client: &Client, headers: Vec<(String, String)>, body: &[u8], complete: bool) -> (u16, Value) {
@@ -301,6 +307,40 @@ fn deleting_a_photograph_needs_the_delete_scope_and_the_receipt_restores_it() {
         library.photo_path("a.jpg").exists(),
         "the receipt put the original back where it was"
     );
+}
+
+/// Revocation is the device's own: a phone may hand back the only credential it holds, and the
+/// desktop then refuses it. The route needs the bearer and removes exactly that row — no device
+/// list, no other token's row — so a phone that enabled "forget" cannot leave a live token behind.
+#[test]
+fn a_paired_phone_revokes_its_own_token() {
+    let library = Library::build("loopback-revoke");
+    let server = Server::spawn(&library, &["--code", "818181"]);
+    let client = server.client();
+    let (status, body) = client.pair(&server.code, "phone");
+    assert_eq!(status, 200, "{body}");
+    let token = body["token"].as_str().expect("a token comes back").to_string();
+    assert_eq!(
+        client.api(&token, "library.page", json!({})).0,
+        200,
+        "the token reads before it is revoked"
+    );
+
+    let (status, body) = client.revoke(Some(&token));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["revoked"], true, "{body}");
+    let (status, body) = client.api(&token, "library.page", json!({}));
+    assert_eq!(status, 401, "the revoked token no longer reads: {body}");
+
+    // A second revoke is not a success, and a request without a bearer is refused before the store
+    // is asked: the route cannot be used to probe which tokens exist.
+    let (status, _) = client.revoke(Some(&token));
+    assert_eq!(status, 401, "an already-forgotten token is unknown");
+    let (status, _) = client.revoke(None);
+    assert_eq!(status, 401, "no bearer, no revoke");
+
+    let store = sortlens_remote::tokens::TokenStore::load(library.library.join("remote-tokens.json")).expect("the store reads");
+    assert!(store.find(&token).is_none(), "the revoked row left the file");
 }
 
 /// SL-J11.5's staging rule on the real wire: a phone holding the cull session applies a cull as

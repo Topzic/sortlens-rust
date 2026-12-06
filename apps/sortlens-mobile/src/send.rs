@@ -74,6 +74,12 @@ struct Check {
     answer: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
+/// One revocation in flight (SL-J11.8): the worker's answer slot. The token it hands back is
+/// this phone's own, so the only fact worth keeping is whether the desktop said it is gone.
+struct Revocation {
+    answer: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
 /// One discovery scan in flight: the socket the phone listens on and the worker's answer
 /// slot. It exists so a person can fill the address and the fingerprint from what a desktop
 /// announced instead of typing both — and nothing is stored until a pairing succeeds.
@@ -273,6 +279,8 @@ pub struct DesktopLink {
     pairing: Option<PairAttempt>,
     /// The connection test in flight, if there is one.
     check: Option<Check>,
+    /// The revocation of this phone's token in flight, if there is one (SL-J11.8).
+    revoking: Option<Revocation>,
     /// The discovery scan in flight, if there is one.
     discovering: Option<Discover>,
     /// The desktops the last scan heard, in the order they answered.
@@ -348,6 +356,7 @@ impl DesktopLink {
             queue: None,
             pairing: None,
             check: None,
+            revoking: None,
             discovering: None,
             found: Vec::new(),
             shelf: None,
@@ -598,6 +607,57 @@ impl DesktopLink {
     #[must_use]
     pub fn checking(&self) -> bool {
         self.check.is_some()
+    }
+
+    /// Ask the desktop to forget this phone's token (SL-J11.8): `POST /revoke` on the paired
+    /// wire, on a worker, so a desktop that is away cannot hold the frame. The token is this
+    /// phone's own — the route removes exactly the row the bearer names — and it stays in the
+    /// link until the answer says the desktop removed it. Poll [`DesktopLink::poll_revoke`].
+    pub fn revoke(&mut self) {
+        if self.revoking.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let answer: Arc<Mutex<Option<Result<(), String>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let addr = format!("{}:{}", self.host, self.port);
+        let pin = self.pin;
+        let spawned = std::thread::Builder::new().name("sortlens-revoke".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => Client::paired(token, wire).revoke().map_err(|error| error.to_string()),
+                Err(sentence) => Err(sentence),
+            };
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned {
+            // A thread that never starts still owes the caller an answer: the sentence the next
+            // poll reads is the reason the desktop was not asked.
+            let error = error.to_string();
+            if let Ok(mut slot) = answer.lock() {
+                *slot = Some(Err(i18n::fmt("the revoke thread could not start: {error}", &[("error", &error)])));
+            }
+        }
+        self.revoking = Some(Revocation { answer });
+    }
+
+    /// Read the revocation's answer, if it landed this frame. `Ok` is the desktop saying the row
+    /// is gone; the host forgets the pairing then. An `Err` leaves the token where it is, because
+    /// the desktop still holds it.
+    pub fn poll_revoke(&mut self) -> Option<Result<(), String>> {
+        let attempt = self.revoking.as_ref()?;
+        let answer = attempt.answer.lock().ok()?.take()?;
+        self.revoking = None;
+        Some(answer)
+    }
+
+    /// A revocation is still in flight.
+    #[must_use]
+    pub fn revoking(&self) -> bool {
+        self.revoking.is_some()
     }
 
     /// Listen for the desktops announcing themselves on this network (M8's discovery), for
@@ -928,6 +988,9 @@ impl DesktopLink {
         }
         self.pairing = None;
         self.check = None;
+        // A revoke in flight names the token this forget is dropping; its answer is about a pair
+        // that no longer exists, so it is forgotten with it.
+        self.revoking = None;
         self.discovering = None;
         self.found.clear();
         // The page the old desktop answered describes that desktop's library. Forgetting the
@@ -997,6 +1060,7 @@ impl DesktopLink {
             host: self.host.clone(),
             port: self.port,
             sending: report.running,
+            revoking: self.revoking.is_some(),
             done: report.done,
             total: report.total,
             sent: report.sent,
@@ -2562,6 +2626,45 @@ mod tests {
         (addr, handle)
     }
 
+    /// A server that answers `POST /revoke` with `status`, over real TCP, and gives back the
+    /// request head it read. The body is the shape the route answers with either way.
+    fn fake_revoke_server(status: u16) -> (std::net::SocketAddr, std::thread::JoinHandle<String>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the revoke port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a revoke client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return String::new();
+                }
+                head.push(byte[0]);
+            }
+            let answer = if status == 200 {
+                "{\"ok\":true,\"revoked\":true}".to_string()
+            } else {
+                "{\"ok\":false,\"error\":\"unknown token\"}".to_string()
+            };
+            let response = format!("HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            stream.write_all(response.as_bytes()).expect("the answer");
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        (addr, handle)
+    }
+
+    /// Poll until the revoke lands, then give back its answer.
+    fn wait_revoke(link: &mut DesktopLink) -> Option<Result<(), String>> {
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_revoke() {
+                return Some(answer);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        None
+    }
+
     /// Poll until the connection test lands, then give back its sentence.
     fn wait_test(link: &mut DesktopLink) -> Option<String> {
         for _ in 0..20_000 {
@@ -2606,6 +2709,41 @@ mod tests {
         assert!(sentence.starts_with("No answer from 127.0.0.1:1: "), "{sentence}");
         assert!(link.surface().check.as_deref().is_some_and(|s| s.starts_with("No answer from")));
         assert_eq!(link.config(), ("", 0, "", ""), "a failed test stores nothing");
+    }
+
+    /// Revoking is the phone handing its own credential back, not the pair of address fields it
+    /// typed: the request carries the paired token to `/revoke`, and the link keeps the token
+    /// until the answer says the desktop forgot it (SL-J11.8's revocation UI).
+    #[test]
+    fn a_revoke_asks_the_desktop_with_the_paired_token() {
+        let (addr, server) = fake_revoke_server(200);
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-9", "Ian's phone");
+        link.revoke();
+        assert!(link.revoking(), "the revoke is in flight");
+        let answer = wait_revoke(&mut link).expect("the revoke answers");
+        let head = server.join().expect("the fake server finishes");
+        assert_eq!(answer, Ok(()), "the desktop accepted the revocation");
+        assert!(head.starts_with("POST /revoke HTTP/1.1"), "the route is the revoke's: {head}");
+        assert!(
+            head.contains("Authorization: Bearer tok-9"),
+            "the request hands back this phone's own token: {head}"
+        );
+        assert!(!link.revoking(), "the answer ends the revoke");
+        assert!(link.token_held(), "the link keeps its token until the host forgets the pair");
+    }
+
+    /// A refusal is the desktop's answer: the token stays where it is, because the desktop still
+    /// holds it, and the sentence carries the reason the person reads.
+    #[test]
+    fn a_refused_revoke_keeps_the_pairing_and_names_the_reason() {
+        let (addr, server) = fake_revoke_server(401);
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-9", "Ian's phone");
+        link.revoke();
+        let answer = wait_revoke(&mut link).expect("the revoke answers");
+        server.join().expect("the fake server finishes");
+        let reason = answer.expect_err("a refusal is not a success");
+        assert!(reason.contains("unknown token"), "the desktop's reason carries: {reason}");
+        assert!(link.token_held(), "a refused revoke forgets nothing");
     }
 
     /// A pairing already in flight answers a second test with nothing: one thread talks to

@@ -89,8 +89,10 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
 - **Send to desktop lives in Settings, not the bar.** Unpaired, the section is the address the desktop's
   Sync screen shows, the port, a **Test connection** step — `GET /health`, no token, run before any code is
   spent, saying which address answered or why none did and storing nothing either way — and the six-digit
-  code; paired, it is one line naming the desktop, Forget, the run's progress naming the photograph it is
-  on, Stop, and Send the selection.
+  code; paired, it is one line naming the desktop, Forget, Revoke on the desktop (2026-12-06), the run's
+  progress naming the photograph it is on, Stop, and Send the selection. Revoke asks the desktop to remove
+  this phone's token before the phone forgets the pair; a desktop that does not answer leaves the pairing in
+  place and says why, because the token it did not remove is still valid there.
   The keep-or-remove switch rides on every queued photograph: **Remove** sends a verified photo to the phone's
   trash through the library's audited delete path (a file the catalog no longer matches is refused, not
   deleted) once the desktop holds the bytes; **Keep** leaves it. Where the phone reports its link, a

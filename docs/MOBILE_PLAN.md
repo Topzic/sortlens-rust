@@ -3661,8 +3661,10 @@ launch whose snapshot read is refused asks again at a growing wait (five seconds
 reset by a read that lands), so the computer coming back fills the mirror without a switch. Since
 2026-12-06 a plain link is refused off this machine: without a pinned fingerprint only a loopback
 address may be spoken to, and every route — pairing, the connection test, a page, a picture, a write,
-a send — passes that one door. `Both` means both configured, one active at a time (product decision 2
-above: never silently merge identities).
+a send — passes that one door. A phone can revoke its own pairing on the desktop (2026-12-06):
+`POST /revoke` removes exactly the bearer's token, and the Send section's `Revoke on the desktop`
+forgets the pair here only after the desktop says the row is gone. `Both` means both configured,
+one active at a time (product decision 2 above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -4810,6 +4812,34 @@ no token, address or paired state is stored) and the remote `send` module's exis
 so the six catalogues are unchanged: the refusal travels as a `ClientError` sentence like the
 identity and connection ones. Next: SL-J11.8's remaining rungs — the revocation UI, the VPN guide,
 Android Keystore parity or an honest note, and Android's intent filter and a QR — then SL-J11.9.
+
+**Progress (2026-12-06, a phone hands its pairing back before it forgets it).** SL-J11.8's
+revocation rung. "Forget this desktop" was local-only: the phone dropped its token while the
+desktop's store kept the row, so a lost phone left a live credential behind. `POST /revoke` is
+the API's one route outside the allow-list — it asks for no library command — and the bearer
+names exactly the row to remove, so a device can hand back only its own token; no bearer and an
+unknown token are both 401 before the store is asked, and a store that cannot write is 500.
+`sortlens_remote::client` gains `revoke_request`/`revoke_answer` and `Client::revoke`, which
+drops its copy of the token only after a 200 that says `revoked`; a refusal keeps it. The phone's
+Send section paints `Revoke on the desktop` beside Forget, disabled while a send or another
+revoke runs; the host asks on its own thread and forgets the pairing, saves the settings and
+says the pair is gone only after the desktop answers success. A refusal or an unreachable
+desktop leaves the pairing in place and puts the reason in a notice, because the token the
+desktop still holds is still valid there. Eight new strings, rows in all six catalogues.
+Fail-then-pass: the two `sortlens-remote` tests and the two phone tests were written before
+`revoke`/`poll_revoke` existed, so the tree without them cannot compile them (`E0599` for
+`Client::revoke`, `DesktopLink::revoking` and `Action::SendRevoke`); `sortlens-server`'s
+`a_paired_phone_revokes_its_own_token` names a route the old handler answered with 404. Green:
+the client's request is a bearer `POST /revoke` with an empty body and a 200 clears the token,
+a 401 keeps it; the loopback test revokes, reads a 401 afterwards, is refused twice more without
+a success, and finds the row gone from `remote-tokens.json`; the phone's worker sends
+`Authorization: Bearer tok-9` and keeps its token until the host forgets, and a 401 answers the
+desktop's reason; the shell test taps the new row and sees `Action::SendRevoke`.
+Gates: `cargo xtask ci` green (fmt, workspace clippy `-D warnings`, 1,476 tests, layers,
+roots, assets, fonts, version, attribution, a11y, docs, templates, workflows); the touched crates
+alone hold 74 + 34 + 170 + 426 tests, no failures; `cargo xtask snapshot` 5 passed and unchanged;
+`cargo xtask mobile ios` builds. `cargo xtask screenshots` still fails on this Mac's renderer (24
+of 31 scenes), and the Android half of `cargo xtask mobile` still needs an NDK.
 
 ## Next slice and execution rules
 

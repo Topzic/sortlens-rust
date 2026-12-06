@@ -1,5 +1,42 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-fifth) — a phone hands its pairing back before it forgets it
+
+- **Slice.** SL-J11.8's revocation rung. "Forget this desktop" was local-only — the phone dropped its
+  token while the desktop's token store kept the row, so a lost phone left a live credential behind.
+  `POST /revoke` is the API's one route outside the allow-list, because it asks for no library
+  command: the bearer names exactly the row to remove, so a device can hand back only its own
+  token. No bearer and an unknown token are both 401 before the store is asked; a store that cannot
+  write is 500. `sortlens_remote::client` gains `revoke_request`/`revoke_answer` and
+  `Client::revoke`, which drops its copy of the token only after a 200 that says `revoked`; a
+  refusal keeps it. The phone's Send section paints `Revoke on the desktop` beside Forget, disabled
+  while a send or another revoke runs; the host asks on its own thread and forgets the pairing,
+  saves the settings and says the pair is gone only after the desktop answers success. A refusal or
+  an unreachable desktop leaves the pairing in place and puts the reason in a notice, because the
+  token the desktop still holds is still valid there. Eight new strings, rows in all six catalogues.
+- **Fail-then-pass.** The two `sortlens-remote` tests and the two phone tests were written before
+  `revoke`/`poll_revoke` existed, so the tree without them cannot compile them (`E0599` for
+  `Client::revoke`, `DesktopLink::revoking` and `Action::SendRevoke`); `sortlens-server`'s
+  `a_paired_phone_revokes_its_own_token` names a route the old handler answered with 404. Green:
+  the client's request is a bearer `POST /revoke` with an empty body and a 200 clears the token,
+  a 401 keeps it; the loopback test revokes, reads a 401 afterwards, is refused twice more without
+  a success, and finds the row gone from `remote-tokens.json`; the phone's worker sends
+  `Authorization: Bearer tok-9` and keeps its token until the host forgets, and a 401 answers the
+  desktop's reason; the shell test taps the new row and sees `Action::SendRevoke`.
+- **Gates.** `cargo xtask ci` green: `fmt --check`, workspace clippy with `-D warnings`,
+  1,476 tests, layers, roots, assets, fonts, version, attribution, a11y, docs, templates and
+  workflows. The touched crates alone: `sortlens-remote` 74, `sortlens-server` 34 across its
+  suites, `sortlens-mobile` 170, `sortlens-ui` 426, no failures; `cargo xtask snapshot` 5 passed
+  with every published output unchanged; `cargo xtask mobile ios` builds. `cargo xtask
+  screenshots` remains unavailable on this Mac's renderer (24 of 31 scenes), and the Android half
+  of `cargo xtask mobile` still needs an NDK.
+- **Files.** `crates/remote/src/client.rs`, `apps/sortlens-server/src/api.rs`,
+  `apps/sortlens-server/tests/loopback.rs`, `apps/sortlens-mobile/src/{send,lib}.rs`,
+  `crates/ui/src/shell.rs`, the six catalogues, `apps/sortlens/src/main.rs`, this entry,
+  `docs/{MOBILE_PLAN,ROADMAP,ARCHITECTURE,UX}.md`.
+- **Next.** SL-J11.8's remaining rungs — the VPN guide, Android Keystore parity or an honest note,
+  and Android's intent filter and a QR — then SL-J11.9.
+
 ## 2026-12-06 (two-hundred-and-forty-fourth) — a plain link is refused off this machine
 
 - **Slice.** SL-J11.8's plaintext-refusal rung. `crates/remote/src/client.rs`'s `Wire::new` now answers

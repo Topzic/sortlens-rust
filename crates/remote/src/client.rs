@@ -178,6 +178,29 @@ pub fn pair_answer(response: Response) -> Result<Pairing, ClientError> {
     })
 }
 
+/// `POST /revoke`: hand this device's own token back so the desktop stops accepting it
+/// (SL-J11.8's revocation). The bearer names the row to remove; nothing in the body can name
+/// another device's token.
+#[must_use]
+pub fn revoke_request(token: &str) -> Request {
+    Request {
+        method: "POST".to_string(),
+        path: "/revoke".to_string(),
+        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+        body: Vec::new(),
+    }
+}
+
+/// Interpret the answer to [`revoke_request`]: only a 200 that says the row is gone counts.
+pub fn revoke_answer(response: Response) -> Result<(), ClientError> {
+    let body = response.json()?;
+    if response.status == 200 && body.get("revoked").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(server_error(response.status, &body))
+    }
+}
+
 /// `POST /api`: one registry command through the allow-list, under the paired token's scopes.
 #[must_use]
 pub fn call_request(token: &str, method: &str, params: &Value) -> Request {
@@ -560,6 +583,19 @@ impl<T: Transport> Client<T> {
         let pairing = pair_answer(self.send(pair_request_with_install(code, device, install))?)?;
         self.token = Some(pairing.token);
         self.device = pairing.device;
+        Ok(())
+    }
+
+    /// Hand this device's own token back to the desktop (SL-J11.8). The desktop's answer is the
+    /// truth: on success the client drops the token, because the row it named no longer exists;
+    /// on a refusal it keeps it, because the desktop still accepts it.
+    pub fn revoke(&mut self) -> Result<(), ClientError> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
+        revoke_answer(self.send(revoke_request(&token))?)?;
+        self.token = None;
         Ok(())
     }
 
@@ -1874,6 +1910,39 @@ mod tests {
         let error = client.upload(&item(5, false)).expect_err("not paired");
         assert!(error.to_string().contains("not paired"), "the refusal says why: {error}");
         assert!(client.transport.requests.is_empty(), "nothing reached the wire");
+    }
+
+    /// Revoking asks the desktop to forget this device's own token and drops the client's copy:
+    /// a client that kept calling with a token the desktop just removed would only earn refusals.
+    #[test]
+    fn revoke_asks_the_desktop_to_forget_this_token_and_clears_it() {
+        let mut client = Client::paired("tok-1", Scripted::with(vec![ok_json(json!({ "ok": true, "revoked": true }))]));
+        client.revoke().expect("revoke");
+        let (method, path, headers, body) = &client.transport.requests[0];
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/revoke");
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == "Authorization" && value == "Bearer tok-1"),
+            "the call names the caller's own token: {headers:?}"
+        );
+        assert!(body.is_empty(), "a self-revoke names no other device");
+        assert_eq!(client.token(), None, "the revoked token is not kept");
+        assert_eq!(client.transport.requests.len(), 1, "one request");
+    }
+
+    /// A refusal is the desktop's answer, not a silent success: the client keeps the token
+    /// because the desktop still holds it.
+    #[test]
+    fn a_refused_revoke_says_why_and_keeps_the_token() {
+        let mut client = Client::paired(
+            "tok-1",
+            Scripted::with(vec![error_json(401, json!({ "ok": false, "error": "unknown token" }))]),
+        );
+        let error = client.revoke().expect_err("refused");
+        assert!(error.to_string().contains("unknown token"), "{error}");
+        assert_eq!(client.token(), Some("tok-1"), "a refused revoke removed nothing");
     }
 
     /// Pairing stores the token and the device name the server recorded.
