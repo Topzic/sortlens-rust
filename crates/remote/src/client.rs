@@ -26,6 +26,14 @@ pub const MAX_STARS: u8 = 5;
 /// this is asked in batches; the wire answers one list, so the client unions them.
 pub const MAX_KEYS: usize = 4096;
 
+/// The photographs one `library.snapshot` page carries (SL-J11.4). A larger library is read in
+/// windows this size, so no single answer has to hold the whole catalogue.
+pub const SNAPSHOT_PAGE: usize = 256;
+
+/// The most pages one snapshot read follows. A wire that repeats a cursor is refused rather than
+/// followed for ever; at `SNAPSHOT_PAGE` this covers more than a million photographs.
+pub const MAX_SNAPSHOT_PAGES: usize = 4096;
+
 /// Why a client call failed.
 #[derive(Debug)]
 pub enum ClientError {
@@ -666,6 +674,90 @@ impl<T: Transport> Client<T> {
     /// a quiet interval costs one small answer instead of the whole catalogue.
     pub fn snapshot_since(&mut self, since: u64) -> Result<SnapshotAnswer, ClientError> {
         snapshot_answer_from_result(&self.call("library.snapshot", &json!({ "since": since }))?)
+    }
+
+    /// The library read a page at a time (SL-J11.4), assembled into the one state a mirror stores.
+    ///
+    /// Each request asks for `page` photographs from an offset; the answer carries the
+    /// catalogue's other state and the sequence it was taken at. A page from an edition other than
+    /// the first one's is refused — two editions glued together are a catalogue no computer ever
+    /// held — and the caller asks again. A desktop older than the page arguments answers the whole
+    /// catalogue with no `next`, which is read as the whole catalogue, so this client still reads
+    /// an older computer and an older client still reads a newer one.
+    pub fn snapshot_pages(&mut self, since: Option<u64>, page: usize) -> Result<SnapshotAnswer, ClientError> {
+        let page = page.max(1);
+        let mut offset = 0usize;
+        let mut seq: Option<u64> = None;
+        let mut photos: Vec<Value> = Vec::new();
+        let mut state: Option<Value> = None;
+        for _ in 0..MAX_SNAPSHOT_PAGES {
+            let mut params = json!({ "offset": offset, "limit": page });
+            if let Some(since) = since {
+                params["since"] = json!(since);
+            }
+            let result = self.call("library.snapshot", &params)?;
+            if result.get("unchanged").and_then(Value::as_bool) == Some(true) {
+                let seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                return Ok(SnapshotAnswer::Same { seq });
+            }
+            let Some(next) = result.get("next") else {
+                // The desktop does not know the page arguments: its answer is the whole catalogue.
+                let seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                return Ok(SnapshotAnswer::Full {
+                    snapshot: snapshot_from_result(&result)?,
+                    seq,
+                });
+            };
+            let page_seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            if seq.is_some_and(|first| first != page_seq) {
+                return Err(ClientError::Server {
+                    status: 200,
+                    message: "the computer’s library changed while it was being read; nothing was kept".to_string(),
+                });
+            }
+            seq = Some(page_seq);
+            let text = snapshot_from_result(&result)?;
+            let mut document: Value = serde_json::from_str(&text).map_err(|error| ClientError::Server {
+                status: 200,
+                message: format!("a snapshot page is not JSON ({error})"),
+            })?;
+            let rows = document
+                .get_mut("photos")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| ClientError::Server {
+                    status: 200,
+                    message: "a snapshot page carries no photographs".to_string(),
+                })?;
+            photos.append(rows);
+            if let Some(next) = next.as_u64() {
+                if next as usize <= offset {
+                    return Err(ClientError::Server {
+                        status: 200,
+                        message: "a snapshot page did not move forward".to_string(),
+                    });
+                }
+                offset = next as usize;
+            } else {
+                let mut whole = state.take().unwrap_or(document);
+                whole["photos"] = Value::Array(photos);
+                let snapshot = serde_json::to_string(&whole).map_err(|error| ClientError::Server {
+                    status: 200,
+                    message: format!("the assembled snapshot could not be written ({error})"),
+                })?;
+                return Ok(SnapshotAnswer::Full {
+                    snapshot,
+                    seq: seq.unwrap_or(0),
+                });
+            }
+            if state.is_none() {
+                document["photos"] = Value::Array(Vec::new());
+                state = Some(document);
+            }
+        }
+        Err(ClientError::Server {
+            status: 200,
+            message: format!("the snapshot did not end within {MAX_SNAPSHOT_PAGES} pages"),
+        })
     }
 
     /// Which of `keys` the desktop's library already holds (SL-J11.6), sorted and deduplicated.
@@ -1529,6 +1621,79 @@ mod tests {
         // copy it cannot date.
         let broken = snapshot_answer_from_result(&json!({ "seq": 3 })).expect_err("no state");
         assert!(broken.to_string().contains("no snapshot"), "{broken}");
+    }
+
+    /// A snapshot larger than one answer is read a page at a time and assembled into the one
+    /// state the mirror stores (SL-J11.4). The walk asks for windows, keeps the first page's
+    /// other state, and returns the rows once each in order.
+    #[test]
+    fn a_snapshot_can_be_read_a_page_at_a_time() {
+        fn page(ids: &[u64], seq: u64, next: Option<usize>) -> Result<Response, ClientError> {
+            let rows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+            let document = json!({ "schema": 3, "seq": seq, "roots": ["/photos"], "photos": rows });
+            let mut result = json!({ "snapshot": document.to_string(), "seq": seq, "total": 5 });
+            result["next"] = next.map_or(Value::Null, |next| json!(next));
+            ok_json(json!({ "ok": true, "result": result }))
+        }
+        let mut client = Client::new(Scripted::with(vec![
+            page(&[1, 2], 9, Some(2)),
+            page(&[3, 4], 9, Some(4)),
+            page(&[5], 9, None),
+        ]));
+        client.token = Some("t".to_string());
+
+        let answer = client.snapshot_pages(Some(7), 2).expect("the walk ends");
+        let SnapshotAnswer::Full { snapshot, seq } = answer else {
+            panic!("three pages are a full answer")
+        };
+        assert_eq!(seq, 9);
+        let document: Value = serde_json::from_str(&snapshot).expect("the assembled snapshot parses");
+        let ids: Vec<u64> = document["photos"]
+            .as_array()
+            .expect("photos")
+            .iter()
+            .filter_map(|row| row["id"].as_u64())
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5], "the pages arrive in order, once each");
+        assert_eq!(document["roots"], json!(["/photos"]), "the first page's other state is kept");
+        assert_eq!(document["schema"], 3);
+        for (index, request) in client.transport.requests.iter().enumerate() {
+            let body: Value = serde_json::from_slice(&request.3).expect("the request body");
+            assert_eq!(body["params"]["limit"], 2);
+            assert_eq!(body["params"]["offset"], json!([0, 2, 4][index]));
+            assert_eq!(body["params"]["since"], 7, "every page asks for the edition it wants");
+        }
+    }
+
+    /// Pages from two editions are not a snapshot: a desktop that changed while the walk was in
+    /// flight must be read again, not glued into a catalogue no edition ever held.
+    #[test]
+    fn a_snapshot_page_from_another_edition_refuses_the_walk() {
+        fn page(seq: u64, next: usize) -> Result<Response, ClientError> {
+            let document = json!({ "schema": 3, "seq": seq, "photos": [{ "id": seq }] });
+            ok_json(json!({ "ok": true, "result": { "snapshot": document.to_string(), "seq": seq, "next": next, "total": 5 } }))
+        }
+        let mut client = Client::new(Scripted::with(vec![page(9, 1), page(10, 2)]));
+        client.token = Some("t".to_string());
+        let error = client.snapshot_pages(None, 1).expect_err("two editions");
+        assert!(error.to_string().contains("changed while it was being read"), "{error}");
+    }
+
+    /// A desktop older than the page arguments answers the whole catalogue with no `next`, which
+    /// is the wire's answer and is kept as one, so this client still reads an older computer.
+    #[test]
+    fn a_desktop_without_paged_snapshots_still_answers_whole() {
+        let mut client = Client::new(Scripted::with(vec![ok_json(json!({
+            "ok": true, "result": { "snapshot": "{\"schema\":3,\"photos\":[]}", "seq": 4 }
+        }))]));
+        client.token = Some("t".to_string());
+        let answer = client.snapshot_pages(None, 2).expect("the older answer");
+        assert!(
+            matches!(answer, SnapshotAnswer::Full { seq: 4, .. }),
+            "the whole catalogue is kept as the whole catalogue"
+        );
+        let body: Value = serde_json::from_slice(&client.transport.requests[0].3).expect("the request body");
+        assert_eq!(body["params"]["limit"], 2, "the page size is asked for even of an older computer");
     }
 
     /// The wire builders are the protocol: what the client builds is what the server

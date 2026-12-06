@@ -13113,6 +13113,37 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   original-bytes route and owner opt-in) and SL-J11.8's Android rungs (no NDK and no JNI layer). A snapshot larger
   than one request wants still has no paging.
 
+## 2026-12-06 (two-hundred-and-thirteenth) — a snapshot larger than one answer is read a page at a time
+
+- **Slice.** SL-J11.4's paging, the open item the previous entry named. `library.snapshot` takes `limit` and
+  `offset`: the answer is the catalogue's state with a window of its photographs, `seq` in every page and
+  `next` naming the following window (null on the last page); an ask with neither argument is still the whole
+  state, so an older client and an older desktop keep working. `Catalog::snapshot_page` takes the window in the
+  catalogue's id order — two pages of one edition are the same rows in the same order — and
+  `Client::snapshot_pages` walks them, keeps the first page's other state and refuses a walk whose pages carry
+  two sequences rather than gluing two editions into a catalogue no computer held. The phone's
+  `DesktopLink::read_snapshot` asks `SNAPSHOT_PAGE` (256) photographs at a time on the same worker.
+- **Fail-then-pass.** `a_snapshot_can_be_asked_for_a_page_at_a_time` (engine: three pages of five rows at two a
+  page reassemble to the whole catalogue, every page names the same `seq`, the last names no `next`),
+  `a_snapshot_can_be_read_a_page_at_a_time` (client: three scripted pages reassemble to ids 1–5 with
+  `limit`/`offset`/`since` on every request), `a_snapshot_page_from_another_edition_refuses_the_walk`,
+  `a_desktop_without_paged_snapshots_still_answers_whole` and
+  `the_phone_reads_a_snapshot_larger_than_one_answer_page_by_page` (the paired wire: two pages, one snapshot).
+  The client and phone tests did not compile against the tree before the method existed; the engine test's first
+  page carried no `total` against the old handler.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-catalog`, `sortlens-engine`,
+  `sortlens-remote` and `sortlens-mobile` with `--all-targets -- -D warnings` (exit 0); `cargo test -p
+  sortlens-catalog --lib` (110), `cargo test -p sortlens-engine --lib` (156), `cargo test -p sortlens-remote
+  --lib` (80) and `cargo test -p sortlens-mobile --lib` (176); the full `cargo xtask ci` (exit 0); `cargo
+  xtask snapshot` (5 passed); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no
+  pixel changed and this Mac's renderer gap stands; the Android half of `cargo xtask mobile` — no NDK here.
+- **Files.** `crates/catalog/src/store.rs`, `crates/engine/src/lib.rs`, `crates/remote/src/client.rs`,
+  `apps/sortlens-mobile/src/send.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`. No new
+  interface string; the six catalogues are unchanged.
+- **Next.** The SL-J11 phases still open are SL-J11.3's screenshot baseline (renderer gap), SL-J11.7 (an
+  original-bytes route and owner opt-in) and SL-J11.8's Android rungs (no NDK and no JNI layer). A page still
+  repeats the state's non-photograph half, bounded by collections and undo history rather than photographs.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

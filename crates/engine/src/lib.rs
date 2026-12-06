@@ -3737,13 +3737,31 @@ impl Engine {
             }
             "library.snapshot" => {
                 let seq = self.revision();
-                match args.get("since").and_then(Value::as_u64) {
-                    // The caller already holds this edition (SL-J11.4): a refresh costs one small
-                    // answer instead of the whole catalogue, so a phone left open neither pulls
-                    // the library again nor rewrites the copy the person is reading.
-                    Some(since) if since == seq => Ok(json!({ "unchanged": true, "seq": seq })),
-                    _ => Ok(json!({ "snapshot": self.snapshot_json()?, "seq": seq })),
+                // The caller already holds this edition (SL-J11.4): a refresh costs one small
+                // answer instead of the whole catalogue, so a phone left open neither pulls
+                // the library again nor rewrites the copy the person is reading.
+                if args.get("since").and_then(Value::as_u64) == Some(seq) {
+                    return Ok(json!({ "unchanged": true, "seq": seq }));
                 }
+                // A caller that names a page size reads a large library a window at a time
+                // (SL-J11.4): the state's other half repeats, and `next` is the offset of the
+                // page after this one. The sequence is in every answer, so a walk that spans an
+                // edit is refused by the reader rather than glued into an edition that never was.
+                if let Some(limit) = args.get("limit").and_then(Value::as_u64).filter(|limit| *limit > 0) {
+                    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                    let catalog = self.catalog.as_ref().ok_or_else(|| Error::Invalid("no library is open".into()))?;
+                    let page = catalog.snapshot_page(
+                        usize::try_from(offset).unwrap_or(usize::MAX),
+                        usize::try_from(limit).unwrap_or(usize::MAX),
+                    )?;
+                    return Ok(json!({
+                        "snapshot": page.json,
+                        "seq": seq,
+                        "next": page.next,
+                        "total": page.total,
+                    }));
+                }
+                Ok(json!({ "snapshot": self.snapshot_json()?, "seq": seq }))
             }
             "photo.rate" => {
                 let ids = ids_from(args)?;
@@ -9502,6 +9520,58 @@ mod tests {
         assert!(after["snapshot"].is_string(), "the changed library is sent");
         let moved = after["seq"].as_u64().expect("seq");
         assert!(moved > seq, "the sequence moved with the change: {moved} was {seq}");
+    }
+
+    /// A snapshot larger than one answer is asked for a page at a time (SL-J11.4): every page
+    /// carries the catalogue's other state and the sequence it was taken at, a page is bounded
+    /// by the size the caller asked for, and walking the pages yields exactly the rows one whole
+    /// ask carries.
+    #[test]
+    fn a_snapshot_can_be_asked_for_a_page_at_a_time() {
+        let (_lib, _photos, mut engine) = library_with_images("snapshot-pages", 5);
+        let whole = engine.run("library.snapshot", &json!({})).expect("the whole library");
+        assert!(whole.get("next").is_none(), "an ask with no page size is the whole catalogue");
+        let whole_json: serde_json::Value =
+            serde_json::from_str(whole["snapshot"].as_str().expect("snapshot json")).expect("the snapshot parses");
+        let whole_ids: Vec<u64> = whole_json["photos"]
+            .as_array()
+            .expect("photos")
+            .iter()
+            .filter_map(|row| row["id"].as_u64())
+            .collect();
+        assert_eq!(whole_ids.len(), 5);
+
+        let seq = whole["seq"].as_u64().expect("seq");
+        let mut walked = Vec::new();
+        let mut offset = 0u64;
+        let mut pages = 0;
+        loop {
+            let page = engine
+                .run("library.snapshot", &json!({ "limit": 2, "offset": offset }))
+                .expect("a page");
+            assert_eq!(page["seq"].as_u64(), Some(seq), "every page names the same edition");
+            assert_eq!(page["total"].as_u64(), Some(5), "the answer says how far the walk goes");
+            let document: serde_json::Value =
+                serde_json::from_str(page["snapshot"].as_str().expect("a page is a snapshot")).expect("a page parses");
+            assert_eq!(document["roots"], whole_json["roots"], "the page carries the rest of the state");
+            assert_eq!(document["schema"], whole_json["schema"]);
+            let rows = document["photos"].as_array().expect("photos");
+            walked.extend(rows.iter().filter_map(|row| row["id"].as_u64()));
+            pages += 1;
+            match page["next"].as_u64() {
+                Some(next) => {
+                    assert_eq!(rows.len(), 2, "every page before the last carries the size it was asked for");
+                    offset = next;
+                }
+                None => {
+                    assert_eq!(rows.len(), 1, "the last page carries the remainder");
+                    break;
+                }
+            }
+            assert!(pages < 10, "the walk ends");
+        }
+        assert_eq!(pages, 3, "five photographs at two a page is three pages");
+        assert_eq!(walked, whole_ids, "the pages together are the whole catalogue");
     }
 
     /// The wire's "which of these do you have?" question (SL-J11.6's upload dedupe): the

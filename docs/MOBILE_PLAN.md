@@ -5130,6 +5130,32 @@ painted, and this Mac's renderer gap stands) and `cargo xtask mobile`'s Android 
 screenshot baseline, SL-J11.7 (an original-bytes route and owner opt-in) and SL-J11.8's Android rungs (the NDK and a
 JNI layer); a snapshot larger than one request wants still has no paging.
 
+**Progress (2026-12-06, a snapshot larger than one answer arrives a page at a time).** SL-J11.4's paging, the
+open item the previous note named. `library.snapshot` now takes `limit` and `offset`: a caller that names a
+page size gets a window of the catalogue's photographs with the rest of the state repeated, `seq` in every
+answer and `next` naming the following window (null on the last page); a caller that names none still gets the
+whole state, so an older client reads a newer desktop and an older desktop's paged ask is read as the whole
+catalogue. `Catalog::snapshot_page` takes the window in the catalogue's id order — two pages of one edition are
+the same rows in the same order — and `Client::snapshot_pages` walks the pages, keeps the first page's other
+state and refuses a walk whose pages carry two sequences rather than gluing two editions into a catalogue no
+computer held. The phone's `DesktopLink::read_snapshot` asks `SNAPSHOT_PAGE` (256) photographs at a time on the
+same worker, so a large library is still read off the frame thread. Red first:
+`a_snapshot_can_be_asked_for_a_page_at_a_time` (the engine's `next`, `total` and same-`seq` pages),
+`a_snapshot_can_be_read_a_page_at_a_time` and
+`the_phone_reads_a_snapshot_larger_than_one_answer_page_by_page` were added before their APIs existed; the
+client and phone tests did not compile against the tree without `Client::snapshot_pages`, and the engine's first
+page carried no `total`. Green: five photographs at two a page walk three pages that reassemble to the whole
+catalogue; three scripted pages reassemble to ids 1–5 with `limit`, `offset` and `since` on every request; a
+page from another edition is refused; a desktop that does not know the arguments still answers whole; and the
+phone's two-page fake desktop hands the host one snapshot while its second request carries `offset: 2`. Files:
+`crates/catalog/src/store.rs`, `crates/engine/src/lib.rs`, `crates/remote/src/client.rs`,
+`apps/sortlens-mobile/src/send.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: reported in
+`CHECKPOINT.md`; not run: `cargo xtask screenshots` (nothing new is painted, and this Mac's renderer gap
+stands) and the Android half of `cargo xtask mobile` (no NDK here). Next: the phases still open are SL-J11.3's
+screenshot baseline (renderer gap), SL-J11.7 (an original-bytes route and owner opt-in) and SL-J11.8's Android
+rungs (the NDK and a JNI layer); a page still repeats the state's non-photograph half, which collections and the
+undo history bound rather than the number of photographs.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

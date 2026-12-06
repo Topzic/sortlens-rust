@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use sortlens_core::{CollectionId, PhotoId};
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, ClientError, RemotePage, SnapshotAnswer, Wire};
+use sortlens_remote::client::{Client, ClientError, RemotePage, SNAPSHOT_PAGE, SnapshotAnswer, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
@@ -891,8 +891,8 @@ impl DesktopLink {
     }
 
     /// Read the paired desktop's whole catalogue as the snapshot JSON the mirror stores
-    /// (SL-J11.4). It is one `library.snapshot` on the same paired wire as the page, on its own
-    /// worker, so a large library is read off the frame thread; poll
+    /// (SL-J11.4). It is `library.snapshot` asked a page at a time on the same paired wire as
+    /// the page, on its own worker, so a large library is read off the frame thread; poll
     /// [`DesktopLink::poll_snapshot`] for the answer.
     ///
     /// `since` is the sequence the copy on this phone carries. The desktop answers `unchanged`
@@ -918,11 +918,7 @@ impl DesktopLink {
             let result = match link_wire(addr, pin) {
                 Ok(wire) => {
                     let mut client = Client::paired(token, wire);
-                    let answer = match since {
-                        Some(since) => client.snapshot_since(since),
-                        None => client.snapshot_answer(),
-                    };
-                    answer.map_err(|error| error.to_string())
+                    client.snapshot_pages(since, SNAPSHOT_PAGE).map_err(|error| error.to_string())
                 }
                 Err(sentence) => Err(sentence),
             };
@@ -2789,6 +2785,95 @@ mod tests {
         assert!(
             body.contains("\"library.snapshot\""),
             "the registry command is the snapshot: {body}"
+        );
+    }
+
+    /// A catalogue larger than one answer is read a page at a time, and the link hands the host
+    /// one assembled snapshot with the edition's sequence (SL-J11.4's page size).
+    #[test]
+    fn the_phone_reads_a_snapshot_larger_than_one_answer_page_by_page() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the paged port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&seen);
+        let server = std::thread::spawn(move || {
+            for (ids, next) in [(vec![1u64, 2], Some(2usize)), (vec![3u64], None)] {
+                let (mut stream, _) = listener.accept().expect("the paged client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push(String::from_utf8_lossy(&body).into_owned());
+                }
+                let rows: Vec<serde_json::Value> = ids.iter().map(|id| serde_json::json!({ "id": id, "name": "a.jpg" })).collect();
+                let document = serde_json::json!({ "schema": 3, "seq": 9, "roots": [], "photos": rows });
+                let answer = serde_json::json!({
+                    "ok": true,
+                    "result": { "snapshot": document.to_string(), "seq": 9, "next": next, "total": 3 }
+                })
+                .to_string();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    answer.len()
+                );
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-pages", DEVICE);
+        link.read_snapshot(None);
+        let mut got = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_snapshot() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        server.join().expect("the fake desktop finishes");
+        let got = got.expect("the paged read answers").expect("the pages assemble");
+        match got {
+            SnapshotAnswer::Full { snapshot, seq } => {
+                assert_eq!(seq, 9);
+                let document: serde_json::Value = serde_json::from_str(&snapshot).expect("the assembled snapshot parses");
+                let ids: Vec<u64> = document["photos"]
+                    .as_array()
+                    .expect("photos")
+                    .iter()
+                    .filter_map(|row| row["id"].as_u64())
+                    .collect();
+                assert_eq!(ids, vec![1, 2, 3], "the link hands the host the whole catalogue once");
+            }
+            SnapshotAnswer::Same { .. } => panic!("a first ask is the whole catalogue"),
+        }
+
+        let seen = seen.lock().expect("the requests were captured");
+        assert_eq!(seen.len(), 2, "two pages, two requests");
+        assert!(seen[0].contains("\"limit\":256"), "the page size is asked for: {}", seen[0]);
+        assert!(seen[0].contains("\"offset\":0"), "{}", seen[0]);
+        assert!(
+            seen[1].contains("\"offset\":2"),
+            "the walk follows the answer's next page: {}",
+            seen[1]
         );
     }
 

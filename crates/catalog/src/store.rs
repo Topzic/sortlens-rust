@@ -123,6 +123,17 @@ struct Snapshot {
     undo_history: Vec<Op>,
 }
 
+/// One page of the state snapshot (SL-J11.4).
+#[derive(Debug, Clone)]
+pub struct SnapshotPage {
+    /// The page's state: the whole catalogue's other state with a window of its photographs.
+    pub json: String,
+    /// The offset of the next page, or `None` when this page carries the last photographs.
+    pub next: Option<usize>,
+    /// How many photographs the whole catalogue holds.
+    pub total: usize,
+}
+
 /// What a scan of one root changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncOutcome {
@@ -1814,12 +1825,40 @@ impl Catalog {
     /// The snapshot save: hand this back to the server and the next session opens where this one
     /// left off, undo history included.
     pub fn snapshot_json(&self) -> Result<String> {
+        self.snapshot_text(self.photos.values().cloned().collect())
+    }
+
+    /// One page of the state snapshot (SL-J11.4): `limit` photographs from `offset`, with the
+    /// rest of the catalogue's state repeated, so one answer never has to carry a whole large
+    /// library over the wire.
+    ///
+    /// The window follows the catalogue's own id order, so two pages asked of one edition
+    /// describe the same rows in the same order. Two pages asked across an edit are two editions;
+    /// the caller's sequence comparison is what refuses that walk.
+    ///
+    /// # Errors
+    /// A page size of zero, or a state that cannot be serialized.
+    pub fn snapshot_page(&self, offset: usize, limit: usize) -> Result<SnapshotPage> {
+        if limit == 0 {
+            return Err(Error::Invalid("a snapshot page needs a size".into()));
+        }
+        let total = self.photos.len();
+        let photos: Vec<Photo> = self.photos.values().skip(offset).take(limit).cloned().collect();
+        let end = offset.saturating_add(photos.len());
+        let next = (end < total).then_some(end);
+        let json = self.snapshot_text(photos)?;
+        Ok(SnapshotPage { json, next, total })
+    }
+
+    /// The state snapshot over `photos`, exactly the text `snapshot_json` returns when the
+    /// photos are the whole catalogue.
+    fn snapshot_text(&self, photos: Vec<Photo>) -> Result<String> {
         let snapshot = Snapshot {
             schema: SCHEMA,
             seq: self.seq,
             next_id: self.next_id,
             roots: self.roots.clone(),
-            photos: self.photos.values().cloned().collect(),
+            photos,
             collections: self.collections.values().cloned().collect(),
             aliases: self.aliases.clone(),
             packs: self.packs.clone(),

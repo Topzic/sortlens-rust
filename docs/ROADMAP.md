@@ -4167,8 +4167,15 @@ the on-device Files/Documents round trip remains open.
     where every refresh used to rewrite the mirror and reopen its engine. Three tests, red then green
     (`a_snapshot_asked_for_what_it_already_sent_says_nothing_changed`,
     `a_snapshot_asked_for_its_sequence_answers_unchanged_or_the_catalogue`,
-    `a_refresh_asks_with_its_sequence_and_hears_that_nothing_changed`); no new string. Still open: an
-    answer larger than one request wants (the snapshot has no paging).
+    `a_refresh_asks_with_its_sequence_and_hears_that_nothing_changed`); no new string.
+    **Also 2026-12-06:** the page size — `library.snapshot` takes `limit` and `offset`, answers a window of the
+    catalogue's photographs with the rest of its state and the edition's `seq`, and names `next` (the following
+    window's offset) or null on the last page; `Catalog::snapshot_page` takes the window in the catalogue's id
+    order, `Client::snapshot_pages` walks it and refuses pages from two sequences, and the phone's link asks
+    `SNAPSHOT_PAGE` (256) a time. An older desktop answers whole with no `next`, which the client keeps, so both
+    halves still read each other. Three tests, red then green
+    (`a_snapshot_can_be_asked_for_a_page_at_a_time`, `a_snapshot_can_be_read_a_page_at_a_time`,
+    `the_phone_reads_a_snapshot_larger_than_one_answer_page_by_page`); no new string.
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;
