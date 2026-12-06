@@ -225,8 +225,12 @@ struct Tagging {
     answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
 }
 
-/// The computer's answer to one staged cull: files moved, and files the disk refused.
-type CullAnswer = Arc<Mutex<Option<Result<(u64, u64), AnnotationFailure>>>>;
+/// The computer's answer to one staged cull: files moved, files the disk refused, and the batch
+/// it filed (SL-J11.5's way back; `None` from a computer that predates the field).
+type CullAnswer = Arc<Mutex<Option<Result<(u64, u64, Option<u64>), AnnotationFailure>>>>;
+
+/// The computer's answer to putting one batch back: how many photographs came back.
+type RestoreAnswer = Arc<Mutex<Option<Result<u64, AnnotationFailure>>>>;
 
 /// One staged-cull request in flight (SL-J11.5): the computer's answer, and the mode it asked
 /// for. A cull is a one-shot, so there is no queue: the page's own Apply already waited for the
@@ -234,6 +238,13 @@ type CullAnswer = Arc<Mutex<Option<Result<(u64, u64), AnnotationFailure>>>>;
 struct Staging {
     mode: String,
     answer: CullAnswer,
+}
+
+/// One `library.restoreBatch` in flight (SL-J11.5): the batch it names and the worker's answer
+/// slot. Like a staged cull it is one-shot, so two restores cannot be in flight from one screen.
+struct Restoring {
+    batch: u64,
+    answer: RestoreAnswer,
 }
 
 /// What one staged cull came to, for the sentence the phone says.
@@ -244,7 +255,20 @@ pub struct StagedCull {
     pub applied: u64,
     /// How many the computer's disk refused.
     pub failed: u64,
+    /// The batch the computer filed, which is the id its own bin and undo name (SL-J11.5).
+    /// `None` from a computer that answers the delete but not the batch.
+    pub batch: Option<u64>,
     /// The computer's own sentence, when it refused the batch.
+    pub refusal: Option<String>,
+}
+
+/// What one batch put back on the computer came to, for the sentence the phone says.
+pub struct RestoredCull {
+    /// The batch the computer's bin held.
+    pub batch: u64,
+    /// How many photographs the computer put back.
+    pub restored: u64,
+    /// The computer's own sentence, when it would not put the batch back.
     pub refusal: Option<String>,
 }
 /// Why the desktop did not store a write, as the queue needs to know it: a transport failure is
@@ -341,6 +365,8 @@ pub struct DesktopLink {
     collecting: Vec<Collecting>,
     /// The cull batches this phone asked the computer to carry out, waiting for their answer.
     culling: Vec<Staging>,
+    /// The batches this phone asked the computer to put back (SL-J11.5), waiting for their answer.
+    restoring: Vec<Restoring>,
     /// The keyword-vocabulary writes in flight (SL-J11.5). A rename or a delete names words the
     /// computer holds, so each carries its own answer and the frame loop collects whichever landed.
     tagging: Vec<Tagging>,
@@ -394,6 +420,7 @@ impl DesktopLink {
             annotation: None,
             collecting: Vec::new(),
             culling: Vec::new(),
+            restoring: Vec::new(),
             tagging: Vec::new(),
             edits: VecDeque::new(),
             collections: VecDeque::new(),
@@ -1433,6 +1460,9 @@ impl DesktopLink {
                             (
                                 answer.get("applied").and_then(serde_json::Value::as_u64).unwrap_or(0),
                                 answer.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                                // The batch the computer filed, so the receipt can name the one
+                                // undo that belongs to this page's Apply (SL-J11.5).
+                                answer.get("batch").and_then(serde_json::Value::as_u64),
                             )
                         })
                         .map_err(|error| match error {
@@ -1472,12 +1502,13 @@ impl DesktopLink {
             slot.take()?
         };
         Some(match answer {
-            Ok((applied, failed)) => {
+            Ok((applied, failed, batch)) => {
                 self.link = LinkState::Reachable;
                 StagedCull {
                     mode: cull.mode,
                     applied,
                     failed,
+                    batch,
                     refusal: None,
                 }
             }
@@ -1496,11 +1527,105 @@ impl DesktopLink {
                     mode: cull.mode,
                     applied: 0,
                     failed: 0,
+                    batch: None,
                     refusal: Some(reason),
                 }
             }
         })
     }
+    /// Ask the computer to put one batch back (SL-J11.5's undo receipt).
+    ///
+    /// The batch id is the computer's own: it came back in the `photo.delete` answer, so this
+    /// names the batch this phone's Apply filed and never a row of the computer's bin another
+    /// device made. The write rides the delete scope the batch was applied under.
+    pub fn restore_cull(&mut self, batch: u64) -> AnnotationOutcome {
+        let Some(token) = self.token.clone() else {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
+        };
+        let answer = self.spawn_restore(token, batch);
+        self.restoring.push(Restoring { batch, answer });
+        AnnotationOutcome::Started
+    }
+
+    /// The worker that asks the computer to put one batch back: the token and the address are
+    /// taken now, so a pairing that changes underneath cannot send it elsewhere.
+    fn spawn_restore(&self, token: String, batch: u64) -> RestoreAnswer {
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: RestoreAnswer = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-restore".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let params = serde_json::json!({ "id": batch });
+                    client
+                        .call("library.restoreBatch", &params)
+                        .map(|answer| answer.get("restored").and_then(serde_json::Value::as_u64).unwrap_or(0))
+                        .map_err(|error| match error {
+                            ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                            other => AnnotationFailure::Refused(other.to_string()),
+                        })
+                }
+                Err(sentence) => Err(AnnotationFailure::Refused(sentence)),
+            };
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
+        }
+        answer
+    }
+
+    /// Whether a batch is still being put back, so the host keeps repainting while it is.
+    #[must_use]
+    pub fn restoring_cull(&self) -> bool {
+        !self.restoring.is_empty()
+    }
+
+    /// Take one answered restore, if this frame had one. A refusal is the computer's own sentence:
+    /// the batch may have been emptied from its bin, which no tap here can undo.
+    pub fn poll_restored_cull(&mut self) -> Option<RestoredCull> {
+        let index = self
+            .restoring
+            .iter()
+            .position(|restore| restore.answer.lock().ok().is_some_and(|slot| slot.is_some()))?;
+        let restore = self.restoring.remove(index);
+        let answer = {
+            let mut slot = restore.answer.lock().ok()?;
+            slot.take()?
+        };
+        Some(match answer {
+            Ok(restored) => {
+                self.link = LinkState::Reachable;
+                RestoredCull {
+                    batch: restore.batch,
+                    restored,
+                    refusal: None,
+                }
+            }
+            Err(failure) => {
+                self.link = if matches!(failure, AnnotationFailure::Held(_)) {
+                    LinkState::Away
+                } else {
+                    LinkState::Reachable
+                };
+                let reason = match failure {
+                    AnnotationFailure::Held(reason) | AnnotationFailure::Stale(reason) | AnnotationFailure::Refused(reason) => reason,
+                };
+                RestoredCull {
+                    batch: restore.batch,
+                    restored: 0,
+                    refusal: Some(reason),
+                }
+            }
+        })
+    }
+
     /// Whether a collection write is still on the wire, so the host keeps repainting while it is.
     #[must_use]
     pub fn writing_collection(&self) -> bool {
@@ -3680,6 +3805,97 @@ mod tests {
         assert!(
             matches!(refused, AnnotationOutcome::Refused(_)),
             "an unpaired link refuses: {refused:?}"
+        );
+    }
+
+    /// The computer's answer to a delete names the batch it filed (SL-J11.5), so a device holding
+    /// the delete scope can offer the way back with the computer's own `library.restoreBatch`
+    /// instead of guessing which row of its bin is this phone's batch.
+    #[test]
+    fn the_batch_a_cull_filed_comes_back_with_the_way_to_undo_it() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the restore port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for answer in [
+                "{\"ok\":true,\"result\":{\"applied\":2,\"failed\":0,\"batch\":9}}",
+                "{\"ok\":true,\"result\":{\"restored\":2}}",
+            ] {
+                let (mut stream, _) = listener.accept().expect("a cull client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-delete", DEVICE);
+        assert_eq!(link.stage_cull(&[4, 7], "tag"), AnnotationOutcome::Started);
+        let answer = {
+            let mut found = None;
+            for _ in 0..20_000 {
+                if let Some(answer) = link.poll_staged_cull() {
+                    found = Some(answer);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            found.expect("the cull worker answered")
+        };
+        assert_eq!(answer.applied, 2);
+        assert_eq!(answer.batch, Some(9), "the computer filed batch 9 for this page");
+
+        assert_eq!(link.restore_cull(9), AnnotationOutcome::Started);
+        assert!(link.restoring_cull(), "the host keeps repainting while the way back is out");
+        let restored = {
+            let mut found = None;
+            for _ in 0..20_000 {
+                if let Some(answer) = link.poll_restored_cull() {
+                    found = Some(answer);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            found.expect("the restore worker answered")
+        };
+        assert_eq!(restored.batch, 9);
+        assert_eq!(restored.restored, 2, "the computer's own count");
+        assert!(restored.refusal.is_none());
+        assert!(!link.restoring_cull(), "the worker is done");
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(seen.len(), 2, "the delete and its way back: {seen:?}");
+        assert_eq!(seen[0].0, "photo.delete", "the delete this page asked for");
+        assert_eq!(seen[1].0, "library.restoreBatch", "the computer's own undo");
+        assert_eq!(seen[1].1["id"], 9, "exactly the batch the computer filed");
+
+        // An unpaired link has no wire to ask.
+        let mut unpaired = DesktopLink::open("127.0.0.1", 9, "", DEVICE);
+        assert!(
+            matches!(unpaired.restore_cull(9), AnnotationOutcome::Refused(_)),
+            "an unpaired link refuses the way back too"
         );
     }
 

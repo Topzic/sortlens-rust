@@ -152,6 +152,10 @@
 	Apply	套用
 	Applied {n} photo(s)	已套用 {n} 張照片
 	Applied {n} photo(s) on the computer	已在電腦上套用 {n} 張照片
+	Moved to the computer's Trash	已移到電腦的垃圾桶
+	Restore the batch from the computer's own bin	從電腦的垃圾桶還原批次
+	Put {n} photo(s) back on the computer	已在電腦上還原 {n} 張照片
+	The batch was not restored: {reason}	無法還原批次：{reason}
 	Empty the rejects bin?	要清空已排除回收筒嗎？
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} 個批次、{files} 個檔案會失去還原紀錄。
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	已移動的檔案會留在系統垃圾桶；只有被標記的檔案則留在原位。這裡不會刪除磁碟上的任何東西，而且此操作無法復原。

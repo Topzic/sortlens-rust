@@ -4184,7 +4184,12 @@ the on-device Files/Documents round trip remains open.
     `library.restoreBatch`. Also 2026-12-06: the keyword vocabulary follows the same rule — the editor's
     Rename and the context menu's Delete Keyword on the computer's library send `tag.rename`/`tag.delete`
     to the computer and leave the mirror's copy alone, and an answered write re-reads the mirror; with this
-    phone's own library open both taps stay the engine's.
+    phone's own library open both taps stay the engine's. Also 2026-12-06, the receipt: `photo.delete` answers
+    the id of the batch it filed (`batch`), so the phone opens that batch's own page — the applied count, where
+    the files went, and the way back — instead of relying on a toast, and `Put them back` sends
+    `library.restoreBatch` with the answered id. A batch moved to the computer's Trash names that Trash and
+    offers no button, because only the computer's own Trash can put its files back; a tag-only batch is restored
+    from the computer's bin.
   - [x] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges. **Part landed
     2026-12-06:** `RemotePhoto` and `RemoteRow` carry the computer's `Photo.key` (with `#[serde(default)]`,

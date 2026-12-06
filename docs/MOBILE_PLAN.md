@@ -5018,6 +5018,42 @@ SL-J11.9 — a fresh-toolchain and device probe and the honestly recorded walk �
 screenshot baseline still on the renderer, SL-J11.7 on an original-bytes route and SL-J11.8's Android
 rungs on the NDK.
 
+**Progress (2026-12-06, the computer's receipt comes back to the phone with its own undo).** SL-J11.5's
+last named item: the undo receipt for a batch applied on the computer's library. The phone used to say only
+"Applied {n} photo(s) on the computer" and could not name the batch in the computer's bin, so the way back
+was out of reach. `photo.delete` now answers `"batch"`, the id `apply_candidates` just filed — the receipt
+is fresh at that point, so the answer names this call's batch and no other row of `library.deleted`. The
+link's `StagedCull` carries it, and `restore_cull`/`poll_restored_cull` send the computer's own
+`library.restoreBatch` with that id over the same paired, pinned wire and the delete scope the batch was
+applied under; no new permission or allow-list row. The shell's `RemoteReceipt` (`batch`, `mode`,
+`applied`, `failed`) paints as a phone page: the applied count, where the files went (the tag line, a move's
+folder, or the computer's Trash), and `Put them back` only when the bin can put the batch back — a tag or
+move batch with nothing failed. A batch in the computer's Trash says so and offers only Done, because only
+that Trash can put its files back. A restore re-reads the mirror, because the flags it restored came back
+on the computer. The CLI's published `photo.delete` answer gains the additive `batch` field, so its schema
+note and two goldens were refreshed deliberately.
+
+Fail-then-pass: `crates/engine/src/lib.rs`'s `a_delete_answers_the_batch_it_filed` was red first
+(`assertion left == right failed … left: Null, right: Number(1)`, the answer `{"applied":1,"failed":0,"rev":3}`)
+and is green with the field; the same test then restores through the answered id and sees the bin empty.
+`send.rs`'s `the_batch_a_cull_filed_comes_back_with_the_way_to_undo_it` and the shell's
+`the_batch_the_computer_applied_offers_the_way_back_on_the_phone` were written before their types and page
+existed, so their first compiled state is the missing symbols rather than a captured assertion; they now pin
+the wire (delete, then `library.restoreBatch` with `{"id":9}`) and the page (the tag line with
+`Action::RestoreRemoteBatch(9)`, the Trash line with no put-back). Files:
+`crates/engine/src/lib.rs`, `apps/sortlens-mobile/src/send.rs`, `apps/sortlens-mobile/src/lib.rs`,
+`crates/ui/src/shell.rs`, four rows in each of the six `crates/ui/src/i18n/*.tsv` catalogues,
+`apps/sortlens-cli/src/main.rs` with `apps/sortlens-cli/tests/golden/49 schemas.txt` and
+`52 delete as JSON.txt`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all`
+clean; `cargo clippy -p sortlens-engine -p sortlens-ui -p sortlens-mobile --all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-ui --lib` (429 passed) and `cargo test -p sortlens-mobile --lib` (174
+passed); `cargo xtask ci` (exit 0); `cargo xtask snapshot` (5 passed, goldens unchanged after the reviewed
+update); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — this Mac's renderer gap
+stands; the Android half of `cargo xtask mobile` — no NDK here. SL-J11.5 was already ticked, so no ROADMAP
+row changes. Next: the rest of SL-J11.9 — a fresh-toolchain and device probe and the honestly recorded walk —
+with SL-J11.3's screenshot baseline still on the renderer, SL-J11.7 on an original-bytes route and
+SL-J11.8's Android rungs on the NDK.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

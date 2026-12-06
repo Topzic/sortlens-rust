@@ -460,6 +460,9 @@ pub enum Action {
     /// the delete scope and holds the computer's receipt. The ids travel with the mode because the
     /// computer applies to the rows this page staged, not to its own idea of the batch.
     CullApplyRemote(DeleteMode, Vec<PhotoId>),
+    /// Put back the batch the computer filed for this page's Apply (SL-J11.5). The id came back
+    /// in the delete's own answer, so the undo names that batch and no other row of its bin.
+    RestoreRemoteBatch(u64),
     /// Rename one keyword on the computer (SL-J11.5). The mirror is the computer's copy, so a
     /// vocabulary write made here would leave the two catalogues naming different words.
     RenameTagRemote(String, String),
@@ -531,6 +534,34 @@ pub enum LinkState {
     Reachable,
     /// The phone asked and the computer did not answer (a read, a test, a held write).
     Away,
+}
+
+/// A batch the computer applied from this page, as its receipt (SL-J11.5).
+///
+/// The batch id is the computer's own, answered by the `photo.delete` that filed it, so the
+/// receipt can offer the one undo that belongs to this page's Apply. `mode` is the word the page
+/// sent (`trash`, `tag` or `move:<folder>`), which says where the files went and whether the
+/// app can put them back: a tag-only batch stays on disk and `library.restoreBatch` restores it,
+/// while a batch in the computer's Trash is put back from that Trash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteReceipt {
+    /// The computer's batch id, from the delete's answer.
+    pub batch: u64,
+    /// The mode the batch was applied under, as the wire's own word.
+    pub mode: String,
+    /// How many files the computer disposed of.
+    pub applied: u64,
+    /// How many the computer's disk refused.
+    pub failed: u64,
+}
+
+impl RemoteReceipt {
+    /// Whether the computer's bin can put this batch back. Only a batch whose files were kept on
+    /// disk is the app's to undo; the computer's Trash is restored from the computer.
+    #[must_use]
+    pub fn restorable(&self) -> bool {
+        self.failed == 0 && (self.mode == "tag" || self.mode.starts_with("move:"))
+    }
 }
 
 /// What the host knows about the phone's link to a paired desktop, fed every frame the Settings
@@ -1798,6 +1829,8 @@ pub struct UiState {
     pub summary_open: bool,
     /// A finished Apply is waiting to be acknowledged.
     pub receipt_open: bool,
+    /// A batch the computer applied from this page, waiting to be acknowledged (SL-J11.5).
+    pub remote_receipt: Option<RemoteReceipt>,
     /// Where a canvas drag began, while one is in flight.
     pub drag_from: Option<egui::Pos2>,
     /// Zoom and pan of the cull canvas.
@@ -2143,6 +2176,7 @@ impl UiState {
             similar_mode: sortlens_engine::SimilarMatch::Families,
             summary_open: false,
             receipt_open: false,
+            remote_receipt: None,
             drag_from: None,
             cull_view: sortlens_cull::viewport::View::default(),
             announce: None,
@@ -3029,6 +3063,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.receipt_open {
         receipt_dialog(ui, state, t, engine);
     }
+    paint_remote_receipt(ui, state, t, actions);
     if state.settings_open {
         settings_dialog(ui, state, t, engine, actions);
     }
@@ -3094,7 +3129,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
     // The first-run source question stands the shell down too: it is asked before any library the
     // person chose is open, so the grid behind it would be the empty default, not their answer.
     let question = !state.library_asked;
-    let receipt = state.receipt_open && engine.receipt().is_some();
+    let receipt = (state.receipt_open && engine.receipt().is_some()) || state.remote_receipt.is_some();
     let moved = state
         .move_receipt
         .is_some_and(|id| engine.move_receipts().iter().any(|receipt| receipt.id == id));
@@ -3264,6 +3299,11 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.receipt_open {
         state.receipt_open = false;
+        return true;
+    }
+    // A batch the computer applied is its own receipt, so Escape dismisses it without touching the
+    // engine's, the way the desktop's own receipt closes (SL-J11.5).
+    if state.remote_receipt.take().is_some() {
         return true;
     }
     // The cull summary is a result rather than a question: while the session is complete the shell
@@ -18355,6 +18395,89 @@ fn receipt_detail(receipt: &sortlens_engine::ApplyReceipt) -> String {
         })
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// The receipt for a batch the computer applied from this page (SL-J11.5).
+///
+/// The desktop's receipt reads the engine's own batch; this one reads the computer's, whose id
+/// arrived in the delete's answer. It is a phone page because only a phone is paired to the
+/// computer it names. A batch whose files stayed on the computer's disk is put back with its own
+/// `library.restoreBatch`; a batch in the computer's Trash says where the files are instead of
+/// offering a button that could only refuse.
+fn remote_receipt_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let Some(receipt) = state.remote_receipt.clone() else {
+        return;
+    };
+    // A desktop has no paired computer to name, and a receipt it cannot reach a batch on would be
+    // a dialog with no true answer. The host that sets this field is a phone; clear it if not.
+    if !state.narrow {
+        state.remote_receipt = None;
+        return;
+    }
+    let mut open = true;
+    let mut put_back = false;
+    let mut done = false;
+    dialog_page(ui, t, tl!("Batch applied"), "phone_remote_receipt", &mut open, |ui| {
+        ui.label(
+            RichText::new(crate::i18n::fmt(
+                "Applied {n} photo(s) on the computer",
+                &[("n", &format_count(receipt.applied))],
+            ))
+            .size(14.0)
+            .strong(),
+        );
+        ui.label(RichText::new(remote_receipt_destination(&receipt)).size(11.0).color(t.text_muted));
+        if receipt.failed > 0 {
+            ui.label(
+                RichText::new(crate::i18n::fmt(
+                    "{n} file(s) could not be handled",
+                    &[("n", &format_count(receipt.failed))],
+                ))
+                .size(10.5)
+                .color(t.reject),
+            );
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if receipt.restorable()
+                && ui
+                    .button(RichText::new(tl!("Put them back")).size(12.0))
+                    .on_hover_text(tl!("Restore the batch from the computer's own bin"))
+                    .clicked()
+            {
+                put_back = true;
+            }
+            if ui.button(RichText::new(tl!("Done")).size(12.0)).clicked() {
+                done = true;
+            }
+        });
+    });
+    if put_back {
+        actions.push(Action::RestoreRemoteBatch(receipt.batch));
+        done = true;
+    }
+    if done || !open {
+        state.remote_receipt = None;
+    }
+}
+
+/// Paint the computer's receipt when one is waiting, so `dialogs` keeps its own branches to the
+/// dialogs the desktop shares with the phone.
+fn paint_remote_receipt(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if state.remote_receipt.is_some() {
+        remote_receipt_page(ui, state, t, actions);
+    }
+}
+
+/// Where a batch the computer applied put the files, in the reader's language.
+fn remote_receipt_destination(receipt: &RemoteReceipt) -> String {
+    if receipt.mode == "tag" {
+        tl!("Left on disk and flagged as rejected").to_string()
+    } else if let Some(folder) = receipt.mode.strip_prefix("move:") {
+        crate::i18n::fmt("Moved to {folder}", &[("folder", folder)])
+    } else {
+        tl!("Moved to the computer's Trash").to_string()
+    }
 }
 
 /// The receipt for a finished Apply, with the way back.
@@ -34436,6 +34559,98 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// SL-J11.5's last named item: the batch the computer applied from this page comes back with
+    /// its own receipt, and `Put them back` is the computer's `library.restoreBatch` with the id
+    /// its delete answered — never a guess at which row of its bin is this phone's.
+    #[test]
+    fn the_batch_the_computer_applied_offers_the_way_back_on_the_phone() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-remote-receipt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-remote-receipt");
+        for index in 1..=2 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [30 * index as u8, 60, 120], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let at = |node: &egui::accesskit::Node| {
+            let bounds = node.bounds().expect("a painted control has bounds");
+            pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+        };
+
+        // A tag-only batch keeps every file, so the computer can put it back from its own bin.
+        state.remote_receipt = Some(RemoteReceipt {
+            batch: 9,
+            mode: "tag".to_owned(),
+            applied: 2,
+            failed: 0,
+        });
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        assert!(
+            spoken.iter().any(|label| label == "Batch applied"),
+            "the receipt is a page: {spoken:?}"
+        );
+        assert!(
+            spoken.iter().any(|label| label.contains("Applied 2 photo(s) on the computer")),
+            "and it says whose library the count is about: {spoken:?}"
+        );
+        assert!(
+            spoken.iter().any(|label| label.contains("Left on disk and flagged as rejected")),
+            "a tag batch names where the files went: {spoken:?}"
+        );
+        let put = at(spoken_node(&page, "Put them back").unwrap_or_else(|| panic!("the way back is offered: {spoken:?}")));
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, put);
+        assert!(
+            actions.iter().any(|action| matches!(action, Action::RestoreRemoteBatch(9))),
+            "the tap names the batch the computer filed: {actions:?}"
+        );
+        assert!(state.remote_receipt.is_none(), "and spends the receipt");
+
+        // A batch moved to the computer's Trash is put back from that Trash, not from here: the
+        // page says where the files are instead of offering a button that could only refuse.
+        state.remote_receipt = Some(RemoteReceipt {
+            batch: 12,
+            mode: "trash".to_owned(),
+            applied: 3,
+            failed: 0,
+        });
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        assert!(
+            spoken.iter().any(|label| label.contains("Moved to the computer's Trash")),
+            "the trash batch names the computer's Trash: {spoken:?}"
+        );
+        assert!(
+            spoken_node(&page, "Put them back").is_none(),
+            "the computer's Trash is its own way back: {spoken:?}"
+        );
+        let done = at(spoken_node(&page, "Done").unwrap_or_else(|| panic!("Done dismisses the page: {spoken:?}")));
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, done);
+        assert!(actions.is_empty(), "dismissing asks the host for nothing");
+        assert!(state.remote_receipt.is_none(), "the receipt is acknowledged");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A review that outlived the app reopens on the frame it stopped at, with its staged decisions.
     ///
     /// The engine writes `cull-session.json` beside the catalog and restores it on the next

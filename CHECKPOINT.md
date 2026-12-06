@@ -13003,6 +13003,40 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   SL-J11.3's row stays unticked until its screenshot baseline can be painted, SL-J11.7 waits on an
   original-bytes route, and SL-J11.8's Android rungs on the NDK and a JNI layer.
 
+## 2026-12-06 (two-hundred-and-tenth) — the computer's receipt comes back with its own undo
+
+- **Slice.** SL-J11.5's last named item: a phone that applies a cull batch on the computer's library now
+  gets that batch's receipt instead of a toast, and `Put them back` is the computer's own undo. `photo.delete`
+  answers `"batch"`, the id `apply_candidates` just filed, so the answer names this call's batch and no other
+  row of `library.deleted`. The link carries it in `StagedCull.batch`; `restore_cull` sends
+  `library.restoreBatch` with that id over the same paired, pinned wire and the delete scope the batch was
+  applied under (no new permission). The shell's `RemoteReceipt` page says the applied count and where the
+  files went — the tag line, a move's folder, or the computer's Trash — and offers `Put them back` only for a
+  tag or move batch with nothing failed; a batch in the computer's Trash offers only Done, because that Trash
+  is the way back. A restore re-reads the mirror. The CLI's published `photo.delete` answer gains the
+  additive `batch` field, so its schema note and two goldens were refreshed and read.
+- **Fail-then-pass.** Engine `a_delete_answers_the_batch_it_filed` was red first (`left: Null, right:
+  Number(1)` against `{"applied":1,"failed":0,"rev":3}`) and is green with the field, then restores through the
+  answered id. `send.rs`'s `the_batch_a_cull_filed_comes_back_with_the_way_to_undo_it` and the shell's
+  `the_batch_the_computer_applied_offers_the_way_back_on_the_phone` were written before their types and page
+  existed, so their first compiled state is the missing symbols rather than a captured assertion; they now
+  pin the wire (delete then `library.restoreBatch` with `{"id":9}`) and the page (tag line with
+  `RestoreRemoteBatch(9)`, Trash line with no put-back).
+- **Gates.** `cargo fmt --all` clean; clippy on `sortlens-engine`, `sortlens-ui` and `sortlens-mobile` with
+  `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib` (429 passed) and
+  `cargo test -p sortlens-mobile --lib` (174 passed); `cargo xtask ci` (exit 0); `cargo xtask snapshot`
+  (5 passed, goldens unchanged after the reviewed update); `cargo xtask mobile ios` (exit 0). Not run:
+  `cargo xtask screenshots` (nothing new is painted by a scene; this Mac's renderer gap stands) and the
+  Android half of `cargo xtask mobile` (no NDK).
+- **Files.** `crates/engine/src/lib.rs`, `apps/sortlens-mobile/src/send.rs`, `apps/sortlens-mobile/src/lib.rs`,
+  `crates/ui/src/shell.rs`, four rows in each of the six `crates/ui/src/i18n/*.tsv` catalogues,
+  `apps/sortlens-cli/src/main.rs`, `apps/sortlens-cli/tests/golden/49 schemas.txt`,
+  `apps/sortlens-cli/tests/golden/52 delete as JSON.txt`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** The rest of SL-J11.9: a fresh-toolchain and device probe and the honestly recorded walk.
+  SL-J11.3's row stays unticked until its screenshot baseline can be painted, SL-J11.7 waits on an
+  original-bytes route, and SL-J11.8's Android rungs on the NDK and a JNI layer.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -13018,7 +13052,16 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
-**Latest (2026-12-06).** Shipped SL-J11.9's stale-phrase rung: `docs/MOBILE_PLAN.md`'s evidence
+**Latest (2026-12-06).** Shipped SL-J11.5's receipt: `photo.delete` answers the batch it filed, so the
+phone opens that batch's own page and `Put them back` sends `library.restoreBatch` with the answered id; a
+batch in the computer's Trash names that Trash and offers no button. Red first: the engine's
+`a_delete_answers_the_batch_it_filed` (`left: Null, right: Number(1)`); the link and page tests followed their
+types. `cargo xtask ci`, `snapshot` (goldens unchanged after the reviewed CLI update) and `mobile ios` were
+clean. **Next:** the rest of SL-J11.9 (a fresh-toolchain and device probe and the recorded walk); SL-J11.3's
+screenshot baseline (renderer gap here), SL-J11.7 (needs an original-bytes route) and SL-J11.8's Android rungs
+(no NDK) stay blocked.
+
+**Previous (2026-12-06).** Shipped SL-J11.9's stale-phrase rung: `docs/MOBILE_PLAN.md`'s evidence
 bullet and `docs/ARCHITECTURE.md`'s phones line no longer promise a phone-only shell (the mirror's
 launch/switch/five-minute reads and SL-J11.3's switcher made both sentences false), and
 `cargo xtask docs` now fails when either retired sentence returns or when the plan stops saying the

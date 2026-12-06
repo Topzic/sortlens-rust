@@ -152,6 +152,10 @@
 	Apply	適用
 	Applied {n} photo(s)	{n} 枚の写真に適用しました
 	Applied {n} photo(s) on the computer	コンピューターで {n} 枚の写真に適用しました
+	Moved to the computer's Trash	コンピューターのゴミ箱へ移動しました
+	Restore the batch from the computer's own bin	コンピューターのゴミ箱からバッチを戻す
+	Put {n} photo(s) back on the computer	コンピューターで {n} 枚の写真を元に戻しました
+	The batch was not restored: {reason}	バッチを元に戻せませんでした：{reason}
 	Empty the rejects bin?	却下箱を空にしますか？
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} バッチ、{files} ファイルの復元記録が失われます。
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	移動済みのファイルはシステムのゴミ箱に残り、フラグだけのファイルはそのままです。ディスク上のファイルはここでは削除されず、この操作は元に戻せません。

@@ -871,7 +871,7 @@ const SCHEMAS: &[Schema] = &[
         verb: "delete",
         command: "photo.delete",
         kind: Kind::Write,
-        note: "one audited batch: `applied` is how many left their folder, `failed` how many were refused",
+        note: "one audited batch: `applied` is how many left their folder, `failed` how many were refused, and `batch` names the bin record `library.restoreBatch` puts back",
     },
     Schema {
         verb: "undo",

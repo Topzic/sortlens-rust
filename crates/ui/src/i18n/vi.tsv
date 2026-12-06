@@ -152,6 +152,10 @@
 	Apply	Áp dụng
 	Applied {n} photo(s)	Đã áp dụng {n} ảnh
 	Applied {n} photo(s) on the computer	Đã áp dụng cho {n} ảnh trên máy tính
+	Moved to the computer's Trash	Đã chuyển vào Thùng rác của máy tính
+	Restore the batch from the computer's own bin	Khôi phục lô từ Thùng rác của máy tính
+	Put {n} photo(s) back on the computer	Đã khôi phục {n} ảnh trên máy tính
+	The batch was not restored: {reason}	Không khôi phục được lô: {reason}
 	Empty the rejects bin?	Làm trống thùng ảnh loại?
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} lô, {files} tệp sẽ mất bản ghi khôi phục.
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	Tệp đã chuyển vẫn ở Thùng rác của hệ thống; tệp chỉ bị đánh dấu vẫn ở nguyên. Không có gì bị xóa trên đĩa ở đây, và thao tác này không thể hoàn tác.

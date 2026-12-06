@@ -4439,6 +4439,11 @@ impl Engine {
                 Ok(json!({
                     "applied": report.applied.len(),
                     "failed": report.failed.len(),
+                    // The batch this call just filed, so a device that holds the delete scope can
+                    // offer the way back without guessing which row of `library.deleted` is its
+                    // own (SL-J11.5). `delete_photos` files exactly one batch and leaves its
+                    // receipt here, so this names that batch and no other.
+                    "batch": self.receipt().map(|receipt| receipt.batch_id),
                 }))
             }
             "cull.apply" => {
@@ -9073,6 +9078,31 @@ mod tests {
         assert!(engine.deleted_batches().is_empty(), "the batch left the bin");
         assert!(engine.run("library.restoreBatch", &json!({ "id": batch_id })).is_err());
         let _ = std::fs::remove_dir_all(&destination);
+    }
+
+    /// A delete answers which batch it filed (SL-J11.5), so a device that holds only the delete
+    /// scope can offer the way back without guessing which row of `library.deleted` is its own.
+    #[test]
+    fn a_delete_answers_the_batch_it_filed() {
+        let folder = Temp::new("delete-batch-photos");
+        std::fs::create_dir_all(&folder.0).expect("dir");
+        std::fs::write(folder.0.join("a.jpg"), b"x").expect("write");
+        let (library_dir, _) = library("delete-batch");
+        let mut engine = Engine::open(&library_dir.0).expect("open");
+        engine.begin_scan(folder.0.to_string_lossy().to_string()).expect("scan");
+        wait_for_scan(&mut engine);
+        let id = engine.page(&Filter::default(), Sort::Natural, 0, 1).photos[0].id;
+
+        let answer = engine.run("photo.delete", &json!({ "ids": [id], "mode": "tag" })).expect("delete");
+        assert_eq!(answer["applied"], 1);
+        assert_eq!(
+            answer["batch"],
+            json!(engine.deleted_batches()[0].id),
+            "the answer names the batch the computer filed: {answer}"
+        );
+        let batch = answer["batch"].as_u64().expect("a batch id");
+        assert_eq!(engine.restore_batch(batch).expect("restore"), 1, "the id puts the batch back");
+        assert!(engine.deleted_batches().is_empty(), "and the batch left the bin");
     }
 
     #[test]

@@ -256,7 +256,7 @@ exit 0
   {
     "command": "photo.delete",
     "kind": "write",
-    "note": "one audited batch: `applied` is how many left their folder, `failed` how many were refused",
+    "note": "one audited batch: `applied` is how many left their folder, `failed` how many were refused, and `batch` names the bin record `library.restoreBatch` puts back",
     "verb": "delete"
   },
   {

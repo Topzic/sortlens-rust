@@ -1349,6 +1349,9 @@ impl App {
             Action::RenameTagRemote(from, to) => self.tag_write(send::TagWrite::Renamed { from, to }),
             Action::DeleteTagRemote(tag) => self.tag_write(send::TagWrite::Deleted(tag)),
             Action::CullApplyRemote(mode, ids) => self.cull_write(mode, &ids),
+            // The way back from a batch the computer applied (SL-J11.5): the id is the computer's
+            // own, answered by the delete, so the undo names exactly this page's Apply.
+            Action::RestoreRemoteBatch(batch) => self.restore_remote_batch(batch),
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -1625,6 +1628,15 @@ impl App {
         }
     }
 
+    /// Ask the computer to put one batch back (SL-J11.5). The batch id is the computer's own, from
+    /// the delete's answer; a refusal the link knows at once — an unpaired phone — is said now
+    /// rather than on a later frame. The answer itself lands in `poll_restored_culls`.
+    fn restore_remote_batch(&mut self, batch: u64) {
+        if let send::AnnotationOutcome::Refused(reason) = self.link.restore_cull(batch) {
+            self.ui.notice_problem(reason);
+        }
+    }
+
     /// Read this frame's keyword-vocabulary answers (SL-J11.5) and say what the computer did.
     /// A stored write re-reads the mirror, because the word changed on the computer and the copy
     /// the screen paints must be the computer's again.
@@ -1740,6 +1752,58 @@ impl App {
         }
         if started {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+    }
+
+    /// Collect the computer's answers to cull batches this phone staged (SL-J11.5): the files
+    /// moved there, not on this phone's copy, and the count and batch id are the computer's own.
+    fn poll_staged_culls(&mut self, ctx: &egui::Context) {
+        while let Some(answer) = self.link.poll_staged_cull() {
+            match answer.refusal {
+                None => {
+                    self.ui.notice(i18n::fmt(
+                        "Applied {n} photo(s) on the computer",
+                        &[("n", &i18n::count(answer.applied))],
+                    ));
+                    // The batch the computer filed is its own receipt (SL-J11.5): the id came back
+                    // in the delete's answer, so the page can offer the one undo for this Apply.
+                    if let Some(batch) = answer.batch {
+                        self.ui.remote_receipt = Some(sortlens_ui::shell::RemoteReceipt {
+                            batch,
+                            mode: answer.mode,
+                            applied: answer.applied,
+                            failed: answer.failed,
+                        });
+                    }
+                }
+                Some(reason) => {
+                    self.ui.notice_problem(reason);
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Collect the computer's answers to batches this phone asked it to put back (SL-J11.5). A
+    /// refusal is the computer's own sentence — its bin may have been emptied — and the mirror is
+    /// read again after a restore, because the flags the batch had restored changed on the computer.
+    fn poll_restored_culls(&mut self, ctx: &egui::Context) {
+        while let Some(answer) = self.link.poll_restored_cull() {
+            match answer.refusal {
+                None => {
+                    self.ui.notice(i18n::fmt(
+                        "Put {n} photo(s) back on the computer",
+                        &[("n", &i18n::count(answer.restored))],
+                    ));
+                    if answer.restored > 0 {
+                        self.sync_mirror();
+                    }
+                }
+                Some(reason) => self
+                    .ui
+                    .notice_problem(i18n::fmt("The batch was not restored: {reason}", &[("reason", &reason)])),
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -1883,25 +1947,18 @@ impl App {
         }
 
         self.poll_tag_answers(ctx);
-        // A staged cull the computer answered (SL-J11.5): the files moved there, not on this
-        // phone's copy, and the count is the computer's own.
-        while let Some(answer) = self.link.poll_staged_cull() {
-            match answer.refusal {
-                None => self.ui.notice(i18n::fmt(
-                    "Applied {n} photo(s) on the computer",
-                    &[("n", &i18n::count(answer.applied))],
-                )),
-                Some(reason) => {
-                    self.ui.notice_problem(reason);
-                }
-            }
-            ctx.request_repaint();
-        }
+        self.poll_staged_culls(ctx);
+        self.poll_restored_culls(ctx);
         self.ui.send = self.link.surface();
         // The link the platform reports (SL-J11.6), read every frame so the send section's Wi-Fi
         // rule follows a phone that walks off its network rather than a launch's first answer.
         self.ui.send_network = network::kind().surface();
-        if self.link.writing_annotation() || self.link.writing_collection() || self.link.writing_tags() || self.link.staging_cull() {
+        if self.link.writing_annotation()
+            || self.link.writing_collection()
+            || self.link.writing_tags()
+            || self.link.staging_cull()
+            || self.link.restoring_cull()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.ui.send.sending {

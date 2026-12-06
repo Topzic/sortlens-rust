@@ -297,6 +297,9 @@ impl App {
             // The desktop's own library is never the server source, so this page's Apply applied
             // locally before the action was built (SL-J11.5).
             Action::CullApplyRemote(..) => {}
+            // Undoing a batch on the computer is the phone's route, and only a phone holds the
+            // batch's id: a desktop window has no paired computer to name (SL-J11.5).
+            Action::RestoreRemoteBatch(..) => {}
             // A keyword rename or delete aimed at the computer's mirror is the phone's route too
             // (SL-J11.5): a desktop window edits its own catalogue, never a copy of one.
             Action::RenameTagRemote(..) | Action::DeleteTagRemote(..) => {}
