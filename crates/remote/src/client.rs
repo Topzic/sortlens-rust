@@ -10,7 +10,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::tls::TlsTransport;
@@ -429,10 +430,94 @@ fn is_local(addr: &str) -> bool {
     is_local_host(&host_of(addr))
 }
 
+/// Cooperative cancel/abort handle for an in-flight socket (SL-J12 S3).
+///
+/// Calling [`Abort::trip`] marks the handle cancelled, shuts down any active TCP socket attached
+/// to it (waking a blocked read without waiting for the response body), and notifies registered
+/// condvar waiters.
+#[derive(Clone, Default)]
+pub struct Abort {
+    inner: Arc<(Mutex<AbortInner>, Condvar)>,
+}
+
+#[derive(Default)]
+struct AbortInner {
+    tripped: bool,
+    stream: Option<TcpStream>,
+    wakers: Vec<Arc<Condvar>>,
+}
+
+impl Abort {
+    /// Create an un-tripped abort handle.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether [`Abort::trip`] has been called.
+    #[must_use]
+    pub fn is_tripped(&self) -> bool {
+        self.inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tripped
+    }
+
+    /// Mark this handle cancelled, shut down any attached socket, and wake all waiters.
+    pub fn trip(&self) {
+        let (stream, wakers) = {
+            let mut inner = self.inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.tripped = true;
+            (inner.stream.take(), std::mem::take(&mut inner.wakers))
+        };
+        if let Some(stream) = stream {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        self.inner.1.notify_all();
+        for cv in wakers {
+            cv.notify_all();
+        }
+    }
+
+    /// Register a [`Condvar`] to be notified when [`Abort::trip`] runs.
+    /// If already tripped, notifies `cv` immediately.
+    pub fn notify_on_trip(&self, cv: Arc<Condvar>) {
+        let tripped = {
+            let mut inner = self.inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.tripped {
+                true
+            } else {
+                inner.wakers.push(Arc::clone(&cv));
+                false
+            }
+        };
+        if tripped {
+            cv.notify_all();
+        }
+    }
+
+    /// Attach a connected socket so [`Abort::trip`] can shut it down immediately.
+    /// Returns `false` (and shuts `stream` down) if already tripped.
+    pub(crate) fn attach(&self, stream: &TcpStream) -> bool {
+        let mut inner = self.inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.tripped {
+            drop(inner);
+            let _ = stream.shutdown(Shutdown::Both);
+            return false;
+        }
+        inner.stream = stream.try_clone().ok();
+        true
+    }
+
+    /// Detach any stored socket after the request completes.
+    pub(crate) fn clear(&self) {
+        let mut inner = self.inner.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.stream = None;
+    }
+}
+
 /// The native transport: a blocking TCP connection per request, over `std::net` only.
 pub struct TcpTransport {
     addr: String,
     timeout: Duration,
+    abort: Option<Abort>,
 }
 
 impl TcpTransport {
@@ -441,24 +526,44 @@ impl TcpTransport {
         Self {
             addr: addr.into(),
             timeout: Duration::from_secs(15),
+            abort: None,
         }
+    }
+
+    /// Attach a cooperative abort handle so a cancelled request closes its socket immediately.
+    #[must_use]
+    pub fn with_abort(mut self, abort: Abort) -> Self {
+        self.abort = Some(abort);
+        self
     }
 }
 
 impl Transport for TcpTransport {
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
+        if self.abort.as_ref().is_some_and(Abort::is_tripped) {
+            return Err(ClientError::Connection("cancelled".to_string()));
+        }
         let mut stream = connect(&self.addr, self.timeout)?;
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream)
+        {
+            return Err(ClientError::Connection("cancelled".to_string()));
+        }
         stream
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
-        exchange(&mut stream, method, path, headers, body)
+        let answer = exchange(&mut stream, method, path, headers, body);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        answer
     }
 }
 
 /// The device's socket: plaintext on this machine, or TLS whose server must present the
 /// certificate the device pinned. The choice is made before the first byte, so a paired phone
 /// with a fingerprint has no plaintext path at all, and a link to another machine without one is
-/// refused ([\`ClientError::Plaintext\`]) rather than spoken in the clear (SL-J11.8).
+/// refused ([`ClientError::Plaintext`]) rather than spoken in the clear (SL-J11.8).
 pub enum Wire {
     /// No pin, and this machine: the plain HTTP wire the loopback harness and a simulator use.
     Plain(TcpTransport),
@@ -480,6 +585,16 @@ impl Wire {
             Some(pin) => Ok(Self::Pinned(TlsTransport::new(addr, pin))),
             None if is_local(&addr) => Ok(Self::Plain(TcpTransport::new(addr))),
             None => Err(ClientError::Plaintext { host: host_of(&addr) }),
+        }
+    }
+
+    /// Attach a cooperative abort handle so a cancelled request closes its socket without waiting
+    /// for the response body.
+    #[must_use]
+    pub fn with_abort(self, abort: Abort) -> Self {
+        match self {
+            Self::Plain(inner) => Self::Plain(inner.with_abort(abort)),
+            Self::Pinned(inner) => Self::Pinned(inner.with_abort(abort)),
         }
     }
 }

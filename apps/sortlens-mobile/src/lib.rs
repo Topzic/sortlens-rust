@@ -141,12 +141,36 @@ fn forget_previous_containers(engine: &mut Engine, data_dir: &Path) -> usize {
     forgotten
 }
 
-/// How many of the computer's cells one frame may put on the paired wire (SL-J11.4).
+/// How many of the computer's cells one frame may hand into the paired wire's priority pipeline
+/// (SL-J11.4, SL-J12 S3).
 ///
-/// The grid paints hundreds of cells and the wire carries one picture at a time, so a frame's asks
-/// are only the head of what was painted; the rest keep their place in the shell's own bounded
-/// queue and are asked on the frames that follow.
-const MIRROR_WANTS_PER_FRAME: usize = 8;
+/// The pipeline itself keeps [`send::THUMB_IN_FLIGHT`] transfers active and bounds its priority
+/// queue, so draining a full screen plus its prefetch window in one frame lets visible cells rank
+/// ahead of prefetch immediately rather than trickling over several frames.
+const MIRROR_WANTS_PER_FRAME: usize = 64;
+
+/// Derive the grid's scroll direction from the cells painted on the previous frame vs this frame.
+///
+/// Comparing the index of any cell painted on both frames works regardless of sort order (newest
+/// first, rating, name, or arbitrary photo ids): if shared cells moved up in painted order
+/// (`new_idx < old_idx`), the user scrolled down (`Forward`); if they moved down, `Backward`.
+fn detect_scroll_direction(
+    previous: &[sortlens_core::PhotoId],
+    current: &[sortlens_core::PhotoId],
+    fallback: send::ScrollDirection,
+) -> send::ScrollDirection {
+    for (new_idx, id) in current.iter().enumerate() {
+        if let Some(old_idx) = previous.iter().position(|prev| prev == id) {
+            if new_idx < old_idx {
+                return send::ScrollDirection::Forward;
+            }
+            if new_idx > old_idx {
+                return send::ScrollDirection::Backward;
+            }
+        }
+    }
+    fallback
+}
 
 /// How many of the computer's pictures the phone keeps between trims of its folder.
 ///
@@ -200,6 +224,11 @@ pub struct App {
     /// The cells the computer's grid painted and the ask each one joined, on the thumbnail route.
     /// The size the cell asked for is the size the answer is filed under.
     mirror_grid: std::collections::HashMap<sortlens_core::PhotoId, (u64, u32)>,
+    /// The grid cells painted on screen on the previous frame, in painted order, so scrolling
+    /// cancels off-screen transfers and ranks prefetch in the direction of travel (SL-J12 S3).
+    mirror_visible: Vec<sortlens_core::PhotoId>,
+    /// The direction the computer's grid was last seen scrolling.
+    mirror_scroll: send::ScrollDirection,
     /// The same for the viewer's big tier, which travels on the preview route.
     mirror_focus: std::collections::HashMap<sortlens_core::PhotoId, (u64, u32)>,
     /// How many of the computer's pictures the folder has kept since it was last trimmed.
@@ -360,6 +389,8 @@ impl App {
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
             mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir), send::PREVIEW_EDGE),
             mirror_grid: std::collections::HashMap::new(),
+            mirror_visible: Vec::new(),
+            mirror_scroll: send::ScrollDirection::Forward,
             mirror_focus: std::collections::HashMap::new(),
             mirror_kept: 0,
             link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device)
@@ -1478,6 +1509,7 @@ impl eframe::App for App {
             &mut self.thumbs
         };
         let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), thumbs);
+        self.ask_mirror(&ctx);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
         // says whether a photograph owns the screen: under one they are the picture's own black, so the
         // field runs to the phone's edges instead of ending in two bar-coloured bands.
@@ -1530,50 +1562,84 @@ impl App {
                 self.mirror_thumbs.drop_textures();
                 self.mirror_grid.clear();
                 self.mirror_focus.clear();
+                self.mirror_visible.clear();
+                self.link.cancel_all_thumbnails();
             }
         }
     }
 
-    /// Put the computer's painted cells on the paired wire (SL-J11.4).
+    /// Put the computer's painted cells on the paired wire's priority pipeline (SL-J11.4, SL-J12 S3).
     ///
-    /// Each painted cell becomes one read — the thumbnail route for a cell, the preview route for
-    /// the viewer's big tier — and the ask is remembered so the answer is filed under the size the
-    /// cell asked for. The shell's queue is bounded, so a fast scroll asks a little late rather
-    /// than growing a list, and the link refuses an ask it already holds.
-    fn ask_mirror(&mut self) {
+    /// Visible cells painted on this frame update the pipeline's viewport and scroll direction,
+    /// cancelling queued or in-flight transfers that scrolled out of the window. Visible wants are
+    /// ranked ahead of prefetch wants; the viewer's big tier still travels on the preview route.
+    fn ask_mirror(&mut self, ctx: &egui::Context) {
         if self.sources.active() != ActiveSource::Server {
             return;
         }
-        for want in self.mirror_thumbs.take_remote_wants(MIRROR_WANTS_PER_FRAME) {
+        let visible = self.mirror_thumbs.take_visible_remote();
+        let wants = self.mirror_thumbs.take_remote_wants(MIRROR_WANTS_PER_FRAME);
+        let prefetch_ids: Vec<sortlens_core::PhotoId> = wants
+            .iter()
+            .filter(|want| !want.visible && !send::wants_preview(want.size))
+            .map(|want| want.id)
+            .collect();
+        if !visible.is_empty() && visible != self.mirror_visible {
+            let direction = detect_scroll_direction(&self.mirror_visible, &visible, self.mirror_scroll);
+            self.mirror_scroll = direction;
+            self.mirror_visible.clone_from(&visible);
+            for cancelled in self.link.set_thumbnail_viewport(&visible, &prefetch_ids, direction) {
+                self.mirror_grid.remove(&cancelled);
+            }
+        }
+        let mut prefetch_distance = 0_usize;
+        for want in wants {
             if send::wants_preview(want.size) {
                 if self.link.read_preview(want.id) {
                     self.mirror_focus.insert(want.id, (want.key, want.size));
                 }
-            } else if self.link.want_thumbnail(want.id) {
+                continue;
+            }
+            // If the link already holds this decoded thumbnail in memory, upload it straight to
+            // the mirror cache without asking the wire again.
+            if let Some(held) = self.link.thumbnail(want.id).cloned() {
+                self.link.record_thumbnail_cache_hit();
+                self.keep_mirror_picture(ctx, want.key, want.size, &held);
+                continue;
+            }
+            let distance = if want.visible {
+                let pos = visible.iter().position(|id| *id == want.id).unwrap_or(0);
+                match self.mirror_scroll {
+                    send::ScrollDirection::Forward => pos,
+                    send::ScrollDirection::Backward => visible.len().saturating_sub(1).saturating_sub(pos),
+                }
+            } else {
+                let d = prefetch_distance;
+                prefetch_distance += 1;
+                d
+            };
+            if self.link.want_thumbnail_priority(want.id, want.visible, distance, false) {
                 self.mirror_grid.insert(want.id, (want.key, want.size));
             }
         }
+        if self.link.thumbnails_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
     }
 
-    /// One thumbnail the computer sent: painted by the shell's bounded texture map, and kept beside
-    /// the mirror's own catalog so the next launch paints it without the wire.
-    fn land_wire_thumbnail(&mut self, ctx: &egui::Context, id: sortlens_core::PhotoId, bytes: &[u8]) {
-        match sortlens_thumbs::decode_image(bytes, send::REMOTE_THUMB_EDGE) {
-            Ok(thumb) => {
-                let image = egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
-                let texture = ctx.load_texture(format!("remote-{}", id.value()), image, egui::TextureOptions::LINEAR);
+    /// One thumbnail a worker already decoded (SL-J12 S3): uploaded straight to the GPU without
+    /// touching any decoder on the UI thread, and kept beside the mirror's own catalog so the next
+    /// launch paints it without the wire.
+    fn land_wire_thumbnail(&mut self, ctx: &egui::Context, id: sortlens_core::PhotoId, thumb: &sortlens_thumbs::Thumbnail) {
+        if let Some((key, size)) = self.mirror_grid.remove(&id) {
+            self.keep_mirror_picture(ctx, key, size, thumb);
+            if let Some(texture) = self.mirror_thumbs.texture(key, size) {
                 self.ui.remember_remote_thumb(id.value(), texture);
-                if let Some((key, size)) = self.mirror_grid.remove(&id) {
-                    self.keep_mirror_picture(ctx, key, size, &thumb);
-                }
             }
-            // Bytes this phone cannot read are a cell that says so, not one that waits for a
-            // picture which will not come.
-            Err(_) => {
-                if let Some((key, _)) = self.mirror_grid.remove(&id) {
-                    self.mirror_thumbs.remote_refused(key);
-                }
-            }
+        } else {
+            let image = egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
+            let texture = ctx.load_texture(format!("remote-{}", id.value()), image, egui::TextureOptions::LINEAR);
+            self.ui.remember_remote_thumb(id.value(), texture);
         }
     }
 
@@ -1988,12 +2054,16 @@ impl App {
         while self.link.poll_page().is_some() {
             ctx.request_repaint();
         }
-        self.ask_mirror();
-        // Thumbnails arrive one at a time on the paired wire. Each is decoded by the suite's own
-        // decoder and handed to the shell's bounded texture map; a cell the person never scrolls
-        // to is never asked for, because the screen asks as it paints.
-        while let Some((id, bytes)) = self.link.poll_thumbnail() {
-            self.land_wire_thumbnail(ctx, id, &bytes);
+        // Thumbnails arrive already decoded from the four-worker pipeline (SL-J12 S3). The UI
+        // thread only uploads textures and marks refused cells so they stop asking.
+        while let Some((id, thumb)) = self.link.poll_thumbnail() {
+            self.land_wire_thumbnail(ctx, id, &thumb);
+            ctx.request_repaint();
+        }
+        while let Some(id) = self.link.poll_thumbnail_refusal() {
+            if let Some((key, _)) = self.mirror_grid.remove(&id) {
+                self.mirror_thumbs.remote_refused(key);
+            }
             ctx.request_repaint();
         }
         // The viewer's preview is a read of its own at the detail edge: the shell opens the row it
@@ -2075,6 +2145,9 @@ impl App {
         }
         if self.ui.phone_remote_photo.as_ref().is_some_and(|view| view.loading) || self.link.reading_preview() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.link.thumbnails_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
 }
@@ -2483,6 +2556,29 @@ mod tests {
         );
         assert!(rescan_roots(&mut watch, roots.clone()).is_empty(), "and one pull is one scan of it");
         let _ = std::fs::remove_dir_all(root.parent().expect("the temporary root"));
+    }
+
+    #[test]
+    fn scroll_direction_follows_painted_cell_movement_regardless_of_sort_order() {
+        use super::{detect_scroll_direction, send::ScrollDirection};
+        use sortlens_core::PhotoId;
+
+        let prev = [PhotoId(90), PhotoId(50), PhotoId(12), PhotoId(7)];
+        let down = [PhotoId(50), PhotoId(12), PhotoId(7), PhotoId(3)];
+        let up = [PhotoId(120), PhotoId(90), PhotoId(50), PhotoId(12)];
+        assert_eq!(
+            detect_scroll_direction(&prev, &down, ScrollDirection::Backward),
+            ScrollDirection::Forward
+        );
+        assert_eq!(
+            detect_scroll_direction(&prev, &up, ScrollDirection::Forward),
+            ScrollDirection::Backward
+        );
+        assert_eq!(
+            detect_scroll_direction(&prev, &[PhotoId(999)], ScrollDirection::Backward),
+            ScrollDirection::Backward,
+            "disjoint jump preserves the last known direction"
+        );
     }
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's

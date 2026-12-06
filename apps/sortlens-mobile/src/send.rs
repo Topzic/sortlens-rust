@@ -11,14 +11,14 @@
 //! path ([remove_from_phone]), which re-checks each file before touching it and sends it to the
 //! phone's trash; a file whose bytes moved since it was indexed is refused rather than destroyed.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use sortlens_core::{CollectionId, PhotoId};
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, ClientError, RemotePage, SNAPSHOT_PAGE, SnapshotAnswer, Wire};
+use sortlens_remote::client::{Abort, Client, ClientError, RemotePage, SNAPSHOT_PAGE, SnapshotAnswer, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
@@ -38,6 +38,14 @@ pub const DEVICE: &str = "Sortlens phone";
 /// picture, a write, a send — passes through this one door.
 fn link_wire(addr: String, pin: Option<Pin>) -> Result<Wire, String> {
     Wire::new(addr, pin).map_err(|error| error.to_string())
+}
+
+/// The same wire, armed with a cooperative [`Abort`] handle so a cancelled thumbnail closes its
+/// socket without waiting for the response body (SL-J12 S3).
+fn link_wire_abortable(addr: String, pin: Option<Pin>, abort: Abort) -> Result<Wire, String> {
+    Wire::new(addr, pin)
+        .map(|wire| wire.with_abort(abort))
+        .map_err(|error| error.to_string())
 }
 
 /// Seconds since the Unix epoch, for a cache's stamp. A clock that cannot name the epoch reads
@@ -155,15 +163,362 @@ pub fn wants_preview(size: u32) -> bool {
     size >= sortlens_ui::PREVIEW_TIER_FLOOR
 }
 
-/// One thumbnail read in flight: the id it asked for and the worker's answer slot. It rides the
-/// same paired wire as the page and the send queue, one at a time, so a browse cannot open a
-/// connection per cell.
-struct Atlas {
-    /// The photograph the worker is fetching.
+/// How many thumbnails the phone keeps in flight at once (SL-J12 S3).
+pub const THUMB_IN_FLIGHT: usize = 4;
+
+/// How many queued thumbnail jobs the priority queue holds before evicting the lowest priority.
+const THUMB_QUEUE_CAP: usize = REMOTE_THUMB_CACHE * 2;
+
+/// Which way the grid is moving, used to rank prefetch cells ahead of the viewport before cells
+/// left behind it (SL-J12 S3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollDirection {
+    /// Scrolling down / forward through the grid (or idle).
+    #[default]
+    Forward,
+    /// Scrolling up / backward through the grid.
+    Backward,
+}
+
+/// Per-session counters for the phone's thumbnail pipeline (SL-J12 S3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThumbnailStats {
+    /// Requests satisfied from the in-memory decoded cache without touching the wire.
+    pub cache_hits: u64,
+    /// Requests that missed the in-memory cache and entered the wire pipeline.
+    pub cache_misses: u64,
+    /// Thumbnails decoded on a worker and handed to the UI thread.
+    pub completed: u64,
+    /// Thumbnails refused by the server or undecodable.
+    pub refused: u64,
+    /// Queued jobs dropped before starting because their cell scrolled away.
+    pub cancelled_queued: u64,
+    /// In-flight jobs aborted (socket closed) because their cell scrolled away.
+    pub cancelled_in_flight: u64,
+}
+
+impl ThumbnailStats {
+    /// Total cancelled thumbnail fetches (queued + in-flight).
+    #[must_use]
+    pub const fn cancelled(self) -> u64 {
+        self.cancelled_queued + self.cancelled_in_flight
+    }
+
+    /// Fraction of thumbnail requests answered from cache, in `[0.0, 1.0]`.
+    #[must_use]
+    pub fn cache_hit_rate(self) -> f64 {
+        let total = self.cache_hits + self.cache_misses;
+        if total == 0 { 0.0 } else { self.cache_hits as f64 / total as f64 }
+    }
+}
+
+/// Fetches raw image bytes for `(id, edge)` while honouring cooperative cancellation via `Abort`.
+pub(crate) type ThumbFetch = Arc<dyn Fn(PhotoId, u32, &Abort) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// Decodes raw image bytes into a bounded RGBA thumbnail off the UI thread.
+pub(crate) type ThumbDecode = Arc<dyn Fn(&[u8], u32) -> Result<sortlens_thumbs::Thumbnail, String> + Send + Sync>;
+
+/// Priority ordering key for queued thumbnail jobs: smaller ranks run first.
+///
+/// Visible cells (`prefetch = false`) always preempt prefetch cells (`prefetch = true`).
+/// Within prefetch cells, cells ahead in the scroll direction (`behind = false`) run before cells
+/// behind (`behind = true`), ordered by distance from the viewport and then FIFO sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct JobRank {
+    prefetch: bool,
+    behind: bool,
+    distance: usize,
+    seq: u64,
+}
+
+struct QueuedJob {
     id: PhotoId,
-    /// The bytes it answered, or the sentence the link paints. The id travels inside the error too,
-    /// so a failure is forgotten for that row only rather than for the whole page.
-    answer: Answer,
+    edge: u32,
+    rank: JobRank,
+    generation: u64,
+}
+
+struct InFlightJob {
+    id: PhotoId,
+    generation: u64,
+    abort: Abort,
+    cancelled: bool,
+}
+
+enum ThumbOutcome {
+    Decoded(Arc<sortlens_thumbs::Thumbnail>),
+    Refused(String),
+    Cancelled,
+}
+
+struct CompletedJob {
+    id: PhotoId,
+    outcome: ThumbOutcome,
+}
+
+#[derive(Default)]
+struct QueueState {
+    queued: Vec<QueuedJob>,
+    in_flight: HashMap<u64, InFlightJob>,
+    done: VecDeque<CompletedJob>,
+    generation: u64,
+    next_seq: u64,
+    closed: bool,
+}
+
+struct CancelSummary {
+    ids: Vec<PhotoId>,
+    queued: u64,
+    in_flight: u64,
+}
+
+struct PipelineShared {
+    state: Mutex<QueueState>,
+    wake: Condvar,
+}
+
+/// Bounded worker pool keeping [`THUMB_IN_FLIGHT`] thumbnail transfers active at once, ranked by
+/// visibility and scroll direction, decoding off the UI thread and aborting scrolled-away sockets
+/// before their bytes arrive (SL-J12 S3).
+struct Pipeline {
+    shared: Arc<PipelineShared>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Pipeline {
+    fn spawn(fetch: ThumbFetch, decode: ThumbDecode) -> Self {
+        let shared = Arc::new(PipelineShared {
+            state: Mutex::new(QueueState::default()),
+            wake: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(THUMB_IN_FLIGHT);
+        for slot in 0..THUMB_IN_FLIGHT {
+            let shared_w = Arc::clone(&shared);
+            let fetch_w = Arc::clone(&fetch);
+            let decode_w = Arc::clone(&decode);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("sortlens-thumb-{slot}"))
+                .spawn(move || pipeline_worker(shared_w, fetch_w, decode_w))
+            {
+                workers.push(handle);
+            }
+        }
+        Self { shared, workers }
+    }
+
+    fn enqueue(&self, id: PhotoId, edge: u32, visible: bool, distance: usize, behind: bool) -> bool {
+        let mut state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.in_flight.values().any(|job| job.id == id && !job.cancelled) {
+            return false;
+        }
+        let seq = state.next_seq;
+        state.next_seq = state.next_seq.wrapping_add(1);
+        let rank = JobRank {
+            prefetch: !visible,
+            behind: !visible && behind,
+            distance,
+            seq,
+        };
+        let generation = state.generation;
+        if let Some(existing) = state.queued.iter_mut().find(|job| job.id == id) {
+            if rank < existing.rank {
+                existing.rank = rank;
+            }
+            existing.generation = generation;
+            return false;
+        }
+        if state.queued.len() >= THUMB_QUEUE_CAP
+            && let Some(worst) = worst_queued_index(&state.queued)
+        {
+            if state.queued[worst].rank <= rank {
+                return false;
+            }
+            state.queued.swap_remove(worst);
+        }
+        state.queued.push(QueuedJob {
+            id,
+            edge,
+            rank,
+            generation,
+        });
+        self.shared.wake.notify_one();
+        true
+    }
+
+    fn sync_viewport(&self, visible: &[PhotoId], prefetch: &[PhotoId], direction: ScrollDirection) -> CancelSummary {
+        let mut state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        let visible_pos: HashMap<PhotoId, usize> = visible.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let prefetch_pos: HashMap<PhotoId, usize> = prefetch.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+
+        let mut cancelled_ids = Vec::new();
+        let mut cancelled_queued = 0_u64;
+        let mut kept = Vec::with_capacity(state.queued.len());
+        for mut job in state.queued.drain(..) {
+            if let Some(&pos) = visible_pos.get(&job.id) {
+                let distance = match direction {
+                    ScrollDirection::Forward => pos,
+                    ScrollDirection::Backward => visible.len().saturating_sub(1).saturating_sub(pos),
+                };
+                job.rank.prefetch = false;
+                job.rank.behind = false;
+                job.rank.distance = distance;
+                job.generation = generation;
+                kept.push(job);
+            } else if let Some(&pos) = prefetch_pos.get(&job.id) {
+                job.rank.prefetch = true;
+                job.rank.distance = pos;
+                job.generation = generation;
+                kept.push(job);
+            } else {
+                cancelled_ids.push(job.id);
+                cancelled_queued += 1;
+            }
+        }
+        state.queued = kept;
+
+        let mut to_abort = Vec::new();
+        let mut cancelled_in_flight = 0_u64;
+        for job in state.in_flight.values_mut() {
+            if job.cancelled {
+                continue;
+            }
+            if visible_pos.contains_key(&job.id) || prefetch_pos.contains_key(&job.id) {
+                job.generation = generation;
+            } else {
+                job.cancelled = true;
+                to_abort.push(job.abort.clone());
+                cancelled_ids.push(job.id);
+                cancelled_in_flight += 1;
+            }
+        }
+        drop(state);
+        for abort in to_abort {
+            abort.trip();
+        }
+        CancelSummary {
+            ids: cancelled_ids,
+            queued: cancelled_queued,
+            in_flight: cancelled_in_flight,
+        }
+    }
+
+    fn cancel_all(&self) -> CancelSummary {
+        self.sync_viewport(&[], &[], ScrollDirection::Forward)
+    }
+
+    fn poll(&self) -> Option<CompletedJob> {
+        let mut state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.done.pop_front()
+    }
+
+    fn busy(&self) -> bool {
+        let state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.queued.is_empty() || !state.in_flight.is_empty() || !state.done.is_empty()
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        let to_abort: Vec<Abort> = {
+            let mut state = self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            state.queued.clear();
+            state
+                .in_flight
+                .values_mut()
+                .map(|job| {
+                    job.cancelled = true;
+                    job.abort.clone()
+                })
+                .collect()
+        };
+        for abort in to_abort {
+            abort.trip();
+        }
+        self.shared.wake.notify_all();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn best_queued_index(queued: &[QueuedJob]) -> Option<usize> {
+    queued.iter().enumerate().min_by_key(|(_, job)| job.rank).map(|(idx, _)| idx)
+}
+
+fn worst_queued_index(queued: &[QueuedJob]) -> Option<usize> {
+    queued.iter().enumerate().max_by_key(|(_, job)| job.rank).map(|(idx, _)| idx)
+}
+
+fn pipeline_worker(shared: Arc<PipelineShared>, fetch: ThumbFetch, decode: ThumbDecode) {
+    loop {
+        let (job_key, id, edge, abort) = {
+            let mut state = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some(index) = best_queued_index(&state.queued) {
+                    let job = state.queued.swap_remove(index);
+                    let job_key = state.next_seq;
+                    state.next_seq = state.next_seq.wrapping_add(1);
+                    let abort = Abort::new();
+                    state.in_flight.insert(
+                        job_key,
+                        InFlightJob {
+                            id: job.id,
+                            generation: job.generation,
+                            abort: abort.clone(),
+                            cancelled: false,
+                        },
+                    );
+                    break (job_key, job.id, job.edge, abort);
+                }
+                state = shared.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+
+        let outcome = run_thumbnail_job(&fetch, &decode, id, edge, &abort);
+
+        let mut state = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let was_cancelled = state.in_flight.remove(&job_key).is_none_or(|entry| entry.cancelled);
+        if !was_cancelled && !matches!(outcome, ThumbOutcome::Cancelled) {
+            state.done.push_back(CompletedJob { id, outcome });
+        }
+    }
+}
+
+fn run_thumbnail_job(fetch: &ThumbFetch, decode: &ThumbDecode, id: PhotoId, edge: u32, abort: &Abort) -> ThumbOutcome {
+    if abort.is_tripped() {
+        return ThumbOutcome::Cancelled;
+    }
+    let bytes = match fetch(id, edge, abort) {
+        Ok(_) if abort.is_tripped() => return ThumbOutcome::Cancelled,
+        Ok(bytes) => bytes,
+        Err(_) if abort.is_tripped() => return ThumbOutcome::Cancelled,
+        Err(reason) => return ThumbOutcome::Refused(reason),
+    };
+    match decode(&bytes, edge) {
+        Ok(_) if abort.is_tripped() => ThumbOutcome::Cancelled,
+        Ok(thumb) => ThumbOutcome::Decoded(Arc::new(thumb)),
+        Err(_) if abort.is_tripped() => ThumbOutcome::Cancelled,
+        Err(reason) => ThumbOutcome::Refused(reason),
+    }
+}
+
+fn default_thumb_fetch(addr: String, pin: Option<Pin>, token: String) -> ThumbFetch {
+    Arc::new(move |id, edge, abort| {
+        let wire = link_wire_abortable(addr.clone(), pin, abort.clone())?;
+        Client::paired(token.clone(), wire)
+            .thumbnail(id, edge)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn default_thumb_decode() -> ThumbDecode {
+    Arc::new(|bytes, edge| sortlens_thumbs::decode_image(bytes, edge).map_err(|error| error.to_string()))
 }
 
 /// One row's bytes, or the row and the sentence a failed read leaves. The id travels inside the
@@ -363,17 +718,25 @@ pub struct DesktopLink {
     page_cache: Option<PathBuf>,
     /// A page has been asked for and answered at least once.
     page_read: bool,
-    /// The desktop thumbnails the phone holds, oldest first. Bounded by [`REMOTE_THUMB_CACHE`]:
-    /// the screen decodes them into egui textures of its own and asks the link only for the rows it
-    /// is about to paint.
-    thumbs: VecDeque<(PhotoId, Vec<u8>)>,
-    /// The ids the screen has asked for that are not in `thumbs` yet, in the order it asked.
-    thumb_wanted: VecDeque<PhotoId>,
-    /// Ids the desktop refused, so a broken row is not asked for on every frame. A fresh page or a
-    /// new pairing clears it; the row keeps its name either way.
+    /// The decoded desktop thumbnails the phone holds in memory, oldest first. Bounded by
+    /// [`REMOTE_THUMB_CACHE`]: workers decode off the UI thread at target size and the UI thread
+    /// only uploads textures.
+    thumbs: VecDeque<(PhotoId, Arc<sortlens_thumbs::Thumbnail>)>,
+    /// Ids the desktop refused or that failed to decode, so a broken row is not asked for on
+    /// every frame. A fresh page or a new pairing clears it; cancelled rows never land here.
     thumb_failed: HashSet<PhotoId>,
-    /// The one thumbnail read in flight.
-    atlas: Option<Atlas>,
+    /// Refusals waiting to be handed to the UI host so it marks the cell's stand-in badge.
+    thumb_refused_events: VecDeque<PhotoId>,
+    /// The four-worker priority pipeline for thumbnails (SL-J12 S3), started lazily on first ask.
+    pipeline: Option<Pipeline>,
+    /// Per-session thumbnail cache/cancel/completion counters.
+    thumb_stats: ThumbnailStats,
+    /// Optional test override for the thumbnail wire fetcher.
+    #[cfg(test)]
+    thumb_fetch_override: Option<ThumbFetch>,
+    /// Optional test override for the thumbnail worker decoder.
+    #[cfg(test)]
+    thumb_decode_override: Option<ThumbDecode>,
     /// The one viewer preview read in flight, if there is one.
     focus: Option<Focus>,
     /// The one annotation write in flight, if there is one (M9's first rung).
@@ -433,9 +796,14 @@ impl DesktopLink {
             page_cache: None,
             page_read: false,
             thumbs: VecDeque::new(),
-            thumb_wanted: VecDeque::new(),
             thumb_failed: HashSet::new(),
-            atlas: None,
+            thumb_refused_events: VecDeque::new(),
+            pipeline: None,
+            thumb_stats: ThumbnailStats::default(),
+            #[cfg(test)]
+            thumb_fetch_override: None,
+            #[cfg(test)]
+            thumb_decode_override: None,
             focus: None,
             annotation: None,
             collecting: Vec::new(),
@@ -456,6 +824,27 @@ impl DesktopLink {
     #[must_use]
     pub fn with_pin(mut self, pin: Option<Pin>) -> Self {
         self.pin = pin;
+        self.pipeline = None;
+        self
+    }
+
+    /// Replace the thumbnail pipeline's wire transport in tests so concurrency, cancellation, and
+    /// priority ordering can be asserted deterministically without real network sleeps.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_thumbnail_transport(mut self, fetch: ThumbFetch) -> Self {
+        self.thumb_fetch_override = Some(fetch);
+        self.pipeline = None;
+        self
+    }
+
+    /// Replace the thumbnail pipeline's worker decoder in tests so worker-thread decoding can be
+    /// observed directly.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_thumbnail_decoder(mut self, decode: ThumbDecode) -> Self {
+        self.thumb_decode_override = Some(decode);
+        self.pipeline = None;
         self
     }
 
@@ -592,6 +981,7 @@ impl DesktopLink {
             // fingerprint clears an old pin, so an unpaired-then-paired link is never vouched
             // for by a digest the desktop just did not present.
             self.pin = pin;
+            self.pipeline = None;
             self.last = None;
             // The pairing's own answer is the first thing this phone knows about the computer.
             self.link = LinkState::Reachable;
@@ -1170,6 +1560,7 @@ impl DesktopLink {
         self.link = LinkState::Unpaired;
         self.device.clear();
         self.pin = None;
+        self.pipeline = None;
         self.last = None;
     }
 
@@ -1269,29 +1660,80 @@ impl DesktopLink {
         })
     }
 
-    /// Ask the desktop for one photograph's thumbnail, once per row. The screen calls this for
-    /// every painted cell that has no picture yet; the request is ignored when it is already held,
-    /// already in flight, or already refused, so a frame loop cannot become a request loop.
+    /// Ensure the four-worker thumbnail pipeline is running for the current paired desktop.
+    fn ensure_pipeline(&mut self) -> Option<&Pipeline> {
+        let token = self.token.clone()?;
+        if self.pipeline.is_none() {
+            let addr = format!("{host}:{port}", host = self.host, port = self.port);
+            let pin = self.pin;
+            #[cfg(test)]
+            let fetch = self
+                .thumb_fetch_override
+                .clone()
+                .unwrap_or_else(|| default_thumb_fetch(addr, pin, token));
+            #[cfg(not(test))]
+            let fetch = default_thumb_fetch(addr, pin, token);
+            #[cfg(test)]
+            let decode = self.thumb_decode_override.clone().unwrap_or_else(default_thumb_decode);
+            #[cfg(not(test))]
+            let decode = default_thumb_decode();
+            self.pipeline = Some(Pipeline::spawn(fetch, decode));
+        }
+        self.pipeline.as_ref()
+    }
+
+    /// Ask the desktop for one visible photograph's thumbnail, once per row.
     ///
-    /// Returns whether the ask joined the queue: a host that files the answer by the ask it made
-    /// has to know which of its asks the wire took.
+    /// Returns whether the ask entered the wire pipeline: a row already decoded in memory counts
+    /// as a cache hit and starts no transfer, and a refused or in-flight row is ignored.
     pub fn want_thumbnail(&mut self, id: PhotoId) -> bool {
-        if self.token.is_none()
-            || self.thumbs.iter().any(|(held, _)| *held == id)
-            || self.thumb_failed.contains(&id)
-            || self.thumb_wanted.contains(&id)
-            || self.atlas.as_ref().is_some_and(|atlas| atlas.id == id)
-        {
+        self.want_thumbnail_priority(id, true, 0, false)
+    }
+
+    /// Ask the desktop for one photograph's thumbnail with explicit visibility, distance, and
+    /// scroll-direction priority (SL-J12 S3).
+    pub fn want_thumbnail_priority(&mut self, id: PhotoId, visible: bool, distance: usize, behind: bool) -> bool {
+        if self.token.is_none() || self.thumb_failed.contains(&id) {
             return false;
         }
-        // The queue is bounded too: a person who scrolls far faster than the wire answers leaves
-        // a backlog, not a list that grows with every page they pass.
-        if self.thumb_wanted.len() >= REMOTE_THUMB_CACHE * 2 {
-            self.thumb_wanted.pop_front();
+        if self.thumbs.iter().any(|(held, _)| *held == id) {
+            self.thumb_stats.cache_hits += 1;
+            return false;
         }
-        self.thumb_wanted.push_back(id);
-        self.start_next_thumbnail();
-        true
+        let Some(pipeline) = self.ensure_pipeline() else {
+            return false;
+        };
+        let accepted = pipeline.enqueue(id, REMOTE_THUMB_EDGE, visible, distance, behind);
+        if accepted {
+            self.thumb_stats.cache_misses += 1;
+        }
+        accepted
+    }
+
+    /// Update the active grid viewport and scroll direction, re-ranking queued jobs and cancelling
+    /// any queued or in-flight thumbnail outside `visible ∪ prefetch` (SL-J12 S3).
+    ///
+    /// Returns the ids cancelled so the host can drop its pending bookkeeping for those rows.
+    pub fn set_thumbnail_viewport(&mut self, visible: &[PhotoId], prefetch: &[PhotoId], direction: ScrollDirection) -> Vec<PhotoId> {
+        let Some(pipeline) = self.pipeline.as_ref() else {
+            return Vec::new();
+        };
+        let summary = pipeline.sync_viewport(visible, prefetch, direction);
+        self.thumb_stats.cancelled_queued += summary.queued;
+        self.thumb_stats.cancelled_in_flight += summary.in_flight;
+        summary.ids
+    }
+
+    /// Cancel every queued and in-flight thumbnail transfer (e.g. when leaving the computer's
+    /// library). Cancelled rows are not recorded as refusals.
+    pub fn cancel_all_thumbnails(&mut self) -> Vec<PhotoId> {
+        let Some(pipeline) = self.pipeline.as_ref() else {
+            return Vec::new();
+        };
+        let summary = pipeline.cancel_all();
+        self.thumb_stats.cancelled_queued += summary.queued;
+        self.thumb_stats.cancelled_in_flight += summary.in_flight;
+        summary.ids
     }
 
     /// Whether the desktop refused this picture, so a host can drop what it held for it.
@@ -1300,71 +1742,54 @@ impl DesktopLink {
         self.thumb_failed.contains(&id)
     }
 
-    /// Start the oldest wanted thumbnail if nothing is in flight. One at a time on the paired
-    /// wire: the desktop serves the phone, and a cell that arrives a moment later is better than
-    /// a screen that opened twenty connections at once.
-    fn start_next_thumbnail(&mut self) {
-        if self.atlas.is_some() {
-            return;
-        }
-        let Some(token) = self.token.clone() else { return };
-        let Some(id) = self.thumb_wanted.pop_front() else { return };
-        if self.thumbs.iter().any(|(held, _)| *held == id) {
-            self.start_next_thumbnail();
-            return;
-        }
-        let addr = format!("{host}:{port}", host = self.host, port = self.port);
-        let pin = self.pin;
-        let answer: Answer = Arc::new(Mutex::new(None));
-        let worker = Arc::clone(&answer);
-        let spawned = std::thread::Builder::new().name("sortlens-thumb".into()).spawn(move || {
-            let result = match link_wire(addr, pin) {
-                Ok(wire) => Client::paired(token, wire)
-                    .thumbnail(id, REMOTE_THUMB_EDGE)
-                    .map(|bytes| (id, bytes))
-                    .map_err(|error| (id, error.to_string())),
-                Err(sentence) => Err((id, sentence)),
-            };
-            if let Ok(mut slot) = worker.lock() {
-                *slot = Some(result);
-            }
-        });
-        if let Err(error) = spawned
-            && let Ok(mut slot) = answer.lock()
-        {
-            *slot = Some(Err((id, error.to_string())));
-        }
-        self.atlas = Some(Atlas { id, answer });
+    /// Whether any thumbnail transfer is currently queued, in flight, or waiting to be polled.
+    #[must_use]
+    pub fn thumbnails_busy(&self) -> bool {
+        self.pipeline.as_ref().is_some_and(Pipeline::busy)
     }
 
-    /// Take a landed thumbnail, if this frame had one, and start the next wanted one. The cache is
-    /// bounded: the oldest picture goes before a new one is kept, so a browse cannot grow the
-    /// phone's memory with the desktop's whole library.
-    pub fn poll_thumbnail(&mut self) -> Option<(PhotoId, Vec<u8>)> {
-        let atlas = self.atlas.as_ref()?;
-        let answer = atlas.answer.lock().ok()?.take()?;
-        self.atlas = None;
-        let landed = match answer {
-            Ok((id, bytes)) => {
-                self.thumbs.push_back((id, bytes));
-                while self.thumbs.len() > REMOTE_THUMB_CACHE {
-                    self.thumbs.pop_front();
+    /// Session counters for thumbnail cache hits, misses, completions, refusals, and cancels.
+    #[must_use]
+    pub fn thumbnail_stats(&self) -> ThumbnailStats {
+        self.thumb_stats
+    }
+
+    /// Record a cache hit satisfied directly from the link's in-memory decoded cache.
+    pub fn record_thumbnail_cache_hit(&mut self) {
+        self.thumb_stats.cache_hits += 1;
+    }
+
+    /// Take one decoded thumbnail that finished on a worker thread, if any.
+    ///
+    /// The decoded cache is bounded at [`REMOTE_THUMB_CACHE`]: the oldest decoded picture is
+    /// evicted before a new one is kept. Refusals encountered while draining are recorded in
+    /// `thumb_failed` and queued for [`DesktopLink::poll_thumbnail_refusal`].
+    pub fn poll_thumbnail(&mut self) -> Option<(PhotoId, Arc<sortlens_thumbs::Thumbnail>)> {
+        loop {
+            let done = self.pipeline.as_ref()?.poll()?;
+            match done.outcome {
+                ThumbOutcome::Decoded(thumb) => {
+                    self.thumb_stats.completed += 1;
+                    self.thumbs.push_back((done.id, Arc::clone(&thumb)));
+                    while self.thumbs.len() > REMOTE_THUMB_CACHE {
+                        self.thumbs.pop_front();
+                    }
+                    return Some((done.id, thumb));
                 }
-                Some(id)
+                ThumbOutcome::Refused(_reason) => {
+                    self.thumb_stats.refused += 1;
+                    self.thumb_failed.insert(done.id);
+                    self.thumb_refused_events.push_back(done.id);
+                }
+                ThumbOutcome::Cancelled => {}
             }
-            Err((id, _reason)) => {
-                // A refused row is remembered as refused so the screen does not ask again for a
-                // picture the desktop will not give. The cell keeps its name.
-                self.thumb_failed.insert(id);
-                None
-            }
-        };
-        self.start_next_thumbnail();
-        let id = landed?;
-        self.thumbs
-            .iter()
-            .find(|(held, _)| *held == id)
-            .map(|(held, bytes)| (*held, bytes.clone()))
+        }
+    }
+
+    /// Take one thumbnail id that the desktop refused or could not decode, so the host can mark
+    /// its cell's stand-in badge without retrying every frame.
+    pub fn poll_thumbnail_refusal(&mut self) -> Option<PhotoId> {
+        self.thumb_refused_events.pop_front()
     }
 
     /// Ask the desktop for the photograph the viewer has open at [`PREVIEW_EDGE`]. One read at a
@@ -2168,10 +2593,10 @@ impl DesktopLink {
     pub fn writing_annotation(&self) -> bool {
         self.annotation.is_some()
     }
-    /// One held thumbnail's bytes, for a host that keeps its own decoded copy.
+    /// One held decoded thumbnail, for a host that uploads textures straight to the GPU.
     #[must_use]
-    pub fn thumbnail(&self, id: PhotoId) -> Option<&[u8]> {
-        self.thumbs.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
+    pub fn thumbnail(&self, id: PhotoId) -> Option<&Arc<sortlens_thumbs::Thumbnail>> {
+        self.thumbs.iter().find(|(held, _)| *held == id).map(|(_, thumb)| thumb)
     }
 
     /// How many thumbnails the link holds, for the test that the cache is bounded.
@@ -2189,9 +2614,9 @@ impl DesktopLink {
         self.page_read = false;
         self.page_query = None;
         self.thumbs.clear();
-        self.thumb_wanted.clear();
         self.thumb_failed.clear();
-        self.atlas = None;
+        self.thumb_refused_events.clear();
+        self.pipeline = None;
         self.focus = None;
         self.annotation = None;
     }
@@ -3683,12 +4108,9 @@ mod tests {
                 let head = String::from_utf8_lossy(&head);
                 let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 let id = path.split('/').nth(2).and_then(|id| id.parse::<u64>().ok()).unwrap_or(0);
-                // The wire's thumbnail route hands back PNG bytes untouched, so the fake desktop
-                // answers with a PNG signature and a body that names the row it belongs to.
-                let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
-                body.extend_from_slice(format!("id-{id}").as_bytes());
+                let body = tiny_webp(id as u8);
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\n\r\n",
                     body.len()
                 );
                 stream.write_all(head.as_bytes()).expect("the answer head");
@@ -3701,24 +4123,25 @@ mod tests {
             link.want_thumbnail(id);
             let mut got = None;
             for _ in 0..20_000 {
-                if let Some((answered, bytes)) = link.poll_thumbnail() {
+                if let Some((answered, thumb)) = link.poll_thumbnail() {
                     assert_eq!(answered, id, "the answer is the row that asked");
-                    got = Some(bytes);
+                    got = Some(thumb);
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
-            expected.extend_from_slice(format!("id-{round}").as_bytes());
-            assert_eq!(got, Some(expected));
+            let thumb = got.expect("the worker decoded the thumbnail");
+            assert!(thumb.is_consistent());
+            assert_eq!((thumb.width, thumb.height), (4, 4));
         }
         server.join().expect("the fake desktop finishes");
         assert_eq!(link.thumbs_held(), REMOTE_THUMB_CACHE, "the cache drops the oldest");
         assert!(link.thumbnail(PhotoId(0)).is_none(), "the first picture went first");
         assert!(link.thumbnail(PhotoId(wanted as u64 - 1)).is_some(), "the newest is still here");
         // Asking again for a held picture starts no worker: the answer is already on the phone.
-        link.want_thumbnail(PhotoId(wanted as u64 - 1));
+        assert!(!link.want_thumbnail(PhotoId(wanted as u64 - 1)));
         assert!(link.poll_thumbnail().is_none(), "a held row asks the desktop for nothing");
+        assert_eq!(link.thumbnail_stats().cache_hits, 1, "the held hit is counted");
     }
 
     /// The phone reads a desktop photograph at the viewer's edge, not the grid's: one read on
@@ -4874,5 +5297,464 @@ mod tests {
         let engine = Engine::open(&library).expect("the phone's library opens");
         let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, 10);
         assert_eq!(page.photos.len(), 1, "the copied photograph is the library's: {page:?}");
+    }
+
+    /// Encode a tiny valid 4x4 WebP thumbnail tagged by `seed` in the red channel so worker-side
+    /// decoding succeeds cleanly and fast in pipeline tests.
+    fn tiny_webp(seed: u8) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            rgba.extend_from_slice(&[seed, 96, 180, 255]);
+        }
+        let thumb = sortlens_thumbs::Thumbnail { width: 4, height: 4, rgba };
+        sortlens_thumbs::derived::encode(sortlens_thumbs::derived::Tier::Grid, &thumb).expect("encode 4x4 webp")
+    }
+
+    /// Four workers keep four thumbnails in flight at once: a blocking fake transport holds every
+    /// answer until released, and four requests start before a single one lands.
+    #[test]
+    fn four_thumbnails_are_in_flight_at_once() {
+        use std::sync::Condvar;
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Gate {
+            started: Vec<PhotoId>,
+            in_flight: usize,
+            max_in_flight: usize,
+            released: bool,
+        }
+
+        let gate = Arc::new((Mutex::new(Gate::default()), Arc::new(Condvar::new())));
+        let gate_worker = Arc::clone(&gate);
+        let transport: ThumbFetch = Arc::new(move |id, _edge, abort| {
+            abort.notify_on_trip(Arc::clone(&gate_worker.1));
+            let mut state = gate_worker.0.lock().expect("gate lock");
+            state.started.push(id);
+            state.in_flight += 1;
+            state.max_in_flight = state.max_in_flight.max(state.in_flight);
+            gate_worker.1.notify_all();
+            while !state.released && !abort.is_tripped() {
+                state = gate_worker.1.wait(state).expect("gate wait");
+            }
+            state.in_flight -= 1;
+            gate_worker.1.notify_all();
+            if abort.is_tripped() {
+                return Err("cancelled".to_owned());
+            }
+            Ok(tiny_webp(id.value() as u8))
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-pipe", DEVICE).with_thumbnail_transport(transport);
+        for i in 1..=6_u64 {
+            assert!(link.want_thumbnail(PhotoId(i)), "each distinct cell enters the queue");
+        }
+
+        // Wait until all 4 worker slots are simultaneously occupied.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            while state.in_flight < THUMB_IN_FLIGHT && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait for 4 in flight");
+                state = next;
+            }
+            assert_eq!(state.in_flight, THUMB_IN_FLIGHT, "four thumbnails are in flight at once");
+            assert_eq!(state.started.len(), THUMB_IN_FLIGHT, "no fifth request starts while four are busy");
+        }
+        assert!(link.poll_thumbnail().is_none(), "none have landed while the gate is closed");
+
+        // Release the gate and collect all six decoded thumbnails.
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            state.released = true;
+            gate.1.notify_all();
+        }
+        let mut landed = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while landed.len() < 6 && Instant::now() < deadline {
+            if let Some((id, thumb)) = link.poll_thumbnail() {
+                assert!(thumb.is_consistent());
+                assert_eq!((thumb.width, thumb.height), (4, 4));
+                landed.push(id);
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(landed.len(), 6, "all six thumbnails land once released");
+        assert_eq!(gate.0.lock().expect("gate").max_in_flight, THUMB_IN_FLIGHT);
+    }
+
+    /// A cell that scrolls out of the viewport is dropped before it starts (if queued) or has its
+    /// in-flight transfer aborted/socket closed before bytes arrive — counted as cancelled, never
+    /// recorded as a desktop refusal.
+    #[test]
+    fn a_cell_that_scrolls_away_is_cancelled_before_its_bytes_arrive() {
+        use std::io::Read as _;
+        use std::sync::Condvar;
+        use std::time::{Duration, Instant};
+
+        // Part 1: fake transport holding 4 in flight + 2 queued, then viewport scrolls away.
+        #[derive(Default)]
+        struct Gate {
+            started: Vec<PhotoId>,
+            aborted: Vec<PhotoId>,
+            in_flight: usize,
+            release_from: u64,
+        }
+        let gate = Arc::new((
+            Mutex::new(Gate {
+                release_from: 10,
+                ..Gate::default()
+            }),
+            Arc::new(Condvar::new()),
+        ));
+        let gate_worker = Arc::clone(&gate);
+        let transport: ThumbFetch = Arc::new(move |id, _edge, abort| {
+            abort.notify_on_trip(Arc::clone(&gate_worker.1));
+            let mut state = gate_worker.0.lock().expect("gate lock");
+            state.started.push(id);
+            state.in_flight += 1;
+            gate_worker.1.notify_all();
+            while id.value() < state.release_from && !abort.is_tripped() {
+                state = gate_worker.1.wait(state).expect("gate wait");
+            }
+            let cancelled = abort.is_tripped();
+            if cancelled {
+                state.aborted.push(id);
+            }
+            state.in_flight -= 1;
+            gate_worker.1.notify_all();
+            if cancelled {
+                return Err("cancelled".to_owned());
+            }
+            Ok(tiny_webp(id.value() as u8))
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-cancel", DEVICE).with_thumbnail_transport(transport);
+        for i in 1..=6_u64 {
+            link.want_thumbnail(PhotoId(i));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            while state.in_flight < THUMB_IN_FLIGHT && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait");
+                state = next;
+            }
+            assert_eq!(state.in_flight, THUMB_IN_FLIGHT);
+        }
+
+        // Scroll away to cells 10..=13 before any bytes for 1..=6 arrive.
+        let new_visible = [PhotoId(10), PhotoId(11), PhotoId(12), PhotoId(13)];
+        let cancelled = link.set_thumbnail_viewport(&new_visible, &[], ScrollDirection::Forward);
+        assert_eq!(cancelled.len(), 6, "all 4 in-flight and 2 queued cells are cancelled");
+
+        // Wait for the aborted workers to unwind without ever releasing bytes for 1..=6.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            while state.aborted.len() < THUMB_IN_FLIGHT && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait abort");
+                state = next;
+            }
+            assert_eq!(
+                state.aborted.len(),
+                THUMB_IN_FLIGHT,
+                "all 4 in-flight requests aborted before bytes arrived"
+            );
+            assert!(
+                !state.started.contains(&PhotoId(5)) && !state.started.contains(&PhotoId(6)),
+                "queued cells 5 and 6 were dropped before ever starting: {:?}",
+                state.started
+            );
+        }
+
+        let stats = link.thumbnail_stats();
+        assert_eq!(stats.cancelled_queued, 2, "two queued jobs dropped");
+        assert_eq!(stats.cancelled_in_flight, 4, "four in-flight jobs aborted");
+        assert_eq!(stats.cancelled(), 6, "total cancel counter tracks both");
+        for i in 1..=6_u64 {
+            assert!(!link.thumbnail_refused(PhotoId(i)), "a cancelled cell is never cached as a refusal");
+        }
+        assert!(link.poll_thumbnail().is_none(), "cancelled jobs produce no landed thumbnails");
+        assert!(link.poll_thumbnail_refusal().is_none(), "cancelled jobs produce no refusal events");
+
+        // The new visible cells still flow smoothly through the same freed workers.
+        for id in new_visible {
+            assert!(link.want_thumbnail(id));
+        }
+        let mut landed = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while landed.len() < new_visible.len() && Instant::now() < deadline {
+            if let Some((id, _)) = link.poll_thumbnail() {
+                landed.push(id);
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(landed.len(), 4, "visible cells land cleanly after cancellation");
+
+        // Part 2: real TCP socket whose server stalls before sending any body is closed promptly.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stall server");
+        let addr = listener.local_addr().expect("local addr");
+        let accepted = Arc::new((Mutex::new(false), Condvar::new()));
+        let accepted_server = Arc::clone(&accepted);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            {
+                let mut flag = accepted_server.0.lock().expect("flag");
+                *flag = true;
+                accepted_server.1.notify_all();
+            }
+            // Wait for the client to close its socket (EOF) without sending any response body.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut probe = [0u8; 16];
+            let _ = stream.read(&mut probe);
+        });
+
+        let mut real_link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-stall", DEVICE);
+        assert!(real_link.want_thumbnail(PhotoId(1)));
+        {
+            let mut flag = accepted.0.lock().expect("flag");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !*flag && Instant::now() < deadline {
+                let (next, _) = accepted.1.wait_timeout(flag, Duration::from_millis(50)).expect("wait accept");
+                flag = next;
+            }
+            assert!(*flag, "real socket request reached the stalling server");
+        }
+        let started_cancel = Instant::now();
+        let real_cancelled = real_link.set_thumbnail_viewport(&[PhotoId(99)], &[], ScrollDirection::Forward);
+        assert_eq!(real_cancelled, vec![PhotoId(1)]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while real_link.thumbnails_busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !real_link.thumbnails_busy(),
+            "closing the socket unblocks the worker promptly without waiting for a body (elapsed {:?})",
+            started_cancel.elapsed()
+        );
+        assert!(real_link.poll_thumbnail().is_none());
+        assert!(!real_link.thumbnail_refused(PhotoId(1)));
+        server.join().expect("stall server exits once client closes socket");
+    }
+
+    /// Visible cells are pulled from the priority queue ahead of prefetch cells, and prefetch
+    /// cells ahead in the scroll direction run before prefetch cells behind the viewport.
+    #[test]
+    fn the_visible_cells_are_asked_before_the_prefetch_window() {
+        use std::sync::Condvar;
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Gate {
+            started: Vec<PhotoId>,
+            in_flight: usize,
+            released: HashSet<PhotoId>,
+            release_all: bool,
+        }
+        let gate = Arc::new((Mutex::new(Gate::default()), Arc::new(Condvar::new())));
+        let gate_worker = Arc::clone(&gate);
+        let transport: ThumbFetch = Arc::new(move |id, _edge, abort| {
+            abort.notify_on_trip(Arc::clone(&gate_worker.1));
+            let mut state = gate_worker.0.lock().expect("gate lock");
+            state.started.push(id);
+            state.in_flight += 1;
+            gate_worker.1.notify_all();
+            while !state.release_all && !state.released.contains(&id) && !abort.is_tripped() {
+                state = gate_worker.1.wait(state).expect("gate wait");
+            }
+            state.in_flight -= 1;
+            gate_worker.1.notify_all();
+            if abort.is_tripped() {
+                return Err("cancelled".to_owned());
+            }
+            Ok(tiny_webp(id.value() as u8))
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-prio", DEVICE).with_thumbnail_transport(transport);
+        // Occupy all 4 workers with blocker jobs 1..=4.
+        for i in 1..=4_u64 {
+            assert!(link.want_thumbnail(PhotoId(i)));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            while state.in_flight < THUMB_IN_FLIGHT && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait");
+                state = next;
+            }
+            assert_eq!(state.in_flight, THUMB_IN_FLIGHT);
+        }
+
+        // Queue prefetch cells FIRST (behind, then ahead), and visible cells LAST.
+        assert!(link.want_thumbnail_priority(PhotoId(300), false, 1, true));
+        assert!(link.want_thumbnail_priority(PhotoId(201), false, 2, false));
+        assert!(link.want_thumbnail_priority(PhotoId(200), false, 1, false));
+        assert!(link.want_thumbnail_priority(PhotoId(20), true, 0, false));
+        assert!(link.want_thumbnail_priority(PhotoId(21), true, 1, false));
+        assert!(link.want_thumbnail_priority(PhotoId(22), true, 2, false));
+        assert!(link.want_thumbnail_priority(PhotoId(23), true, 3, false));
+
+        // Release only the 4 blockers; the next 4 jobs that start MUST be the 4 visible cells.
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            for i in 1..=4_u64 {
+                state.released.insert(PhotoId(i));
+            }
+            gate.1.notify_all();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            while state.started.len() < 8 && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait visible");
+                state = next;
+            }
+            let next_four: HashSet<PhotoId> = state.started[4..8].iter().copied().collect();
+            let expected_visible: HashSet<PhotoId> = [PhotoId(20), PhotoId(21), PhotoId(22), PhotoId(23)].into_iter().collect();
+            assert_eq!(
+                next_four, expected_visible,
+                "all four visible cells start strictly before any prefetch cell: {:?}",
+                state.started
+            );
+        }
+
+        // Free one worker slot at a time so the dequeue order of prefetch cells is observed
+        // deterministically: ahead distance 1 (200), then ahead distance 2 (201), then behind (300).
+        for (release_id, expected_next, expected_len, label) in [
+            (PhotoId(20), PhotoId(200), 9, "closest prefetch ahead in scroll direction"),
+            (PhotoId(21), PhotoId(201), 10, "farther prefetch ahead in scroll direction"),
+            (PhotoId(22), PhotoId(300), 11, "prefetch behind the viewport runs last"),
+        ] {
+            let mut state = gate.0.lock().expect("gate lock");
+            state.released.insert(release_id);
+            gate.1.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while state.started.len() < expected_len && Instant::now() < deadline {
+                let (next, _) = gate.1.wait_timeout(state, Duration::from_millis(50)).expect("wait prefetch");
+                state = next;
+            }
+            assert_eq!(
+                state.started.get(expected_len - 1).copied(),
+                Some(expected_next),
+                "{label}: {:?}",
+                state.started
+            );
+        }
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            state.release_all = true;
+            gate.1.notify_all();
+        }
+    }
+
+    /// Decoding happens once on a worker thread (never on the UI thread), and the UI thread paints
+    /// the returned `Thumbnail` straight through `Thumbnails::put_remote` without re-decoding.
+    #[test]
+    fn a_thumbnail_decoded_on_a_worker_is_painted_without_re_decoding_on_the_ui_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let ui_thread = std::thread::current().id();
+        let decode_calls = Arc::new(AtomicUsize::new(0));
+        let decode_threads = Arc::new(Mutex::new(Vec::<std::thread::ThreadId>::new()));
+
+        let transport: ThumbFetch = Arc::new(|id, _edge, _abort| Ok(tiny_webp(id.value() as u8)));
+        let calls_hook = Arc::clone(&decode_calls);
+        let threads_hook = Arc::clone(&decode_threads);
+        let decoder: ThumbDecode = Arc::new(move |bytes, edge| {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            threads_hook.lock().expect("threads").push(std::thread::current().id());
+            sortlens_thumbs::decode_image(bytes, edge).map_err(|error| error.to_string())
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-decode", DEVICE)
+            .with_thumbnail_transport(transport)
+            .with_thumbnail_decoder(decoder);
+        assert!(link.want_thumbnail(PhotoId(7)));
+
+        let mut landed = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(pair) = link.poll_thumbnail() {
+                landed = Some(pair);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (id, thumb) = landed.expect("the worker delivers a decoded thumbnail");
+        assert_eq!(id, PhotoId(7));
+        assert!(thumb.is_consistent());
+        assert_eq!(decode_calls.load(Ordering::SeqCst), 1, "decoded exactly once");
+        {
+            let threads = decode_threads.lock().expect("threads");
+            assert_eq!(threads.len(), 1);
+            assert_ne!(threads[0], ui_thread, "decoding ran on a worker thread, never on the UI thread");
+        }
+
+        // Paint on the UI thread via `Thumbnails::put_remote`: zero decoding occurs on the UI thread.
+        let dir = std::env::temp_dir().join(format!("sortlens-mobile-ui-nodecode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut mirror_thumbs = sortlens_ui::Thumbnails::remote(dir.join("cache"), PREVIEW_EDGE);
+        let photo = sortlens_engine::Photo {
+            id: PhotoId(7),
+            root: "/nowhere/the-computer".to_owned(),
+            rel: "IMG_0007.jpg".to_owned(),
+            name: "IMG_0007.jpg".to_owned(),
+            size: 1024,
+            modified: None,
+            kind: sortlens_engine::MediaKind::Image,
+            key: 777,
+            rating: 0,
+            flag: sortlens_engine::Flag::None,
+            label: None,
+            missing: false,
+            duration_ms: None,
+            fps: None,
+            video_codec: None,
+            width: 4,
+            height: 4,
+            captured: None,
+            camera: String::new(),
+            lens: String::new(),
+            iso: None,
+            aperture: None,
+            shutter: None,
+            focal: None,
+            tags: Vec::new(),
+            tag_sources: std::collections::BTreeMap::new(),
+            dismissed_suggestions: std::collections::BTreeSet::new(),
+            edited: false,
+            retry: false,
+            sharpness: None,
+            location: None,
+            rev: 0,
+            added: None,
+        };
+        assert!(
+            mirror_thumbs.put_remote(&ctx, photo.key, sortlens_ui::thumbs::GRID_SIZE, &thumb),
+            "UI thread uploads the worker-decoded thumbnail directly"
+        );
+        assert!(
+            mirror_thumbs.get(&ctx, &photo, sortlens_ui::thumbs::GRID_SIZE).is_some(),
+            "the painted texture is resident on the UI thread"
+        );
+        assert_eq!(
+            decode_calls.load(Ordering::SeqCst),
+            1,
+            "painting on the UI thread did not re-decode"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

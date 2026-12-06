@@ -90,7 +90,8 @@ pub fn blur_tier(resident: &[(u64, u32)], key: u64, wanted: u32) -> Option<u32> 
 /// One picture a cell asked a remote library for and the answer has not arrived yet.
 ///
 /// The host carries it over its own wire: `id` says which photograph in that library, `key` says
-/// which catalogue key its tier is kept under, and `size` says how large the cell painted it.
+/// which catalogue key its tier is kept under, `size` says how large the cell painted it, and
+/// `visible` distinguishes a cell painted on screen from a prefetch ahead of the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteWant {
     /// The photograph in the remote library.
@@ -99,6 +100,8 @@ pub struct RemoteWant {
     pub key: u64,
     /// The tier the cell asked for.
     pub size: u32,
+    /// Whether the cell was painted on screen (`true`) or prefetched (`false`).
+    pub visible: bool,
 }
 
 /// Decoded thumbnails, keyed by content and size.
@@ -114,6 +117,8 @@ pub struct Thumbnails {
     remote_max: u32,
     /// The cells asked for that have not been answered yet, oldest first.
     wanted: VecDeque<RemoteWant>,
+    /// Remote grid cells painted during the current frame, in painted order (SL-J12 S3).
+    frame_visible: Vec<PhotoId>,
     textures: HashMap<(u64, u32), TextureHandle>,
     /// Oldest first, so the front is the texture to drop when the cache is full.
     order: VecDeque<(u64, u32)>,
@@ -123,9 +128,10 @@ pub struct Thumbnails {
     budget: usize,
     failed: HashMap<u64, String>,
     histograms: HashMap<u64, sortlens_thumbs::Histogram>,
-    /// The tiers asked for from the mirror's folder, with the photograph the wire names them by,
-    /// so a kept copy that no longer reads can become a wire ask instead of a badge.
-    read_back: HashMap<(u64, u32), PhotoId>,
+    /// The tiers asked for from the mirror's folder, with the photograph the wire names them by
+    /// and whether the cell was on screen, so a kept copy that no longer reads can become a wire
+    /// ask instead of a badge.
+    read_back: HashMap<(u64, u32), (PhotoId, bool)>,
 }
 
 impl Thumbnails {
@@ -138,6 +144,7 @@ impl Thumbnails {
             remote: false,
             remote_max: u32::MAX,
             wanted: VecDeque::new(),
+            frame_visible: Vec::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
@@ -183,6 +190,7 @@ impl Thumbnails {
             remote: false,
             remote_max: u32::MAX,
             wanted: VecDeque::new(),
+            frame_visible: Vec::new(),
             textures: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
@@ -213,10 +221,43 @@ impl Thumbnails {
         &self.cache
     }
 
-    /// Take the oldest cells the remote library has not answered, at most `max` of them.
+    /// Take the cells the remote library has not answered, visible cells first and then prefetch
+    /// cells, at most `max` of them.
     pub fn take_remote_wants(&mut self, max: usize) -> Vec<RemoteWant> {
-        let take = max.min(self.wanted.len());
-        self.wanted.drain(..take).collect()
+        let mut taken = Vec::with_capacity(max.min(self.wanted.len()));
+        let mut remaining = VecDeque::with_capacity(self.wanted.len());
+        let mut deferred = VecDeque::new();
+        for want in self.wanted.drain(..) {
+            if want.visible && taken.len() < max {
+                taken.push(want);
+            } else if want.visible {
+                remaining.push_back(want);
+            } else {
+                deferred.push_back(want);
+            }
+        }
+        for want in deferred {
+            if taken.len() < max {
+                taken.push(want);
+            } else {
+                remaining.push_back(want);
+            }
+        }
+        self.wanted = remaining;
+        taken
+    }
+
+    /// Take the remote grid cells painted during the last frame, in painted order, clearing the
+    /// list for the frame that follows (SL-J12 S3).
+    pub fn take_visible_remote(&mut self) -> Vec<PhotoId> {
+        std::mem::take(&mut self.frame_visible)
+    }
+
+    /// Look up a resident texture handle by content key and requested tier, if already uploaded.
+    #[must_use]
+    pub fn texture(&self, key: u64, size: u32) -> Option<TextureHandle> {
+        let size = self.tier(size);
+        self.textures.get(&(key, size)).cloned()
     }
 
     /// Keep the picture a remote library sent: painted on the next frame, and in the folder for the
@@ -257,6 +298,7 @@ impl Thumbnails {
         self.order.clear();
         self.bytes = 0;
         self.histograms.clear();
+        self.frame_visible.clear();
     }
 
     /// How much decode work is waiting, and how much was refused, for the activity stack and for tests.
@@ -277,6 +319,9 @@ impl Thumbnails {
     /// The texture for a photo at a given size, requesting it if needed.
     pub fn get(&mut self, ctx: &egui::Context, photo: &Photo, size: u32) -> Option<&TextureHandle> {
         let size = self.tier(size);
+        if self.remote && size < PREVIEW_SIZE && !self.frame_visible.contains(&photo.id) {
+            self.frame_visible.push(photo.id);
+        }
         let key = (photo.key, size);
         if self.textures.contains_key(&key) {
             return self.textures.get(&key);
@@ -291,8 +336,8 @@ impl Thumbnails {
                 } else {
                     Urgency::OnScreen
                 };
-                if !self.read_kept(photo, size, urgency) {
-                    self.want(photo, size);
+                if !self.read_kept(photo, size, urgency, true) {
+                    self.want(photo, size, true);
                 }
                 ctx.request_repaint();
                 return None;
@@ -338,33 +383,49 @@ impl Thumbnails {
     /// on the frame and a file read on a worker: the launch after a sync paints what the last one
     /// paid for instead of asking the computer for it again. Answers whether the folder held the
     /// tier; `false` leaves the wire as the only place the picture can come from.
-    fn read_kept(&mut self, photo: &Photo, size: u32, urgency: Urgency) -> bool {
+    fn read_kept(&mut self, photo: &Photo, size: u32, urgency: Urgency, visible: bool) -> bool {
         let path = self.cache.path(photo.key, size);
         if !path.is_file() {
             return false;
         }
         if self.service.request_with(photo.key, path, size, urgency) {
-            self.read_back.insert((photo.key, size), photo.id);
+            self.read_back.insert((photo.key, size), (photo.id, visible));
         }
         true
     }
 
-    /// Remember one painted cell's ask for a remote library, once.
-    fn want(&mut self, photo: &Photo, size: u32) {
-        self.want_id(photo.id, photo.key, size);
+    /// Remember one painted or prefetched cell's ask for a remote library, once.
+    fn want(&mut self, photo: &Photo, size: u32, visible: bool) {
+        self.want_id(photo.id, photo.key, size, visible);
     }
 
     /// The same, for a photograph the shell knows by id: a read from the mirror's folder that failed
     /// remembers the id so the wire can still be asked for it on the next frame.
-    fn want_id(&mut self, id: PhotoId, key: u64, size: u32) {
-        let want = RemoteWant { id, key, size };
-        if self.wanted.contains(&want) {
+    fn want_id(&mut self, id: PhotoId, key: u64, size: u32, visible: bool) {
+        if let Some(pos) = self
+            .wanted
+            .iter()
+            .position(|want| want.id == id && want.key == key && want.size == size)
+        {
+            if visible && !self.wanted[pos].visible {
+                self.wanted.remove(pos);
+                self.wanted.push_back(RemoteWant {
+                    id,
+                    key,
+                    size,
+                    visible: true,
+                });
+            }
             return;
         }
         if self.wanted.len() >= REMOTE_WANTED {
-            self.wanted.pop_front();
+            if let Some(index) = self.wanted.iter().position(|want| !want.visible) {
+                self.wanted.remove(index);
+            } else {
+                self.wanted.pop_front();
+            }
         }
-        self.wanted.push_back(want);
+        self.wanted.push_back(RemoteWant { id, key, size, visible });
     }
 
     /// Ask for a thumbnail that is not on screen yet, at the "nearly visible" urgency.
@@ -380,8 +441,8 @@ impl Thumbnails {
         if self.remote {
             // Nearly visible on the other machine too: a kept copy is decoded by a worker, and only
             // a tier the folder does not hold joins the bounded queue the host carries over the wire.
-            if !self.read_kept(photo, size, Urgency::Nearby) {
-                self.want(photo, size);
+            if !self.read_kept(photo, size, Urgency::Nearby, false) {
+                self.want(photo, size, false);
             }
             return;
         }
@@ -452,12 +513,12 @@ impl Thumbnails {
         for item in loaded {
             let read_back = self.read_back.remove(&(item.key, item.size));
             let Some(thumbnail) = item.thumbnail else {
-                if let Some(id) = read_back {
+                if let Some((id, visible)) = read_back {
                     // The folder's copy went away between the stat and the read, or the file is not
                     // a picture any more. Drop it and let the next frame ask the wire: neither is a
                     // refusal from the computer, so neither becomes the cell's badge.
                     let _ = std::fs::remove_file(self.cache.path(item.key, item.size));
-                    self.want_id(id, item.key, item.size);
+                    self.want_id(id, item.key, item.size, visible);
                     ctx.request_repaint();
                 } else if let Some(error) = item.error {
                     self.failed.insert(item.key, error);
@@ -732,7 +793,8 @@ mod tests {
             vec![RemoteWant {
                 id: photo.id,
                 key: photo.key,
-                size: GRID_SIZE
+                size: GRID_SIZE,
+                visible: true,
             }],
             "the host is told which photograph, at which tier"
         );
@@ -878,7 +940,8 @@ mod tests {
             vec![RemoteWant {
                 id: photo.id,
                 key: photo.key,
-                size: 1024
+                size: 1024,
+                visible: true,
             }],
             "the wire is asked for the largest edge its route serves, not a tier it would refuse"
         );
@@ -1034,6 +1097,61 @@ mod tests {
             sortlens_thumbs::Cache::new(dir.join("cache")).get(photo.key, GRID_SIZE).is_some(),
             "the folder is what a return to this library reads"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Visible grid cells come out of the remote queue ahead of prefetch cells, a cell promoted
+    /// from prefetch to visible jumps ahead, and the frame's visible cell list is reported in
+    /// painted order so the wire pipeline can prioritise and cancel off-screen work.
+    #[test]
+    fn visible_remote_cells_are_taken_before_prefetch_and_reported_per_frame() {
+        let dir = std::env::temp_dir().join(format!("sortlens-remote-visible-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
+
+        let make = |n: u64| {
+            let mut p = photo_for(std::path::Path::new("/nowhere/the-computer/IMG.jpg"));
+            p.id = sortlens_engine::PhotoId(n);
+            p.key = n * 10;
+            p
+        };
+        let p1 = make(1);
+        let p2 = make(2);
+        let p3 = make(3);
+        let p4 = make(4);
+
+        // Prefetch cells are queued before visible cells arrive.
+        thumbs.prefetch(&p3, GRID_SIZE);
+        thumbs.prefetch(&p4, GRID_SIZE);
+        // Now visible cells paint, and p3 is also promoted from prefetch to visible.
+        assert!(thumbs.get(&ctx, &p1, GRID_SIZE).is_none());
+        assert!(thumbs.get(&ctx, &p2, GRID_SIZE).is_none());
+        assert!(thumbs.get(&ctx, &p3, GRID_SIZE).is_none());
+
+        assert_eq!(
+            thumbs.take_visible_remote(),
+            vec![p1.id, p2.id, p3.id],
+            "visible cells are reported in the exact order they were painted"
+        );
+        assert!(
+            thumbs.take_visible_remote().is_empty(),
+            "taking the frame's visible list clears it for the next frame"
+        );
+
+        let wants = thumbs.take_remote_wants(8);
+        assert_eq!(wants.len(), 4);
+        assert!(wants[0].visible && wants[0].id == p1.id, "visible cells come first: {wants:?}");
+        assert!(wants[1].visible && wants[1].id == p2.id, "visible cells stay in order: {wants:?}");
+        assert!(
+            wants[2].visible && wants[2].id == p3.id,
+            "promoted prefetch joins visible: {wants:?}"
+        );
+        assert!(
+            !wants[3].visible && wants[3].id == p4.id,
+            "prefetch waits behind visible: {wants:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

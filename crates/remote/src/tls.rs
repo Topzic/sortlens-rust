@@ -138,6 +138,7 @@ pub struct TlsTransport {
     addr: String,
     pin: Pin,
     timeout: Duration,
+    abort: Option<client::Abort>,
 }
 
 impl TlsTransport {
@@ -147,6 +148,7 @@ impl TlsTransport {
             addr: addr.into(),
             pin,
             timeout: Duration::from_secs(15),
+            abort: None,
         }
     }
 
@@ -154,6 +156,13 @@ impl TlsTransport {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Attach a cooperative abort handle so a cancelled request closes its socket immediately.
+    #[must_use]
+    pub fn with_abort(mut self, abort: client::Abort) -> Self {
+        self.abort = Some(abort);
         self
     }
 
@@ -166,6 +175,9 @@ impl TlsTransport {
 
 impl Transport for TlsTransport {
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
+        if self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+            return Err(ClientError::Connection("cancelled".to_string()));
+        }
         let seen: Arc<Mutex<Option<Pin>>> = Arc::new(Mutex::new(None));
         let config = pinned_client_config(self.pin, seen.clone()).map_err(ClientError::Connection)?;
         let name = ServerName::try_from(HANDSHAKE_NAME)
@@ -176,12 +188,21 @@ impl Transport for TlsTransport {
         // here, every address it carries is tried, and the certificate that answers must
         // still be the pinned one — the name never authorises anything.
         let stream = client::connect(&self.addr, self.timeout)?;
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream)
+        {
+            return Err(ClientError::Connection("cancelled".to_string()));
+        }
         stream
             .set_read_timeout(Some(self.timeout))
             .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
         let mut stream = StreamOwned::new(connection, stream);
-        match client::exchange(&mut stream, method, path, headers, body) {
+        let outcome = client::exchange(&mut stream, method, path, headers, body);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        match outcome {
             Err(ClientError::Connection(reason)) => match seen.lock().ok().and_then(|slot| *slot) {
                 Some(seen) => Err(ClientError::Identity {
                     pinned: self.pin.to_string(),
