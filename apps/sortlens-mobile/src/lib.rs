@@ -1199,6 +1199,7 @@ impl App {
                 self.ui.remote_info_toggle();
             }
             Action::AddToCollectionRemote(ids, collection) => self.collection_write(&ids, collection),
+            Action::CullApplyRemote(mode, ids) => self.cull_write(mode, &ids),
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -1457,6 +1458,21 @@ impl App {
         }
     }
 
+    /// Ask the computer to carry out the cull batch this phone staged (SL-J11.5). The page's own
+    /// answer is the confirmation; a refusal the link knows at once — an unpaired phone — is said
+    /// now rather than on a later frame. The ids are the page's staged rejects, so the computer
+    /// moves the batch this person staged and not its own idea of one.
+    fn cull_write(&mut self, mode: sortlens_ui::shell::DeleteMode, ids: &[sortlens_core::PhotoId]) {
+        let word = match mode {
+            sortlens_ui::shell::DeleteMode::Trash => "trash",
+            sortlens_ui::shell::DeleteMode::TagOnly => "tag",
+        };
+        let ids: Vec<u64> = ids.iter().map(|id| id.0).collect();
+        if let send::AnnotationOutcome::Refused(reason) = self.link.stage_cull(&ids, word) {
+            self.ui.notice_problem(reason);
+        }
+    }
+
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
@@ -1597,8 +1613,22 @@ impl App {
                 send::AnnotationOutcome::Started => {}
             }
         }
+        // A staged cull the computer answered (SL-J11.5): the files moved there, not on this
+        // phone's copy, and the count is the computer's own.
+        while let Some(answer) = self.link.poll_staged_cull() {
+            match answer.refusal {
+                None => self.ui.notice(i18n::fmt(
+                    "Applied {n} photo(s) on the computer",
+                    &[("n", &i18n::count(answer.applied))],
+                )),
+                Some(reason) => {
+                    self.ui.notice_problem(reason);
+                }
+            }
+            ctx.request_repaint();
+        }
         self.ui.send = self.link.surface();
-        if self.link.writing_annotation() || self.link.writing_collection() {
+        if self.link.writing_annotation() || self.link.writing_collection() || self.link.staging_cull() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.ui.send.sending {

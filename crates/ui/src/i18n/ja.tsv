@@ -25,6 +25,9 @@
 	Suggestions	提案
 	Activity	アクティビティ
 	Move to the Trash	ゴミ箱へ移動
+	Applying on the computer	コンピューターで適用中
+	Move {n} reject(s) ({bytes}) to the computer's Trash?	{n}件の却下（{bytes}）をコンピューターのゴミ箱へ移動しますか？
+	Move to the computer's Trash	コンピューターのゴミ箱へ移動
 	Tag only, move nothing	タグのみで移動しない
 	Settings	設定
 	Appearance	外観
@@ -140,6 +143,7 @@
 	What happens to the rejects	却下された写真の扱い
 	Apply	適用
 	Applied {n} photo(s)	{n} 枚の写真に適用しました
+	Applied {n} photo(s) on the computer	コンピューターで {n} 枚の写真に適用しました
 	Empty the rejects bin?	却下箱を空にしますか？
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} バッチ、{files} ファイルの復元記録が失われます。
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	移動済みのファイルはシステムのゴミ箱に残り、フラグだけのファイルはそのままです。ディスク上のファイルはここでは削除されず、この操作は元に戻せません。

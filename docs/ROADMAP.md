@@ -4092,7 +4092,7 @@ the on-device Files/Documents round trip remains open.
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;
     a mirror holding local changes is refused rather than replaced. The background trigger, the pictures and
     the `last synced` label followed in the part-landed notes above.
-  - [ ] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
+  - [x] SL-J11.5 Server write path: rate/flag/label/tag/collection through the allow-list and `pending.rs`,
     optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
     behind a confirmation naming the count and destination, an audit entry and an undo receipt. Part landed
     2026-12-05: a write made from the page on the glass carries that page's `rev` as `expect`, and a 409 is
@@ -4106,8 +4106,11 @@ the on-device Files/Documents round trip remains open.
     (wire id `delete`) with `photo.delete`, `library.deleted` and `library.restoreBatch` behind it, absent
     from an older token file, never granted by a pairing that does not name it, and `cull.apply` over the wire
     staged only (`trash`/`move` refused in `api.rs` with a sentence naming the scope), so a phone holding the
-    cull session cannot move an owner's file. The phone's own Apply path and the confirmation naming the count
-    and destination are next.
+    cull session cannot move an owner's file. Also 2026-12-05, the phone's half: the Server source's Apply
+    carries the page's staged reject ids to the host, which sends `photo.delete` under the delete scope behind
+    the confirmation naming the count and the computer's Trash, and says the computer's applied count back;
+    the computer's `library.deleted` receipt records the batch, and a moved batch comes back through
+    `library.restoreBatch`.
   - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged

@@ -193,6 +193,28 @@ struct Collecting {
     answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
 }
 
+/// The computer's answer to one staged cull: files moved, and files the disk refused.
+type CullAnswer = Arc<Mutex<Option<Result<(u64, u64), AnnotationFailure>>>>;
+
+/// One staged-cull request in flight (SL-J11.5): the computer's answer, and the mode it asked
+/// for. A cull is a one-shot, so there is no queue: the page's own Apply already waited for the
+/// person's answer, and two batches cannot be in flight from one screen.
+struct Staging {
+    mode: String,
+    answer: CullAnswer,
+}
+
+/// What one staged cull came to, for the sentence the phone says.
+pub struct StagedCull {
+    /// `trash` or `tag`, the mode the person chose.
+    pub mode: String,
+    /// How many files left their place on the computer.
+    pub applied: u64,
+    /// How many the computer's disk refused.
+    pub failed: u64,
+    /// The computer's own sentence, when it refused the batch.
+    pub refusal: Option<String>,
+}
 /// Why the desktop did not store a write, as the queue needs to know it: a transport failure is
 /// held and retried, while a refusal is the desktop's own answer and is never retried.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +305,8 @@ pub struct DesktopLink {
     /// collection edit names many rows, so each write carries its own answer and the frame loop
     /// collects whichever landed.
     collecting: Vec<Collecting>,
+    /// The cull batches this phone asked the computer to carry out, waiting for their answer.
+    culling: Vec<Staging>,
     /// The changes the desktop has not confirmed, oldest first (M9's pending writes). A write
     /// that cannot reach the desktop waits here and is retried, in order, when one answers.
     edits: VecDeque<pending::Edit>,
@@ -331,6 +355,7 @@ impl DesktopLink {
             focus: None,
             annotation: None,
             collecting: Vec::new(),
+            culling: Vec::new(),
             edits: VecDeque::new(),
             collections: VecDeque::new(),
             edits_path: None,
@@ -1246,6 +1271,103 @@ impl DesktopLink {
         answer
     }
 
+    /// Ask the computer to carry out the cull batch this phone staged (SL-J11.5).
+    ///
+    /// The phone's own engine holds the computer's mirror, so applying here would audit files
+    /// that are not on this disk. The host sends the ids the page staged under the delete scope:
+    /// the computer moves them itself, files its receipt and keeps the audit line, and the
+    /// person's answer on the page is the confirmation the delete asks for.
+    pub fn stage_cull(&mut self, ids: &[u64], mode: &str) -> AnnotationOutcome {
+        let Some(token) = self.token.clone() else {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
+        };
+        let answer = self.spawn_cull(token, ids.to_vec(), mode.to_owned());
+        self.culling.push(Staging {
+            mode: mode.to_owned(),
+            answer,
+        });
+        AnnotationOutcome::Started
+    }
+
+    /// The worker that asks one staged cull of the computer: the token and address are taken now,
+    /// as a collection write's are, so a pairing that changes underneath cannot send it elsewhere.
+    fn spawn_cull(&self, token: String, ids: Vec<u64>, mode: String) -> CullAnswer {
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: CullAnswer = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-cull".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            let params = serde_json::json!({ "ids": ids, "mode": mode });
+            let result = client.call("photo.delete", &params).map(|answer| {
+                (
+                    answer.get("applied").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    answer.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                )
+            });
+            let result = result.map_err(|error| match error {
+                ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                other => AnnotationFailure::Refused(other.to_string()),
+            });
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
+        }
+        answer
+    }
+
+    /// Whether a staged cull is still on the wire, so the host keeps repainting while it is.
+    #[must_use]
+    pub fn staging_cull(&self) -> bool {
+        !self.culling.is_empty()
+    }
+
+    /// Take one answered staged cull, if this frame had one.
+    pub fn poll_staged_cull(&mut self) -> Option<StagedCull> {
+        let index = self
+            .culling
+            .iter()
+            .position(|cull| cull.answer.lock().ok().is_some_and(|slot| slot.is_some()))?;
+        let cull = self.culling.remove(index);
+        let answer = {
+            let mut slot = cull.answer.lock().ok()?;
+            slot.take()?
+        };
+        Some(match answer {
+            Ok((applied, failed)) => {
+                self.link = LinkState::Reachable;
+                StagedCull {
+                    mode: cull.mode,
+                    applied,
+                    failed,
+                    refusal: None,
+                }
+            }
+            Err(failure) => {
+                // A refusal is the computer answering, so the link is up; only a transport failure
+                // is the computer being away.
+                self.link = if matches!(failure, AnnotationFailure::Held(_)) {
+                    LinkState::Away
+                } else {
+                    LinkState::Reachable
+                };
+                let reason = match failure {
+                    AnnotationFailure::Held(reason) | AnnotationFailure::Stale(reason) | AnnotationFailure::Refused(reason) => reason,
+                };
+                StagedCull {
+                    mode: cull.mode,
+                    applied: 0,
+                    failed: 0,
+                    refusal: Some(reason),
+                }
+            }
+        })
+    }
     /// Whether a collection write is still on the wire, so the host keeps repainting while it is.
     #[must_use]
     pub fn writing_collection(&self) -> bool {
@@ -3120,6 +3242,79 @@ mod tests {
             panic!("an unpaired link refuses: {refused:?}");
         };
         assert!(reason.contains("Pair"), "the sentence names the door: {reason}");
+    }
+
+    /// A staged cull on the computer's library is the wire's `photo.delete` under the delete
+    /// scope (SL-J11.5): the page's own rejects travel as ids, the computer moves those rows and
+    /// answers with the counts the phone says, and a link without a pairing has no wire to ask.
+    #[test]
+    fn a_staged_cull_goes_out_as_photo_delete_with_the_pages_ids() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the cull port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a cull client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_string();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the request body");
+            let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+            if let Ok(mut slot) = captured.lock() {
+                slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+            }
+            let answer = "{\"ok\":true,\"result\":{\"applied\":2,\"failed\":0}}";
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(answer.as_bytes()).expect("the answer body");
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-delete", DEVICE);
+        assert_eq!(link.stage_cull(&[4, 7], "trash"), AnnotationOutcome::Started);
+        assert!(link.staging_cull(), "the host keeps its repaint coming while the batch is out");
+        let answer = {
+            let mut found = None;
+            for _ in 0..20_000 {
+                if let Some(answer) = link.poll_staged_cull() {
+                    found = Some(answer);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            found.expect("the cull worker answered")
+        };
+        assert_eq!(answer.applied, 2, "the computer's own count");
+        assert_eq!(answer.failed, 0);
+        assert!(answer.refusal.is_none(), "the delete scope carried the batch");
+        assert!(!link.staging_cull(), "the worker is done");
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(seen.len(), 1, "one delete for the whole batch: {seen:?}");
+        assert_eq!(seen[0].0, "photo.delete", "the registry's own command");
+        assert_eq!(seen[0].1["ids"], serde_json::json!([4, 7]), "the rows this page staged");
+        assert_eq!(seen[0].1["mode"], "trash", "the mode the person confirmed");
+
+        // An unpaired link has no wire to ask.
+        let mut unpaired = DesktopLink::open("127.0.0.1", 9, "", DEVICE);
+        let refused = unpaired.stage_cull(&[4], "trash");
+        assert!(
+            matches!(refused, AnnotationOutcome::Refused(_)),
+            "an unpaired link refuses: {refused:?}"
+        );
     }
 
     /// M9's label and keyword rung on the wire: the phone's remote viewer writes `photo.label`

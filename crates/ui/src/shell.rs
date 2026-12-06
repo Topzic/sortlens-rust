@@ -449,6 +449,11 @@ pub enum Action {
     /// next sync refuse to replace the copy, so the host sends the computer's own
     /// `collection.addTo` and the shell writes nothing.
     AddToCollectionRemote(Vec<PhotoId>, CollectionId),
+    /// Apply a cull batch on the computer's library rather than this phone's copy (SL-J11.5). The
+    /// engine's own apply is the window's step; a device asks its host, which sends the batch under
+    /// the delete scope and holds the computer's receipt. The ids travel with the mode because the
+    /// computer applies to the rows this page staged, not to its own idea of the batch.
+    CullApplyRemote(DeleteMode, Vec<PhotoId>),
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -2953,7 +2958,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
         shortcut_editor_dialog(ui, state, t, actions);
     }
     if state.apply_open {
-        apply_dialog(ui, state, t, engine);
+        apply_dialog(ui, state, t, engine, actions);
     }
     if state.deleted_open {
         deleted_dialog(ui, state, t, engine);
@@ -17588,14 +17593,8 @@ fn label_notice(colour: Option<ColorLabel>, count: usize) -> String {
     }
 }
 
-fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
-    let (rejects, picks) = match engine.cull() {
-        Some(session) => {
-            let summary = session.summary();
-            (summary.rejects, summary.picks)
-        }
-        None => (0, 0),
-    };
+fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
+    let rejects = engine.cull().map_or(0, |session| session.summary().rejects);
     // What the rejects weigh on disk, so the size is in front of a person before a file leaves the
     // disk. It is the rejects' own bytes: the picks stay where they are.
     let bytes = engine
@@ -17616,7 +17615,7 @@ fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engin
     // that would hide the delete modes and both answers (see `dialog_page`). A narrow screen gets the page.
     if state.narrow {
         dialog_page(ui, t, tl!("Apply cull batch"), "phone_apply", &mut open, |ui| {
-            apply_body(ui, state, t, engine, rejects, picks, bytes, &mut close);
+            apply_body(ui, state, t, engine, rejects, bytes, &mut close, actions);
         });
     } else {
         dialog_window(tl!("Apply cull batch"))
@@ -17625,7 +17624,7 @@ fn apply_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engin
             .collapsible(false)
             .default_width(380.0)
             .show(ui.ctx(), |ui| {
-                apply_body(ui, state, t, engine, rejects, picks, bytes, &mut close);
+                apply_body(ui, state, t, engine, rejects, bytes, &mut close, actions);
             });
     }
     state.apply_open = open && !close;
@@ -17641,17 +17640,23 @@ fn apply_body(
     t: &Tokens,
     engine: &mut Engine,
     rejects: usize,
-    picks: usize,
     bytes: u64,
     close: &mut bool,
+    actions: &mut Vec<Action>,
 ) {
     // A batch that would move files asks its own question first (decision 3): the mode choice below
     // is the scope, and the next step is the answer that actually takes them off the disk.
     if state.apply_confirm {
-        apply_confirm_body(ui, state, t, engine, rejects, bytes, close);
+        apply_confirm_body(ui, state, t, engine, rejects, bytes, close, actions);
         return;
     }
+    let picks = engine.cull().map_or(0, |session| session.summary().picks);
     ui.label(RichText::new(apply_count_line(rejects, picks, bytes)).size(13.0).strong());
+    // Which library the batch lands on (SL-J11.5): the same page serves both, and a person must not
+    // think a batch of the computer's files is a batch of this phone's.
+    if state.library_active == LibraryChoice::Server {
+        ui.label(RichText::new(tl!("Applying on the computer")).size(11.0).color(t.text_muted));
+    }
     ui.add_space(6.0);
     ui.label(RichText::new(tl!("What happens to the rejects")).size(11.0).color(t.text_muted));
     for mode in DeleteMode::ALL {
@@ -17672,7 +17677,7 @@ fn apply_body(
             if mode.moves_files(rejects) {
                 state.apply_confirm = true;
             } else {
-                apply_batch(state, engine, mode, close);
+                apply_batch(state, engine, mode, close, actions);
             }
         }
         if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
@@ -17683,21 +17688,40 @@ fn apply_body(
 
 /// The destructive Apply's own question, in the page's body: the count and the bytes, the disk
 /// warning, and one answer that names the move. `Cancel` only steps back to the mode choice.
-fn apply_confirm_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, rejects: usize, bytes: u64, close: &mut bool) {
-    ui.label(
-        RichText::new(crate::i18n::fmt(
+fn apply_confirm_body(
+    ui: &mut Ui,
+    state: &mut UiState,
+    t: &Tokens,
+    engine: &mut Engine,
+    rejects: usize,
+    bytes: u64,
+    close: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    let remote = state.library_active == LibraryChoice::Server;
+    let question = if remote {
+        crate::i18n::fmt(
+            "Move {n} reject(s) ({bytes}) to the computer's Trash?",
+            &[("n", &format_count(rejects as u64)), ("bytes", &sortlens_core::format_bytes(bytes))],
+        )
+    } else {
+        crate::i18n::fmt(
             "Move {n} reject(s) ({bytes}) to the Trash?",
             &[("n", &format_count(rejects as u64)), ("bytes", &sortlens_core::format_bytes(bytes))],
-        ))
-        .size(13.0)
-        .strong(),
-    );
+        )
+    };
+    ui.label(RichText::new(question).size(13.0).strong());
     ui.add_space(6.0);
     ui.label(RichText::new(changed_on_disk_warning()).size(10.5).color(t.text_faint));
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if ui.button(RichText::new(DeleteMode::Trash.label()).size(12.0)).clicked() {
-            apply_batch(state, engine, DeleteMode::Trash, close);
+        let yes = if remote {
+            tl!("Move to the computer's Trash")
+        } else {
+            DeleteMode::Trash.label()
+        };
+        if ui.button(RichText::new(yes).size(12.0)).clicked() {
+            apply_batch(state, engine, DeleteMode::Trash, close, actions);
         }
         if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
             state.apply_confirm = false;
@@ -17706,10 +17730,17 @@ fn apply_confirm_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut
 }
 
 /// Commit a cull batch and close the page it was confirmed on.
-fn apply_batch(state: &mut UiState, engine: &mut Engine, mode: DeleteMode, close: &mut bool) {
-    match engine.cull_apply(mode.mode()) {
-        Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
-        Err(error) => state.notice_problem(error.to_string()),
+fn apply_batch(state: &mut UiState, engine: &mut Engine, mode: DeleteMode, close: &mut bool, actions: &mut Vec<Action>) {
+    if state.library_active == LibraryChoice::Server {
+        // The engine on this phone holds the computer's mirror; applying here would fail an audit on
+        // files that are not on this disk. The host holds the delete scope and the receipt.
+        let ids = engine.cull().map(|session| session.rejects()).unwrap_or_default();
+        actions.push(Action::CullApplyRemote(mode, ids));
+    } else {
+        match engine.cull_apply(mode.mode()) {
+            Ok(report) => state.notice(apply_notice(report.applied.len(), report.failed.len())),
+            Err(error) => state.notice_problem(error.to_string()),
+        }
     }
     state.apply_confirm = false;
     *close = true;
@@ -33782,7 +33813,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        apply_dialog(ui, state, &tokens, engine);
+                        apply_dialog(ui, state, &tokens, engine, &mut Vec::new());
                     });
                 },
             );
@@ -33905,6 +33936,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// SL-J11.5's last write: a cull batch on the computer's library is staged on the computer.
+    ///
+    /// The batch page is the same page on either library, and with the computer's mirror open it
+    /// used to call `cull_apply` on the mirror — the engine would fail its audit on files that are
+    /// not on this phone, and nothing would ever reach the computer. The page now asks the host to
+    /// stage the batch on the computer and writes nothing itself, and its question and its Apply
+    /// both name the computer so a person is never left thinking a cull of its own files.
+    #[test]
+    fn the_computers_library_stages_its_cull_batch_on_the_computer_not_on_its_copy() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-remote-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-remote-apply");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [20 * index as u8, 70, 130], 64, 48), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+        engine.begin_cull(&ids).expect("cull");
+        engine.cull_decide(Decision::Reject);
+        engine.cull_decide(Decision::Reject);
+
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        state.apply_open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        // The batch page names the computer it is about to change.
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&page);
+        assert!(
+            spoken
+                .iter()
+                .any(|label| label.contains("on the computer") || label.contains("computer")),
+            "the computer's batch page says so: {spoken:?}"
+        );
+        let at = |node: &egui::accesskit::Node| {
+            let bounds = node.bounds().expect("a painted control has bounds");
+            pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+        };
+        let apply = at(spoken_node(&page, "Apply").unwrap_or_else(|| panic!("Apply is offered: {spoken:?}")));
+        phone_click(&ctx, &mut state, &mut engine, &mut thumbs, apply);
+        assert!(state.apply_confirm, "moving the computer's rejects asks first, as on this phone");
+        let (question, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let spoken = spoken_labels(&question);
+        assert!(
+            spoken.iter().any(|label| label.contains("the computer's Trash")),
+            "the question names the computer's Trash: {spoken:?}"
+        );
+        let answer = at(spoken_node(&question, "Move to the computer's Trash")
+            .unwrap_or_else(|| panic!("the question's yes names the computer: {spoken:?}")));
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, answer);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::CullApplyRemote(DeleteMode::Trash, batch) if batch.len() == 2
+            )),
+            "the tap asks the host to move this page's two rejects on the computer: {actions:?}"
+        );
+        assert!(
+            engine.cull().is_some_and(|session| session.summary().rejects == 2),
+            "the mirror's own session is left exactly as it was"
+        );
+        assert!(!state.apply_confirm, "the question is answered");
+        assert!(
+            ids.iter()
+                .all(|id| engine.photo(*id).is_some_and(|photo| photo.flag != Flag::Reject)),
+            "nothing was flagged on the copy"
+        );
+
+        // Tag only moves nothing, so it applies in one tap, and it is still the computer's write.
+        state.apply_open = true;
+        state.delete_mode = DeleteMode::TagOnly;
+        let (tagged, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let apply = at(spoken_node(&tagged, "Apply").expect("the tag-only page offers Apply"));
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, apply);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::CullApplyRemote(DeleteMode::TagOnly, batch) if batch.len() == 2
+            )),
+            "tag only needs no second question and still goes to the computer: {actions:?}"
+        );
+        assert!(engine.cull().is_some(), "and the mirror's session is untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// A review that outlived the app reopens on the frame it stopped at, with its staged decisions.
     ///
     /// The engine writes `cull-session.json` beside the catalog and restores it on the next
@@ -34010,7 +34149,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         similar_delete_dialog(ui, state, &tokens, engine);
-                        apply_dialog(ui, state, &tokens, engine);
+                        apply_dialog(ui, state, &tokens, engine, &mut Vec::new());
                         empty_bin_dialog(ui, state, &tokens, engine);
                     });
                 },

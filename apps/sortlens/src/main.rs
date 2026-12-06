@@ -294,6 +294,9 @@ impl App {
             // A desktop's library is the one it opened: a collection write aimed at the computer's
             // mirror is the phone's route (SL-J11.5), and no desktop surface sends it.
             Action::AddToCollectionRemote(..) => {}
+            // The desktop's own library is never the server source, so this page's Apply applied
+            // locally before the action was built (SL-J11.5).
+            Action::CullApplyRemote(..) => {}
             Action::SetDensity(density) => {
                 self.store.update(|prefs| prefs.appearance.density = density.id().to_owned());
             }

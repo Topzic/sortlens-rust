@@ -25,6 +25,9 @@
 	Suggestions	Gợi ý
 	Activity	Hoạt động
 	Move to the Trash	Chuyển vào Thùng rác
+	Applying on the computer	Đang áp dụng trên máy tính
+	Move {n} reject(s) ({bytes}) to the computer's Trash?	Chuyển {n} ảnh bị loại ({bytes}) vào Thùng rác của máy tính?
+	Move to the computer's Trash	Chuyển vào Thùng rác của máy tính
 	Tag only, move nothing	Chỉ gắn thẻ, không chuyển gì
 	Settings	Cài đặt
 	Appearance	Giao diện
@@ -140,6 +143,7 @@
 	What happens to the rejects	Điều gì xảy ra với ảnh loại
 	Apply	Áp dụng
 	Applied {n} photo(s)	Đã áp dụng {n} ảnh
+	Applied {n} photo(s) on the computer	Đã áp dụng cho {n} ảnh trên máy tính
 	Empty the rejects bin?	Làm trống thùng ảnh loại?
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} lô, {files} tệp sẽ mất bản ghi khôi phục.
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	Tệp đã chuyển vẫn ở Thùng rác của hệ thống; tệp chỉ bị đánh dấu vẫn ở nguyên. Không có gì bị xóa trên đĩa ở đây, và thao tác này không thể hoàn tác.

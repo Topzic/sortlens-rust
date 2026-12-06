@@ -4382,6 +4382,33 @@ of `cargo xtask mobile` (no NDK on this machine).
 Next: the phone's own half — the shell's Apply on the Server source asks the cull session for the staged
 verdicts and, when the person asks for the originals removed, names the count and the destination before it
 calls `photo.delete` with the delete scope, then shows the receipt's undo.
+
+**Progress (2026-12-05, the phone's Apply on the computer's library is the computer's delete).**
+SL-J11.5's phone half, the step the last note named. On the Server source the shell's Apply now carries
+the ids the page staged (`Action::CullApplyRemote(mode, ids)` from `engine.cull().rejects()`),
+so the host sends the batch this person judged and the mirror's own session is left exactly as it was.
+The host's worker calls the wire's own `photo.delete` with `{ids, mode}` under the delete scope, and the
+computer's applied/failed counts become `Applied {n} photo(s) on the computer`; a refusal — a pairing
+without the scope — is the computer's own sentence, shown verbatim. Tag-only takes the same route with
+`mode: "tag"` and still applies in one tap; the moving mode keeps the confirmation that names the count,
+the bytes and the computer's Trash. Nothing new was added to the server: the `delete` scope,
+`photo.delete`, `library.deleted` and `library.restoreBatch` landed in the previous note. The computer's
+own `DeletedBatch` receipt records the batch; a `move`-mode batch is put back with `library.restoreBatch`,
+while an OS-trash batch is restored from the computer's Trash, which is what the confirmation names. The
+phone's own receipt surface is the next rung.
+Fail-then-pass: `sortlens-mobile`'s `a_staged_cull_goes_out_as_photo_delete_with_the_pages_ids` (red: the
+old sender asked `cull.apply` with a mode and no ids) and `sortlens-ui`'s
+`the_computers_library_stages_its_cull_batch_on_the_computer_not_on_its_copy` (red: the action carried no
+batch / the mirror applied locally). Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/{lib,send}.rs`,
+`apps/sortlens/src/main.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, this section and
+`docs/ROADMAP.md`. Gates: `cargo fmt --all` clean; clippy `-p sortlens-ui -p sortlens-mobile -p sortlens
+--all-targets -- -D warnings`; `cargo test -p sortlens-ui --lib`; `cargo test -p sortlens-mobile --lib`;
+`cargo xtask layers`; `cargo xtask ci`; `cargo xtask snapshot`; `cargo xtask mobile ios`. Not run:
+`cargo xtask screenshots` — the Server source's Apply page and its question paint one line and one button
+this machine's renderer cannot record (24 of the 31 scenes still fail here), so the reference set was left
+alone. Not run: the Android half of `cargo xtask mobile` (no NDK on this machine).
+Next: the phone's receipt surface — read `library.deleted` back and show the batch, with "Put them back"
+(`library.restoreBatch`) for a batch that was moved rather than OS-trashed — then SL-J11.6.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

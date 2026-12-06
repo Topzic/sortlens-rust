@@ -1,5 +1,36 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirty-fifth) — the phone's Apply on the computer's library is the computer's delete
+
+- **Slice.** SL-J11.5's phone half, the step the two-hundred-and-thirty-fourth entry named next. On the Server
+  source the shell's Apply now carries the ids the page staged (`Action::CullApplyRemote(mode, ids)` from
+  `engine.cull().rejects()`), so the mirror's session is left exactly as it was and the host sends the batch
+  this person judged. The host's worker calls the wire's own `photo.delete` with `{ids, mode}` under the
+  delete scope, and the computer's applied/failed counts become `Applied {n} photo(s) on the computer`; a
+  refusal is the computer's own sentence, shown verbatim. Tag-only takes the same route with `mode: "tag"`
+  and still applies in one tap; the moving mode keeps the confirmation that names the count, the bytes and
+  the computer's Trash. No server route was added: the `delete` scope, `photo.delete`, `library.deleted` and
+  `library.restoreBatch` are the previous entry's, and the computer's `DeletedBatch` receipt records the batch
+  (a `move`-mode batch comes back through `library.restoreBatch`; an OS-trash batch comes back from the
+  computer's Trash, as the confirmation says).
+- **Composition.** A first pass added a `DELETE /cull` route with its own audit ledger; the same scope landed
+  on origin/main as `caa0030` while this tick ran, so the branch was rebased onto it and the route was dropped
+  rather than leaving two delete paths. The wire's `photo.delete` is the one path.
+- **Fail-then-pass.** `sortlens-mobile`'s `a_staged_cull_goes_out_as_photo_delete_with_the_pages_ids` (red: the
+  old sender asked `cull.apply` with a mode and no ids) and `sortlens-ui`'s
+  `the_computers_library_stages_its_cull_batch_on_the_computer_not_on_its_copy` (red: the action carried no
+  batch).
+- **Files.** `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/{lib,send}.rs`, `apps/sortlens/src/main.rs`,
+  six `crates/ui/src/i18n/*.tsv` rows, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`.
+- **Gates.** `cargo fmt --all` clean; clippy `-p sortlens-ui -p sortlens-mobile -p sortlens --all-targets --
+  -D warnings`; `cargo test -p sortlens-ui --lib` (424 passed); `cargo test -p sortlens-mobile --lib`
+  (156 passed); `cargo xtask layers`; `cargo xtask ci`; `cargo xtask snapshot`; `cargo xtask mobile ios`.
+  Not run: `cargo xtask screenshots` — this machine's renderer still fails 24 of the 31 recorded scenes, so the
+  reference set was left alone rather than repainted from a renderer that cannot match it. Not run: the Android
+  half of `cargo xtask mobile` (no NDK on this machine).
+- **Next.** The phone's receipt surface: read `library.deleted` back and show the batch, with `Put them back`
+  (`library.restoreBatch`) for a batch that was moved rather than OS-trashed. Then SL-J11.6, cloud upload.
+
 ## 2026-12-05 (two-hundred-and-thirty-fourth) — the computer will not delete an original for a phone holding only the cull scope
 
 - **Slice.** SL-J11.5's server-side delete scope, and the staging rule the product notes have asked for since

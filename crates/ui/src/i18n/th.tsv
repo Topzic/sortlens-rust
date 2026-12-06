@@ -25,6 +25,9 @@
 	Suggestions	ข้อเสนอแนะ
 	Activity	กิจกรรม
 	Move to the Trash	ย้ายไปถังขยะ
+	Applying on the computer	กำลังใช้กับคอมพิวเตอร์
+	Move {n} reject(s) ({bytes}) to the computer's Trash?	ย้ายภาพที่ปฏิเสธ {n} รายการ ({bytes}) ไปยังถังขยะของคอมพิวเตอร์หรือไม่
+	Move to the computer's Trash	ย้ายไปยังถังขยะของคอมพิวเตอร์
 	Tag only, move nothing	ติดแท็กเท่านั้น ไม่ย้ายอะไร
 	Settings	การตั้งค่า
 	Appearance	รูปลักษณ์
@@ -140,6 +143,7 @@
 	What happens to the rejects	จะเกิดอะไรกับรูปที่ตัดออก
 	Apply	ใช้
 	Applied {n} photo(s)	ใช้แล้ว {n} รูป
+	Applied {n} photo(s) on the computer	ใช้กับภาพถ่าย {n} รายการบนคอมพิวเตอร์แล้ว
 	Empty the rejects bin?	ล้างถังรูปที่ตัดออกหรือไม่
 	{batches} batch(es), {files} file(s) will lose their restore record.	{batches} ชุด {files} ไฟล์จะสูญเสียบันทึกการกู้คืน
 	Files already moved stay in the system Trash; files that were only flagged stay where they are. Nothing on disk is deleted here, and this cannot be undone.	ไฟล์ที่ย้ายแล้วจะอยู่ในถังขยะของระบบ ไฟล์ที่แค่ติดสถานะจะอยู่ที่เดิม ไม่มีอะไรบนดิสก์ถูกลบตรงนี้ และย้อนกลับไม่ได้
