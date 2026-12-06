@@ -751,6 +751,13 @@ fn every_published_output_is_unchanged() {
         if let Ok(entries) = fs::read_dir(&goldens) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
+                // macOS writes AppleDouble sidecars ("._name.txt") beside files on exFAT volumes,
+                // and one `snapshot --update` on such a volume leaves a sidecar per golden. They
+                // are Finder metadata, not goldens, and counting them would fail the harness on
+                // the only machine that can update the set.
+                if name.starts_with("._") {
+                    continue;
+                }
                 if name.ends_with(".txt") && !known.contains(&name) {
                     failures.push(format!(
                         "── {name} ──\nno step records this golden any more; delete it or restore the step\n"

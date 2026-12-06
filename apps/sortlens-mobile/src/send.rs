@@ -1768,6 +1768,12 @@ pub(crate) fn sentence(outcome: &SendOutcome) -> String {
             ],
         )
     };
+    if outcome.skipped > 0 {
+        text.push_str(&i18n::fmt(
+            "; {n} already on the computer",
+            &[("n", &i18n::count(outcome.skipped as u64))],
+        ));
+    }
     if let Some((_, reason)) = outcome.failed.first() {
         text.push_str(&i18n::fmt(
             "; {n} failed: {reason}",
@@ -1868,6 +1874,7 @@ pub fn items_for(ids: &[PhotoId], engine: &Engine, remove: bool) -> Vec<SendItem
                 id: id.0,
                 name: photo.name.clone(),
                 path,
+                key: photo.key,
                 remove_after_upload: remove,
             })
         })
@@ -1897,6 +1904,7 @@ mod tests {
             id: 1,
             name: "a.jpg".into(),
             path: PathBuf::from("nowhere.jpg"),
+            key: 0,
             remove_after_upload: false,
         }]);
         assert!(!link.surface().sending, "an unpaired send never starts a run");
@@ -2398,6 +2406,10 @@ mod tests {
             "every path is the file itself"
         );
         assert!(items.iter().all(|item| item.name.ends_with(".jpg")));
+        assert!(
+            items.iter().all(|item| item.key != 0),
+            "each item carries the scan's content key, which the dedupe compares"
+        );
         // A photograph the catalog holds but the disk lost: skipped, not queued to fail.
         std::fs::remove_file(&items[0].path).expect("removable");
         engine.refresh_changed().expect("refresh");
@@ -2569,17 +2581,27 @@ mod tests {
             sent: 3,
             kept: 1,
             removed: 2,
+            skipped: 1,
             ..SendOutcome::default()
         };
         i18n::set_current(english);
-        assert_eq!(sentence(&outcome), "Sent 3 photo(s): 1 kept, 2 to remove");
+        assert_eq!(
+            sentence(&outcome),
+            "Sent 3 photo(s): 1 kept, 2 to remove; 1 already on the computer",
+            "a skipped file is counted with the reason it did not move"
+        );
 
         i18n::set_current(arabic);
         let translated = sentence(&outcome);
         i18n::set_current(english);
         assert!(!translated.contains("Sent"), "no English is left: {translated}");
+        assert!(
+            !translated.contains("already on the computer"),
+            "the skip clause is Arabic: {translated}"
+        );
         assert!(translated.contains('٣'), "the count is in Arabic-Indic digits: {translated}");
         assert!(translated.contains("أُرسلت"), "the summary is Arabic: {translated}");
+        assert!(translated.contains("موجودة"), "the skip clause is Arabic: {translated}");
     }
 
     /// The removal's own words are the catalogue's too: the notice a person hears and the coda

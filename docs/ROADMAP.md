@@ -4176,7 +4176,10 @@ the on-device Files/Documents round trip remains open.
     2026-12-06:** `RemotePhoto` and `RemoteRow` carry the computer's `Photo.key` (with `#[serde(default)]`,
     so a page cache written before the field still opens), which is the identity the dedupe compares; the
     send path still uploads every selected file, so the check itself, the progress options and the badges
-    remain.
+    remain. **Also 2026-12-06:** the check itself — `library.keys` under the read scope answers the subset of
+    asked content keys the computer holds, a send asks once before its first byte and skips those files
+    (counting them in `skipped` and never removing one, since nothing moved), and a desktop that does not
+    answer the route still receives every file. The progress options and the `On server` badges remain.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
     timeline with a source badge, identity by content hash.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,

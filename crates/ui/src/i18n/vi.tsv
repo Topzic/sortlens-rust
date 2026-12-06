@@ -1021,6 +1021,7 @@
 	Nothing was sent	Không có gì được gửi
 	Sent {n} photo(s): {kept} kept, {removed} to remove	Đã gửi {n} ảnh: giữ {kept}, xóa {removed}
 	; {n} failed: {reason}	; {n} mục thất bại: {reason}
+	; {n} already on the computer	; {n} ảnh đã có trên máy tính
 	; {error}	; {error}
 	 (stopped)	 (đã dừng)
 	; removed {n} from this phone	; đã xóa {n} khỏi điện thoại này

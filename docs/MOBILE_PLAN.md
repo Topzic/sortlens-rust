@@ -4536,6 +4536,46 @@ can happen. Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/back.rs`,
 and `docs/ROADMAP.md`. Next: an Android device/emulator pass when an NDK is installed; SL-J11 phase 3
 (the onboarding question and the source switcher) remains the active sources loop's slice, not this one's.
 
+**Progress (2026-12-06, a send asks the computer which photographs it already has).** SL-J11.6's dedupe
+rung. The wire gains one read: `library.keys`, a registry command whose answer is the subset of the asked
+content keys the computer's library holds (`Engine::held_keys`, sorted, deduplicated; `0` is never held
+because it is no identity, and a row whose file is missing is not held either, or a skip would keep the
+bytes off the computer while its page says missing). The allow-list grants it under `read`, so a pairing
+that can browse can ask it — no new permission, no second endpoint. The queue asks once for the whole run before the first byte:
+`SendItem` gains `key`, which `items_for` fills from the phone's own `Photo.key`, and `Client::held_keys`
+batches at `MAX_KEYS = 4096` so a large selection is still one comparison. A file the computer already
+holds is not uploaded, is counted in `SendOutcome.skipped`, is marked finished in the progress report, and
+— the point of the rung — is never added to `to_remove`, because nothing moved and the toggle's promise is
+about a file that landed. The check is a courtesy, never a gate: a desktop older than the route still
+receives every file, and the queue test pins that fallback. The phone's sentence gains
+`; {n} already on the computer` in all six catalogue languages, the count in the reader's digits. A page
+row cached before the key existed reads `0`, so it is sent rather than skipped on an identity it does not
+have. Fail-then-pass: `sortlens-engine`'s `the_keys_command_answers_which_of_these_the_library_holds` was
+red with `Invalid("unknown command: library.keys")` and is green with the held subset, the empty answer,
+`0` matching nothing, a missing file excluded and a missing `keys` naming the argument; `sortlens-remote`'s
+`a_photograph_the_desktop_already_holds_is_not_sent_again` proves one upload, `skipped == 1`, no removal
+and progress reaching the total, and `a_desktop_without_the_dedupe_route_still_receives_every_file` proves
+the fallback; `sortlens-server`'s paged test asks the real server and reads the scanned key back under a
+read token; `sortlens-mobile`'s `the_items_come_from_the_catalog` now pins the key on every item and
+`the_run_s_sentences_read_the_interface_language` pins the skip clause in English and Arabic. Files:
+`crates/engine/src/{lib,command}.rs`, `crates/remote/src/{allowlist,client,send}.rs`,
+`apps/sortlens-mobile/src/send.rs`, `apps/sortlens-server/tests/client.rs`,
+`crates/mcp/src/examples.rs` (the worked `library.keys` call the coverage test demands), the six
+`crates/ui/src/i18n/*.tsv` catalogues, the published golden
+`apps/sortlens-cli/tests/golden/69 report as JSON.txt` (the registry's command count moves 105 → 106)
+and `apps/sortlens-cli/tests/golden.rs`, whose stale-claim scan now skips the AppleDouble `._*` sidecars
+an exFAT volume writes beside every golden (one `snapshot --update` on this Mac left 80, and the scan
+counted them as orphaned goldens), this section and `docs/ROADMAP.md`. Gates: `cargo fmt --all -- --check`
+clean; clippy `-p sortlens-engine -p sortlens-remote -p sortlens-mobile --all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-remote --lib` (66 passed), `cargo test -p sortlens-mobile --lib send::tests`
+(33 passed), the full `cargo xtask ci` (exit 0), `cargo xtask layers` (exit 0), `cargo xtask snapshot` (exit 0)
+and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — this slice paints no new scene
+and the reference set still cannot be recorded on this Mac (24 of the 31 scenes fail here). Not run: the
+Android half of `cargo xtask mobile` (no NDK on this machine).
+Next: the `On server` badge on the page rows (the row already carries the key and a run now knows which
+rows it skipped), then the Wi-Fi-only and per-item progress options, then the same compare against the
+mirror's snapshot while offline.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

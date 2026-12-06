@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::client::{Client, ClientError, LocalCopy, UploadItem, Wire};
+use crate::client::{Client, ClientError, LocalCopy, Transport, UploadItem, Wire};
 use crate::tls::Pin;
 
 /// One photograph queued for the desktop.
@@ -36,6 +36,10 @@ pub struct SendItem {
     pub name: String,
     /// Where the worker reads the bytes from.
     pub path: PathBuf,
+    /// The phone's content key for the file (SL-J11.6), so the run can ask the desktop which
+    /// files it already holds before uploading. `0` is no identity — a file indexed before the
+    /// scan read keys, or one the caller cannot key — and it matches nothing, so it is sent.
+    pub key: u64,
     /// The keep-or-remove toggle (SL-J05), chosen when the item is queued and applied on the
     /// ack — including when the transfer needed a resume to get there, because the decision
     /// lives on the item, not the connection.
@@ -55,6 +59,10 @@ pub struct SendOutcome {
     /// carries the decision out — this crate holds paths, not the library that can audit and
     /// delete a file — and one id appears here only when the server confirmed the bytes.
     pub to_remove: Vec<u64>,
+    /// Photographs the desktop's library already held, so the run did not upload them. They
+    /// stay on the phone whatever the toggle said: nothing was transferred, so nothing may be
+    /// removed, and no ack named them.
+    pub skipped: usize,
     /// Photographs that did not land, with the reason each one failed: a file that cannot be
     /// read, or the server's own refusal for that file. The run continues past these.
     pub failed: Vec<(u64, String)>,
@@ -261,10 +269,21 @@ fn run(
         finish(&shared, outcome);
         return;
     }
+    // One "which of these do you have?" for the whole run, before the first byte moves: the
+    // files the desktop's library already holds are not uploaded again (SL-J11.6).
+    let held = held_on_the_desktop(&mut client, &items);
     for item in &items {
         if cancel.load(Ordering::SeqCst) {
             outcome.cancelled = true;
             break;
+        }
+        if item.key != 0 && held.contains(&item.key) {
+            outcome.skipped += 1;
+            if let Ok(mut shared) = shared.lock() {
+                shared.done += 1;
+                shared.waiting = None;
+            }
+            continue;
         }
         {
             let Ok(mut shared) = shared.lock() else { return };
@@ -285,6 +304,19 @@ fn run(
         shared.waiting = None;
     }
     finish(&shared, outcome);
+}
+
+/// The keys the desktop says it already holds, among those the run's items carry (SL-J11.6).
+///
+/// Dedupe is a courtesy, never a gate: a check that fails still sends every item, which is
+/// exactly what the queue did before this question existed. `0` is no identity and is never
+/// asked, so an unkeyed item is sent rather than skipped on a key it does not have.
+fn held_on_the_desktop<T: Transport>(client: &mut Client<T>, items: &[SendItem]) -> std::collections::HashSet<u64> {
+    let keys: Vec<u64> = items.iter().map(|item| item.key).filter(|key| *key != 0).collect();
+    if keys.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    client.held_keys(&keys).map(|held| held.into_iter().collect()).unwrap_or_default()
 }
 
 /// Send one photograph, recording exactly one of the three ways it can go: landed, refused, or
@@ -411,11 +443,21 @@ mod tests {
 
     impl FakeServer {
         fn start() -> Self {
-            Self::start_with_optional(None)
+            Self::start_with_optional(None, Some(Vec::new()))
         }
 
         fn start_with(failure: Failure) -> Self {
-            Self::start_with_optional(Some(failure))
+            Self::start_with_optional(Some(failure), Some(Vec::new()))
+        }
+
+        /// A desktop whose library holds `keys`, for the upload dedupe (SL-J11.6).
+        fn start_holding(keys: Vec<u64>) -> Self {
+            Self::start_with_optional(None, Some(keys))
+        }
+
+        /// A desktop older than the dedupe route: it refuses `library.keys`.
+        fn start_without_keys() -> Self {
+            Self::start_with_optional(None, None)
         }
 
         /// How many requests the failure mode treated this way.
@@ -423,11 +465,13 @@ mod tests {
             self.failed.load(Ordering::SeqCst)
         }
 
-        fn start_with_optional(failure: Option<Failure>) -> Self {
+        fn start_with_optional(failure: Option<Failure>, held: Option<Vec<u64>>) -> Self {
             let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let worker_failed = failed.clone();
             let partials: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
             let worker_partials = partials.clone();
+            let held = Arc::new(Mutex::new(held));
+            let worker_held = held.clone();
             let listener = TcpListener::bind("127.0.0.1:0").expect("the fake server binds");
             let addr = listener.local_addr().expect("local addr").to_string();
             let stop = Arc::new(AtomicBool::new(false));
@@ -460,7 +504,8 @@ mod tests {
                                     }
                                     _ => {
                                         let Ok(mut partials) = worker_partials.lock() else { return };
-                                        let response = answer(&request, &mut partials);
+                                        let held = worker_held.lock().ok().and_then(|held| held.clone());
+                                        let response = answer(&request, &mut partials, held.as_deref());
                                         let _ = stream.write_all(response.as_bytes());
                                     }
                                 }
@@ -490,6 +535,11 @@ mod tests {
                 .map(|partials| partials.values().map(Vec::len).sum())
                 .unwrap_or_default()
         }
+
+        /// How many files this desktop was asked to upload at all.
+        fn uploads(&self) -> usize {
+            self.partials.lock().map(|partials| partials.len()).unwrap_or_default()
+        }
     }
 
     impl Drop for FakeServer {
@@ -499,6 +549,8 @@ mod tests {
     }
 
     struct RawRequest {
+        /// The request line, e.g. `POST /api HTTP/1.1`: the fake server routes on its path.
+        line: String,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     }
@@ -519,6 +571,7 @@ mod tests {
             }
         }
         let head = String::from_utf8_lossy(&raw).into_owned();
+        let line = head.lines().next().unwrap_or_default().to_string();
         let mut length = 0usize;
         let mut headers = Vec::new();
         for line in head.lines().skip(1) {
@@ -532,7 +585,7 @@ mod tests {
         }
         let mut body = vec![0u8; length];
         stream.read_exact(&mut body).ok()?;
-        Some(RawRequest { headers, body })
+        Some(RawRequest { line, headers, body })
     }
 
     /// Whether a request carries `header` with `contains` somewhere in its value.
@@ -543,7 +596,31 @@ mod tests {
             .any(|(name, value)| name.eq_ignore_ascii_case(header) && value.contains(contains))
     }
 
-    fn answer(request: &RawRequest, partials: &mut HashMap<String, Vec<u8>>) -> String {
+    fn answer(request: &RawRequest, partials: &mut HashMap<String, Vec<u8>>, held: Option<&[u64]>) -> String {
+        let path = request.line.split_whitespace().nth(1).unwrap_or_default();
+        if path == "/health" {
+            return http_answer(200, "{\"ok\":true}");
+        }
+        if path == "/api" {
+            // The dedupe's question (SL-J11.6): the keys this fake library holds among the ones
+            // asked for. Without the route, this is a desktop older than the check.
+            let call: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if call["method"] == "library.keys" {
+                let Some(known) = held else {
+                    return http_answer(404, "{\"ok\":false,\"error\":\"unknown command: library.keys\"}");
+                };
+                let asked: Vec<u64> = call["params"]["keys"]
+                    .as_array()
+                    .map(|rows| rows.iter().filter_map(serde_json::Value::as_u64).collect())
+                    .unwrap_or_default();
+                let mut answer: Vec<u64> = asked.into_iter().filter(|key| known.contains(key)).collect();
+                answer.sort_unstable();
+                answer.dedup();
+                let held = serde_json::to_string(&answer).unwrap_or_else(|_| "[]".to_string());
+                return http_answer(200, &format!("{{\"ok\":true,\"result\":{{\"held\":{held}}}}}"));
+            }
+            return http_answer(400, "{\"ok\":false,\"error\":\"the fake desktop knows only library.keys\"}");
+        }
         let header = |name: &str| {
             request
                 .headers
@@ -580,7 +657,12 @@ mod tests {
         } else {
             format!("{{\"ok\":true,\"received\":{received}}}")
         };
-        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        http_answer(200, &body)
+    }
+
+    /// One HTTP answer with its own length, the way the real server writes it.
+    fn http_answer(status: u16, body: &str) -> String {
+        format!("HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
     }
 
     fn item(id: u64, name: &str, path: &std::path::Path, remove: bool) -> SendItem {
@@ -588,7 +670,16 @@ mod tests {
             id,
             name: name.to_owned(),
             path: path.to_path_buf(),
+            key: 0,
             remove_after_upload: remove,
+        }
+    }
+
+    /// The same item with the phone's content key for the file (SL-J11.6).
+    fn keyed(id: u64, key: u64, name: &str, path: &std::path::Path, remove: bool) -> SendItem {
+        SendItem {
+            key,
+            ..item(id, name, path, remove)
         }
     }
 
@@ -632,6 +723,64 @@ mod tests {
         let report = queue.report();
         assert_eq!(report.total, 2);
         assert!(!report.running, "a finished run does not claim to be running");
+    }
+
+    /// The dedupe (SL-J11.6): a photograph whose content key the desktop's library already holds
+    /// is not uploaded again, and — whatever the keep-or-remove toggle said — it is never named
+    /// for removal, because nothing moved. The rest of the selection still lands.
+    #[test]
+    fn a_photograph_the_desktop_already_holds_is_not_sent_again() {
+        let server = FakeServer::start_holding(vec![0x5eed]);
+        let dir = std::env::temp_dir().join("sortlens-send-dedupe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        std::fs::write(&a, vec![1, 2, 3, 4]).expect("writable");
+        std::fs::write(&b, vec![5, 6]).expect("writable");
+        let mut queue = SendQueue::spawn(
+            server.addr(),
+            "tok-1",
+            vec![keyed(1, 0x5eed, "a.jpg", &a, true), keyed(2, 0xbeef, "b.jpg", &b, false)],
+        );
+        let outcome = wait_done(&mut queue);
+        assert_eq!(outcome.skipped, 1, "the held photograph is counted as skipped");
+        assert_eq!(outcome.sent, 1, "and the rest of the selection still lands");
+        assert_eq!(outcome.kept, 1);
+        assert_eq!(outcome.removed, 0);
+        assert!(
+            outcome.to_remove.is_empty(),
+            "a skipped photograph is never removed, even with the toggle on: nothing moved"
+        );
+        assert!(outcome.failed.is_empty());
+        assert_eq!(server.uploads(), 1, "the held file never reached /upload");
+        assert_eq!(server.held_total(), 2, "only the file the desktop lacked was transferred");
+        assert_eq!(queue.report().done, 2, "a skipped item is finished, so progress reaches the total");
+    }
+
+    /// A desktop older than the dedupe route still receives every file: the check is a courtesy,
+    /// never a gate that loses a send.
+    #[test]
+    fn a_desktop_without_the_dedupe_route_still_receives_every_file() {
+        let server = FakeServer::start_without_keys();
+        let dir = std::env::temp_dir().join("sortlens-send-old-desktop");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        std::fs::write(&a, vec![1, 2, 3, 4]).expect("writable");
+        std::fs::write(&b, vec![5, 6]).expect("writable");
+        let mut queue = SendQueue::spawn(
+            server.addr(),
+            "tok-1",
+            vec![keyed(1, 0x5eed, "a.jpg", &a, false), keyed(2, 0xbeef, "b.jpg", &b, false)],
+        );
+        let outcome = wait_done(&mut queue);
+        assert_eq!(outcome.skipped, 0, "a refused check skips nothing");
+        assert_eq!(outcome.sent, 2, "every selected file is sent");
+        assert_eq!(server.uploads(), 2);
+        assert!(outcome.failed.is_empty());
+        assert_eq!(outcome.error, None);
     }
 
     #[test]

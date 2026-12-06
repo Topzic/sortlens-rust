@@ -282,6 +282,11 @@ pub const EXAMPLES: &[Example] = &[
         note: "Rewrites the log, refusing if the audit found damage.",
     },
     Example {
+        command: "library.keys",
+        args: r#"{"keys": [1]}"#,
+        note: "keys: content keys, e.g. from page rows; answers the subset this library holds (0 matches nothing, and a missing file is not held), so a client can skip re-uploading what is already here.",
+    },
+    Example {
         command: "library.snapshot",
         args: "{}",
         note: "The whole library as one snapshot JSON object, the exact state a paired client opens with Engine::open_memory and saves back between sessions.",

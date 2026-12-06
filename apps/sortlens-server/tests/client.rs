@@ -222,6 +222,14 @@ fn a_paired_device_reads_the_library_a_page_at_a_time() {
     // outran a shrinking library must not read as an error.
     let past = device.page(99, 10).expect("a page past the end answers");
     assert_eq!((past.total, past.photos.len()), (2, 0));
+
+    // The upload dedupe's question over the real wire (SL-J11.6): the page rows carry the
+    // computer's content keys, and a read-scoped device gets the held subset back.
+    let keyed = device.page(0, 2).expect("the keyed page");
+    let keys: Vec<u64> = keyed.photos.iter().map(|photo| photo.key).collect();
+    assert!(keys.iter().all(|key| *key != 0), "a scanned file has a content key");
+    let held = device.held_keys(&[keys[0], 42]).expect("the dedupe question");
+    assert_eq!(held, vec![keys[0]], "the server holds the scanned key and not an invented one");
 }
 
 /// The snapshot string opened as the engine the phone holds, for a count assertion.

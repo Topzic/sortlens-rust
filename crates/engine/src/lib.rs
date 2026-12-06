@@ -1268,6 +1268,30 @@ impl Engine {
         }
     }
 
+    /// Which of `keys` the library holds, sorted and deduplicated (SL-J11.6).
+    ///
+    /// A phone's upload asks this before it sends, so a photograph the computer already has is
+    /// not transferred again. `0` is no identity — a page cached before the field carried keys
+    /// reads it — so it is never answered as held.
+    #[must_use]
+    pub fn held_keys(&self, keys: &[u64]) -> Vec<u64> {
+        let wanted: std::collections::HashSet<u64> = keys.iter().copied().filter(|key| *key != 0).collect();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        // A row whose file is gone is not held: its key is still in the catalog, but skipping
+        // the upload on it would keep the bytes off the computer while its page says missing.
+        let mut held: Vec<u64> = self
+            .photo_refs()
+            .filter(|photo| !photo.missing)
+            .map(|photo| photo.key)
+            .filter(|key| wanted.contains(key))
+            .collect();
+        held.sort_unstable();
+        held.dedup();
+        held
+    }
+
     /// Applied batches, newest last, for the rejects bin.
     pub fn deleted_batches(&self) -> &[sortlens_cull::trash::DeletedBatch] {
         &self.deleted
@@ -3696,6 +3720,20 @@ impl Engine {
                     "sort": sort.id(),
                     "photos": page.photos,
                 }))
+            }
+            "library.keys" => {
+                let asked = args
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::Invalid("keys is required".into()))?;
+                let mut keys = Vec::with_capacity(asked.len());
+                for key in asked {
+                    let key = key
+                        .as_u64()
+                        .ok_or_else(|| Error::Invalid("every key must be a whole number".into()))?;
+                    keys.push(key);
+                }
+                Ok(json!({ "held": self.held_keys(&keys) }))
             }
             "library.snapshot" => Ok(json!({ "snapshot": self.snapshot_json()? })),
             "photo.rate" => {
@@ -9394,6 +9432,45 @@ mod tests {
             .run("photo.rate", &json!({ "ids": [ids[1]], "stars": 0, "expect": rev }))
             .expect_err("stale");
         assert!(matches!(stale, Error::StaleRevision { .. }), "the guard holds in memory: {stale:?}");
+    }
+
+    /// The wire's "which of these do you have?" question (SL-J11.6's upload dedupe): the
+    /// answer is the subset of the asked content keys the library holds, so a phone can skip
+    /// the files the computer already has instead of sending the same bytes again.
+    #[test]
+    fn the_keys_command_answers_which_of_these_the_library_holds() {
+        let (_lib, photos, mut engine) = library_with_images("keys-command", 2);
+        let page = engine.page(&Filter::default(), Sort::Natural, 0, 10).photos;
+        assert_eq!(page.len(), 2);
+        let held: Vec<u64> = page.iter().map(|photo| photo.key).collect();
+        assert!(held.iter().all(|key| *key != 0), "a scanned file has a content key");
+
+        let answer = engine
+            .run("library.keys", &json!({ "keys": [held[1], held[0], held[1], 42] }))
+            .expect("keys");
+        let mut expected = vec![held[0], held[1]];
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(answer["held"], json!(expected), "the held subset, sorted and once");
+
+        let none = engine.run("library.keys", &json!({ "keys": [42] })).expect("keys");
+        assert_eq!(none["held"], json!([]), "a key no file carries is not held");
+
+        let zero = engine.run("library.keys", &json!({ "keys": [0] })).expect("keys");
+        assert_eq!(zero["held"], json!([]), "0 is no identity, so it matches no file");
+
+        // A row whose file the disk lost is not held: the computer lists it as missing, but
+        // skipping the upload on its key would leave the bytes nowhere.
+        assert_ne!(held[0], held[1], "two different files, two keys");
+        std::fs::remove_file(photos.0.join("IMG_0001.jpg")).expect("removable");
+        engine.run("library.health", &json!({})).expect("health");
+        let after = engine.run("library.keys", &json!({ "keys": held.clone() })).expect("keys");
+        let mut present = vec![held[0]];
+        present.sort_unstable();
+        assert_eq!(after["held"], json!(present), "only the file still on the disk is held");
+
+        let missing = engine.run("library.keys", &json!({})).expect_err("the keys are required");
+        assert!(missing.to_string().contains("keys"), "the refusal names the argument: {missing}");
     }
 
     /// A fresh client — no snapshot yet — is an honest empty library, and its own snapshot

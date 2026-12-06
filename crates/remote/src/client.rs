@@ -22,6 +22,10 @@ pub const MAX_PAGE: usize = 512;
 /// The most stars a photograph may carry, the desktop engine's own ceiling (M9).
 pub const MAX_STARS: u8 = 5;
 
+/// The most content keys one `library.keys` call may carry (SL-J11.6). A selection larger than
+/// this is asked in batches; the wire answers one list, so the client unions them.
+pub const MAX_KEYS: usize = 4096;
+
 /// Why a client call failed.
 #[derive(Debug)]
 pub enum ClientError {
@@ -187,6 +191,25 @@ pub fn call_answer(response: Response) -> Result<Value, ClientError> {
     } else {
         Err(server_error(response.status, &body))
     }
+}
+
+/// The keys a `library.keys` answer says the desktop's library holds.
+///
+/// A row the answer cannot read is a refusal, not a key that silently vanishes: a key read as
+/// "not held" would upload a file the computer already has.
+pub fn held_keys_from_result(result: &Value) -> Result<Vec<u64>, ClientError> {
+    let held = result.get("held").and_then(Value::as_array).ok_or_else(|| ClientError::Server {
+        status: 200,
+        message: "the keys answer carried no held list".to_string(),
+    })?;
+    let mut keys = Vec::with_capacity(held.len());
+    for row in held {
+        keys.push(row.as_u64().ok_or_else(|| ClientError::Server {
+            status: 200,
+            message: "the keys answer carried a key that is not a whole number".to_string(),
+        })?);
+    }
+    Ok(keys)
 }
 
 /// The snapshot string inside a `library.snapshot` result — the state a client opens
@@ -518,6 +541,22 @@ impl<T: Transport> Client<T> {
     /// and saves back between sessions.
     pub fn snapshot(&mut self) -> Result<String, ClientError> {
         snapshot_from_result(&self.call("library.snapshot", &json!({}))?)
+    }
+
+    /// Which of `keys` the desktop's library already holds (SL-J11.6), sorted and deduplicated.
+    ///
+    /// This is the upload dedupe's question: a phone that is about to send a selection asks once
+    /// and skips the files the computer already has, instead of transferring the bytes again.
+    /// A key the library does not hold is simply absent from the answer.
+    pub fn held_keys(&mut self, keys: &[u64]) -> Result<Vec<u64>, ClientError> {
+        let mut held = Vec::new();
+        for batch in keys.chunks(MAX_KEYS) {
+            let answer = self.call("library.keys", &json!({ "keys": batch }))?;
+            held.extend(held_keys_from_result(&answer)?);
+        }
+        held.sort_unstable();
+        held.dedup();
+        Ok(held)
     }
 
     /// One photograph's stars, through the registry's own `photo.rate` under the token's
@@ -1155,6 +1194,31 @@ mod tests {
         assert_eq!(page.photos[1].label, None, "a row with no label carries none");
         assert!(page.photos[1].tags.is_empty(), "and no keywords");
         assert_eq!(page.next_offset(), Some(4), "the window's end, not the offset plus one");
+    }
+
+    /// The upload dedupe's question (SL-J11.6): the phone asks `library.keys` with the selection
+    /// it is about to send and reads back only the keys the desktop already holds. A malformed
+    /// answer is refused rather than read as "not held", which would upload the file again.
+    #[test]
+    fn the_dedupe_question_names_the_keys_the_desktop_holds() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "held": [9, 7] } })),
+            error_json(200, json!({ "ok": true, "result": { "held": ["not a key"] } })),
+        ]));
+        client.token = Some("t".to_string());
+        let held = client.held_keys(&[9, 7, 42]).expect("the desktop answers");
+        assert_eq!(held, vec![7, 9], "the held subset, sorted");
+        let (_, path, _, body) = &client.transport.requests[0];
+        assert_eq!(path, "/api");
+        let call: Value = serde_json::from_slice(body).expect("a JSON call");
+        assert_eq!(call["method"], "library.keys", "the catalogue's own command, not a second API");
+        assert_eq!(call["params"]["keys"], json!([9, 7, 42]), "the selection, in the caller's order");
+
+        let broken = client.held_keys(&[7]).expect_err("a malformed key is refused");
+        assert!(
+            broken.to_string().contains("whole number"),
+            "the refusal says what is wrong: {broken}"
+        );
     }
 
     /// The phone's own question rides with `library.page`: a grid filtered to four stars and

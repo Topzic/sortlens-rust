@@ -31,6 +31,9 @@ pub const TABLE: &[(&str, Permission)] = &[
     ("collection.search", Permission::Read),
     ("memories.list", Permission::Read),
     ("library.audit", Permission::Read),
+    // "Which of these do you have?" — the upload dedupe's question (SL-J11.6). Only the keys
+    // asked for are answered, so a phone never has to pull the whole library to compare.
+    ("library.keys", Permission::Read),
     // The snapshot is the state itself, so a client that cannot hold the op log can hold the
     // library: a device opens it through `Engine::open_memory` (SL-J02).
     ("library.snapshot", Permission::Read),
@@ -211,6 +214,11 @@ mod tests {
     #[test]
     fn scopes_map_as_documented() {
         assert_eq!(permission_for("library.page"), Some(Permission::Read));
+        assert_eq!(
+            permission_for("library.keys"),
+            Some(Permission::Read),
+            "the dedupe question is a read, and a pairing grants it"
+        );
         assert_eq!(permission_for("photo.delete"), Some(Permission::Delete));
         assert_eq!(permission_for("library.restoreBatch"), Some(Permission::Delete));
         assert_eq!(

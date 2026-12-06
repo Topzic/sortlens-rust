@@ -1023,6 +1023,7 @@
 	Nothing was sent	ไม่ได้ส่งอะไรเลย
 	Sent {n} photo(s): {kept} kept, {removed} to remove	ส่งรูปภาพ {n} รูปแล้ว: เก็บไว้ {kept} รูป, จะลบ {removed} รูป
 	; {n} failed: {reason}	; ล้มเหลว {n} รายการ: {reason}
+	; {n} already on the computer	; มี {n} รูปอยู่บนคอมพิวเตอร์แล้ว
 	; {error}	; {error}
 	 (stopped)	 (หยุดแล้ว)
 	; removed {n} from this phone	; ลบ {n} รูปออกจากโทรศัพท์เครื่องนี้แล้ว

@@ -141,6 +141,14 @@ impl Registry {
                     status: Status::Ready,
                 },
                 CommandSpec {
+                    id: "library.keys",
+                    label: "Match Content Keys",
+                    group: Group::Library,
+                    shortcut: None,
+                    menu: "Library > Match Content Keys",
+                    status: Status::Ready,
+                },
+                CommandSpec {
                     id: "photo.rate",
                     label: "Set Rating",
                     group: Group::Review,

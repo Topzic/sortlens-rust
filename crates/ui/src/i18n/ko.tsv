@@ -1021,6 +1021,7 @@
 	Nothing was sent	보낸 사진이 없습니다
 	Sent {n} photo(s): {kept} kept, {removed} to remove	사진 {n}장을 보냈습니다: {kept}장 유지, {removed}장 제거 예정
 	; {n} failed: {reason}	; {n}개 실패: {reason}
+	; {n} already on the computer	; {n}장은 이미 컴퓨터에 있습니다
 	; {error}	; {error}
 	 (stopped)	 (중지됨)
 	; removed {n} from this phone	; 이 휴대폰에서 {n}장 제거됨

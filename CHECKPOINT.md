@@ -1,5 +1,46 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-thirty-seventh) — a send asks the computer which photographs it already has
+
+- **Slice.** SL-J11.6's dedupe rung. The wire gains `library.keys` (a registry `CommandSpec`, an
+  `Engine::run` arm and `Engine::held_keys`): the answer is the subset of the asked content keys the
+  library holds, sorted and deduplicated, never `0` (no identity) and never a row whose file is missing
+  (skipping it would keep the bytes off the computer while its page says missing). The allow-list
+  grants it under `read`, so a pairing that can browse can ask it — no new permission and no second
+  endpoint. `SendItem` gains `key`, filled by the phone's `items_for` from `Photo.key`;
+  `Client::held_keys` asks in batches of `MAX_KEYS = 4096`, and the queue asks once before the first
+  byte, skips the held files, counts them in `SendOutcome.skipped`, marks them finished in the progress
+  report and never names one for removal. The check is a courtesy, never a gate: a refused check (a
+  desktop older than the route) still sends every file. The phone's sentence gains
+  `; {n} already on the computer` in all six catalogues, the count in the reader's digits.
+- **Fail-then-pass.** `sortlens-engine`'s `the_keys_command_answers_which_of_these_the_library_holds`
+  was red with `Invalid("unknown command: library.keys")` and is green with the held subset, the empty
+  answer, `0` matching nothing, a missing file excluded and a missing `keys` argument named;
+  `sortlens-remote`'s `a_photograph_the_desktop_already_holds_is_not_sent_again` (one upload,
+  `skipped == 1`, nothing to remove, done reaching the total) and
+  `a_desktop_without_the_dedupe_route_still_receives_every_file`; `sortlens-server`'s paged test asks
+  the real server over a read token; `sortlens-mobile`'s `the_items_come_from_the_catalog` and
+  `the_run_s_sentences_read_the_interface_language` pin the key and the clause. The published
+  `69 report as JSON` golden moves 105 → 106 commands, and the golden scan now skips the AppleDouble
+  `._*` sidecars an exFAT volume writes beside every golden (one `snapshot --update` here left 80 and
+  the scan counted them as orphaned).
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-engine`, `sortlens-remote` and
+  `sortlens-mobile` with `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib`
+  (66 passed), `cargo test -p sortlens-mobile --lib send::tests` (33 passed), `cargo test -p
+  sortlens-mcp --lib examples::` (3 passed) and `cargo test -p sortlens-cli --test golden` (5 passed);
+  `cargo xtask layers`; the full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (5 passed, every
+  published output unchanged, exit 0) and `cargo xtask mobile ios` (exit 0).
+  Not run: `cargo xtask screenshots` — no paint changed and this Mac's renderer still fails 24 of the
+  31 recorded scenes. Not run: the Android half of `cargo xtask mobile` (no NDK on this machine).
+- **Files.** `crates/engine/src/{lib,command}.rs`, `crates/remote/src/{allowlist,client,send}.rs`,
+  `apps/sortlens-mobile/src/send.rs`, `apps/sortlens-server/tests/client.rs`, `crates/mcp/src/examples.rs`,
+  the six `crates/ui/src/i18n/*.tsv` catalogues,
+  `apps/sortlens-cli/tests/golden/{69 report as JSON.txt,golden.rs}`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.6's remaining: the `On server` badge on the page rows (the row carries the key and a
+  run now knows which rows it skipped), the per-item progress and Wi-Fi-only options, and the same
+  compare against the mirror's snapshot while offline.
+
 ## 2026-12-06 (two-hundred-and-thirty-sixth) — the computer's page row carries the content key an upload dedupe compares
 
 - **Slice.** SL-J11.6's first rung. The audit found the identity already on the wire and the phone dropping
@@ -12514,6 +12555,12 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.6's dedupe rung: the read `library.keys` answers which of the
+asked content keys the computer holds (sorted, deduplicated, never `0` or a missing file), and the phone's
+send asks once before its first byte, skips the held files, counts them in `skipped` and never removes one;
+a desktop without the route still receives every file. Gates were clean. **Next:** the `On server` badge on
+the page rows (the row carries the key and a run now knows which rows it skipped), then the Wi-Fi-only and
+per-item progress options, then the same compare against the mirror's snapshot while offline.
 **Latest (2026-12-06).** Shipped SL-J11.6's first rung: the wire's page row carries the computer's
 `Photo.key` (`RemotePhoto.key`, `RemoteRow.key`, `#[serde(default)]` so a page cached before the field
 still opens with 0), which is the identity the upload dedupe compares; the send path still uploads

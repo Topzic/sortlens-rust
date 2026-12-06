@@ -990,6 +990,7 @@
 	Nothing was sent	沒有傳送任何內容
 	Sent {n} photo(s): {kept} kept, {removed} to remove	已傳送 {n} 張相片：保留 {kept} 張，待移除 {removed} 張
 	; {n} failed: {reason}	；{n} 項失敗：{reason}
+	; {n} already on the computer	；{n} 張已在電腦上
 	; {error}	；{error}
 	 (stopped)	（已停止）
 	; removed {n} from this phone	；已從這支手機移除 {n} 張
