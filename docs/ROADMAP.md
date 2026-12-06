@@ -4216,6 +4216,15 @@ the on-device Files/Documents round trip remains open.
       annotation, a collection, a staged cull and a send run all take that one door. Proven by
       `crates/remote`'s `a_plain_link_off_this_machine_is_refused` and `sortlens-mobile`'s
       `a_pairing_to_another_computer_without_a_fingerprint_is_refused`. Landed 2026-12-06.
+    - [x] The VPN guide and the token store's honest line: `docs/REMOTE.md` is the one place the
+      product says how a phone reaches a computer that is not its own machine — the same LAN or a
+      VPN/overlay the owner already runs, `--bind lan`'s pinned identity and printed
+      `sortlens://pair` line, the retry schedule when the computer is away, and the routes it
+      never takes (no port forwarding, no relay, no plaintext link off this machine). It records
+      that Android still keeps its token in a `0600` file rather than the Keystore, which is the
+      honest note this row allows in place of that parity. `cargo xtask docs` now fails when the
+      guide stops naming the link, the flag or the plaintext route. Landed 2026-12-06.
+    - [ ] Still open in this row: a QR code, Android's intent filter, and Android Keystore parity.
   - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
 

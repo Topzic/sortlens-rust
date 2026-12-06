@@ -4839,7 +4839,35 @@ Gates: `cargo xtask ci` green (fmt, workspace clippy `-D warnings`, 1,476 tests,
 roots, assets, fonts, version, attribution, a11y, docs, templates, workflows); the touched crates
 alone hold 74 + 34 + 170 + 426 tests, no failures; `cargo xtask snapshot` 5 passed and unchanged;
 `cargo xtask mobile ios` builds. `cargo xtask screenshots` still fails on this Mac's renderer (24
-of 31 scenes), and the Android half of `cargo xtask mobile` still needs an NDK.
+
+**Progress (2026-12-06, how the phone reaches a computer that is not its own machine is written
+down).** SL-J11.8's guide rung and the honest note its Android half allows. The remote protocol
+was already there — the pinned identity, the printed `sortlens://pair` link, the scoped token, the
+retry schedule — but the two things a person actually has to decide (which network, and whether
+the wire is proved) lived only in a `--help` text and a deployment line. `docs/REMOTE.md` now
+holds the guide: the two supported shapes (one LAN, or a VPN/overlay the owner already runs, so
+the reach is what that network gives and never "from anywhere"), the `--bind lan` start and its
+printed fingerprint, opening the link on an iPhone, the fact that filling is not pairing, Test
+before Pair, what the chip's three words mean and the 5 s–60 s retry, how a refused fingerprint
+is refused before the code leaves, revocation from the phone and from the computer, and what
+must never be opened (no port forwarding, no relay, no plaintext link off this machine). It also
+states the limit this build still has: Android keeps its token in a `0600` file beside the
+catalogue, not the Keystore (M8), and cannot open a link until its intent filter exists.
+`xtask`'s `docs` gate now reads the guide and fails when it stops naming `sortlens://pair`,
+`--bind lan` or `--allow-plaintext-lan` — a renamed flag or a moved safety rule cannot leave the
+guide telling a person to do something that no longer works. `docs/UX.md` points at it, and
+`docs/USER_TESTING.md` gains UT-J12 (the same walk) while UT-J11's stale "planned, not painted"
+note is replaced with what is actually true.
+Fail-then-pass: the gate check was written before the file existed and `cargo xtask docs` was red
+with `docs/REMOTE.md: No such file or directory (os error 2)`; with the guide and README row it is
+green (`xtask docs: ok`). Files: `docs/REMOTE.md`, `README.md`, `docs/UX.md`,
+`docs/USER_TESTING.md`, `xtask/src/main.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`.
+Gates: `cargo fmt --all -- --check` clean; clippy on `xtask` with `--all-targets -- -D warnings`
+(exit 0); `cargo xtask ci` (exit 0, including `layers`, `docs`, `a11y` and `workflows`);
+`cargo xtask snapshot` (exit 0, five goldens unchanged). Not run: `cargo xtask screenshots` —
+nothing paints; the Android half of `cargo xtask mobile` (no NDK here). No new interface string,
+so the six catalogues are unchanged. Next: SL-J11.8's remaining rungs — a QR code and Android's
+intent filter, then Keystore parity — then SL-J11.9.
 
 ## Next slice and execution rules
 

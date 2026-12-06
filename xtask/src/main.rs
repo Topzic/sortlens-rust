@@ -950,6 +950,20 @@ fn docs() -> Result<(), String> {
     if readme.contains("No account, no cloud") {
         problems.push("README.md still says \"No account, no cloud\", which SL-J11's optional own computer makes untrue".to_string());
     }
+    // The remote-access guide is the only place the product says how a phone reaches a computer
+    // that is not on its own machine. Its three facts are the ones a rename or a security change
+    // moves: the link a person opens, the flag that serves another machine at all, and the one
+    // plaintext route, which the guide has to name so it can refuse it.
+    let remote = fs::read_to_string("docs/REMOTE.md").map_err(|error| format!("docs/REMOTE.md: {error}"))?;
+    for (fact, why) in [
+        ("sortlens://pair", "the pairing link sortlens-server prints"),
+        ("--bind lan", "the flag that serves a machine other than this one"),
+        ("--allow-plaintext-lan", "the plaintext route the guide refuses off loopback"),
+    ] {
+        if !remote.contains(fact) {
+            problems.push(format!("docs/REMOTE.md does not name {fact}, {why}"));
+        }
+    }
 
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {

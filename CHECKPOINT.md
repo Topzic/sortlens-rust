@@ -12818,6 +12818,35 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** The QR and the link on the desktop's Sync & devices screen, Android's intent filter, then the
   rest of SL-J11.8: revocation UI, a VPN guide, plaintext refusal off loopback and Android Keystore parity.
 
+## 2026-12-06 (two-hundred-and-fifth) — how the phone reaches a computer that is not its own machine
+
+- **Slice.** SL-J11.8's guide rung, and the honest note its Android half allows: the network a
+  phone uses to reach the owner's computer was described only in `--help` and one deployment line.
+- **Guide.** `docs/REMOTE.md` covers the two supported shapes (one LAN, or a VPN/overlay the owner
+  already runs — the reach is that network's, never "from anywhere"), `sortlens-server --bind lan`
+  and the pinned fingerprint it prints, the `sortlens://pair` line and the iPhone's fill (filling is
+  not pairing), Test before Pair, what the chip's `not checked yet`/`reachable`/`away` mean and the
+  5 s–60 s retry, a refused fingerprint being refused before the code leaves, revocation from
+  either end, and the routes never taken: no port forwarding, no relay, no plaintext link off this
+  machine. It also says what is still owed: Android keeps its token in a `0600` file rather than the
+  Keystore (M8) and cannot open a link until its intent filter exists.
+- **Gate.** `xtask/src/main.rs`'s `docs()` reads the guide and fails when it stops naming
+  `sortlens://pair`, `--bind lan` or `--allow-plaintext-lan`, so a renamed flag or a changed safety
+  rule cannot leave instructions that no longer work. `docs/UX.md` points at the guide;
+  `docs/USER_TESTING.md` gains UT-J12 and UT-J11's stale "planned, not painted" note is corrected.
+- **Fail-then-pass.** The check was written before the file existed: `cargo xtask docs` red with
+  `docs/REMOTE.md: No such file or directory (os error 2)`; green (`xtask docs: ok`) with the guide
+  and its README row.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `xtask` with `--all-targets -- -D warnings`
+  (exit 0); `cargo xtask ci` (exit 0, including `layers`, `docs`, `a11y` and `workflows`);
+  `cargo xtask snapshot` (exit 0, five goldens unchanged). Not run: `cargo xtask screenshots` —
+  nothing paints; the Android half of `cargo xtask mobile` (no NDK here). No new interface string,
+  so the six catalogues are unchanged.
+- **Files.** `docs/REMOTE.md`, `README.md`, `docs/UX.md`, `docs/USER_TESTING.md`, `xtask/src/main.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.8's remaining rungs — a QR code and Android's intent filter, then Keystore
+  parity — then SL-J11.9's sweep.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -12833,6 +12862,14 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.8's guide rung: `docs/REMOTE.md` says how a phone reaches a
+computer that is not its own machine (one LAN, or the owner's own VPN/overlay; `--bind lan` and its
+pinned fingerprint; the `sortlens://pair` line; Test before Pair; the retry schedule; revocation; no
+port forwarding, no relay, no plaintext link off this machine) and records that Android still keeps
+its token in a `0600` file rather than the Keystore. `cargo xtask docs` now fails when the guide
+stops naming the link, the flag or the plaintext route (red on the missing file, green with it).
+`cargo xtask ci` and `snapshot` were clean. **Next:** a QR code and Android's intent filter, then
+Keystore parity, then SL-J11.9's sweep.
 **Latest (2026-12-06).** Shipped SL-J11.6's dedupe rung: the read `library.keys` answers which of the
 asked content keys the computer holds (sorted, deduplicated, never `0` or a missing file), and the phone's
 send asks once before its first byte, skips the held files, counts them in `skipped` and never removes one;

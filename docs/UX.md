@@ -114,8 +114,11 @@ computer is reachable, holding the switch between two configured sources; offlin
 computer is away and how old the last sync is rather than painting an empty grid, and it never
 implies a connection nobody verified. The upload screen keeps this section's keep-or-remove switch, and
 has per-item byte progress (a bar for the photograph in flight) and an **On server** badge on
-photographs the computer holds. Only the Wi-Fi-only choice is still planned. Every string is a catalogue row in all six catalogues, each control is one
-accessibility element inside the safe area, and the desktop layout does not change.
+photographs the computer holds. Every string is a catalogue row in all six catalogues, each
+control is one accessibility element inside the safe area, and the desktop layout does not
+change. How the two machines are put on one network — the same LAN, or a VPN or overlay the
+owner already runs — is [`docs/REMOTE.md`](REMOTE.md), which also names the route that is never
+opened: no port forwarding, and no plaintext link off this machine (SL-J11.8).
 
 What the phone still lacks is named in the roadmap's 3b row: a device build and the iOS Photos library. The
 font set a phone build embeds is already trimmed to the shipped languages' scripts (`CRAFT_FONTS_SCRIPTS`,
