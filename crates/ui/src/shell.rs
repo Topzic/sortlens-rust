@@ -460,6 +460,12 @@ pub enum Action {
     /// the delete scope and holds the computer's receipt. The ids travel with the mode because the
     /// computer applies to the rows this page staged, not to its own idea of the batch.
     CullApplyRemote(DeleteMode, Vec<PhotoId>),
+    /// Rename one keyword on the computer (SL-J11.5). The mirror is the computer's copy, so a
+    /// vocabulary write made here would leave the two catalogues naming different words.
+    RenameTagRemote(String, String),
+    /// Remove one keyword from every photo on the computer (SL-J11.5), the vocabulary's other
+    /// write and the same rule about whose catalogue owns the word.
+    DeleteTagRemote(String),
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -3012,7 +3018,7 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
         bell_popover(ui, state, t);
     }
     if state.tag_edit.is_some() {
-        tag_edit_dialog(ui, state, t, engine);
+        tag_edit_dialog(ui, state, t, engine, actions);
     }
     if state.quit_open {
         quit_dialog(ui, state, t, engine, actions);
@@ -6281,7 +6287,17 @@ fn sidebar_foot(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engin
 }
 
 /// The context menu's delete: take the keyword off every photo and say what happened.
-fn delete_keyword_everywhere(state: &mut UiState, engine: &mut Engine, tag: &str) {
+///
+/// With the computer's library open the vocabulary belongs to the computer (SL-J11.5), so the
+/// delete is the wire's `tag.delete` and the copy keeps the word until the next sync can drop
+/// it honestly. With this phone's library open it is the engine's, as before.
+fn delete_keyword_everywhere(state: &mut UiState, engine: &mut Engine, actions: &mut Vec<Action>, tag: &str) {
+    if state.library_active == LibraryChoice::Server {
+        actions.push(Action::DeleteTagRemote(tag.to_owned()));
+        // A filter pointing at the deleted word would show an empty grid until the sync lands.
+        state.tag_filters.retain(|active| active != tag);
+        return;
+    }
     match engine.delete_tag(tag) {
         Ok(0) => state.notice(crate::i18n::fmt("#{tag} is not used by any photo", &[("tag", tag)])),
         Ok(count) => {
@@ -16719,7 +16735,7 @@ fn confirm_action_rows(
             match action {
                 ConfirmAction::RemoveFolder(root) => actions.push(Action::RemoveRoot(root.clone())),
                 ConfirmAction::DeleteCollections(ids) => delete_collections_now(state, engine, ids),
-                ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, tag),
+                ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, actions, tag),
                 ConfirmAction::ClearLocalData => actions.push(Action::ClearLocalData),
             }
             *close = true;
@@ -17980,8 +17996,43 @@ fn cull_drag_offset(origin: Option<egui::Pos2>, pointer: Option<egui::Pos2>, liv
     }
 }
 
+/// Rename one keyword where the vocabulary lives (SL-J11.5).
+///
+/// With this phone's own library open the engine does the rename and says the count, as every
+/// build before it did. With the computer's library open the shell is reading a copy: a rename
+/// written here would leave the computer's catalogue with the old word and make the next sync
+/// refuse to replace the copy, so the shell asks the host for the computer's own `tag.rename`
+/// and writes nothing. Returns whether the editor may close — a refused local rename keeps it up
+/// with its field, as before.
+fn rename_keyword(state: &mut UiState, engine: &mut Engine, actions: &mut Vec<Action>, from: &str, to: &str) -> bool {
+    if state.library_active == LibraryChoice::Server {
+        actions.push(Action::RenameTagRemote(from.to_owned(), to.to_owned()));
+        // A filter naming the old word would paint an empty grid until the next sync renames it.
+        state.tag_filters.retain(|tag| tag != from);
+        return true;
+    }
+    match engine.rename_tag(from, to) {
+        Ok(count) if count > 0 => {
+            state.notice(crate::i18n::fmt(
+                "Renamed #{tag} on {n} photo(s)",
+                &[("tag", from), ("n", &format_count(count as u64))],
+            ));
+            state.tag_filters.retain(|tag| tag != from);
+            true
+        }
+        Ok(_) => {
+            state.notice(crate::i18n::fmt("#{tag} is not used by any photo", &[("tag", from)]));
+            true
+        }
+        Err(error) => {
+            state.notice_problem(error.to_string());
+            false
+        }
+    }
+}
+
 /// Rename a keyword everywhere, merging when the new name is already in use.
-fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine) {
+fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     let Some((from, typing)) = state.tag_edit.clone() else {
         return;
     };
@@ -18009,20 +18060,8 @@ fn tag_edit_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
         open = false;
     }
     if commit {
-        match engine.rename_tag(&from, &text) {
-            Ok(count) if count > 0 => {
-                state.notice(crate::i18n::fmt(
-                    "Renamed #{tag} on {n} photo(s)",
-                    &[("tag", &from), ("n", &format_count(count as u64))],
-                ));
-                state.tag_filters.retain(|tag| tag != &from);
-                state.tag_edit = None;
-            }
-            Ok(_) => {
-                state.notice(crate::i18n::fmt("#{tag} is not used by any photo", &[("tag", &from)]));
-                state.tag_edit = None;
-            }
-            Err(error) => state.notice_problem(error.to_string()),
+        if rename_keyword(state, engine, actions, &from, &text) {
+            state.tag_edit = None;
         }
         return;
     }
@@ -23820,13 +23859,13 @@ mod tests {
             // is what a real frame's next frame already has.
             let mut warm = ctx.run_ui(input(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    tag_edit_dialog(ui, state, &tokens, engine);
+                    tag_edit_dialog(ui, state, &tokens, engine, &mut Vec::new());
                 });
             });
             warm.textures_delta.clear();
             let mut out = ctx.run_ui(input(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    tag_edit_dialog(ui, state, &tokens, engine);
+                    tag_edit_dialog(ui, state, &tokens, engine, &mut Vec::new());
                 });
             });
             out.textures_delta.clear();
@@ -33628,7 +33667,7 @@ mod tests {
         assert!(!engine.tag_vocabulary().is_empty(), "the keyword row is drawn");
 
         // The menu action the row offers, driven the way the row's own handler runs it.
-        delete_keyword_everywhere(&mut state, &mut engine, "beach");
+        delete_keyword_everywhere(&mut state, &mut engine, &mut actions, "beach");
         assert!(engine.tag_vocabulary().is_empty(), "the keyword is gone everywhere");
         assert!(
             state.tag_filters.is_empty(),
@@ -35844,7 +35883,7 @@ mod tests {
         let ctx = egui::Context::default();
         let tokens = Tokens::CHARCOAL;
         let mut state = UiState::new(ThemeKind::Midnight, 0.0);
-        delete_keyword_everywhere(&mut state, &mut engine, "backlit");
+        delete_keyword_everywhere(&mut state, &mut engine, &mut Vec::new(), "backlit");
         let arabic = state
             .live_notice()
             .map(|(text, _)| text.to_string())
@@ -38608,6 +38647,68 @@ mod tests {
         add_to_collection(&mut state, &mut engine, &mut actions, &ids[..2], collection);
         assert!(actions.is_empty(), "a local library writes nothing to the wire");
         assert_eq!(members(&engine), 2, "the phone's own catalog holds the membership");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A keyword rename or delete made while the computer's library is open belongs to the
+    /// computer (SL-J11.5): the mirror is a copy, so a vocabulary write made here would leave the
+    /// computer's catalogue with the old word and make the next sync refuse to replace the copy.
+    /// The shell asks the host for the computer's own `tag.rename` and `tag.delete` and writes
+    /// nothing; the same taps with this phone's own library open are the engine's, as before.
+    #[test]
+    fn the_computers_library_changes_a_keyword_on_the_computer_not_on_its_copy() {
+        let (dir, mut engine, _thumbs, mut state, _ctx) = phone_grid("keyword-on-the-computer");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert!(ids.len() >= 2, "the fixture holds rows to tag");
+        engine.set_tag(&ids[..2], "beach", true).expect("tag");
+
+        // The computer's copy is open: both vocabulary writes are asks the host sends.
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        state.tag_filters.push("beach".to_owned());
+        let mut actions = Vec::new();
+        assert!(
+            rename_keyword(&mut state, &mut engine, &mut actions, "beach", "shore"),
+            "the editor may close on an ask the wire carries"
+        );
+        assert_eq!(
+            actions,
+            vec![Action::RenameTagRemote("beach".to_owned(), "shore".to_owned())],
+            "the shell asks for the computer's own rename"
+        );
+        assert!(
+            engine.tag_vocabulary().iter().any(|(tag, _)| tag == "beach"),
+            "the copy keeps the computer's word"
+        );
+        assert!(state.tag_filters.is_empty(), "the filter that named the old word does not linger");
+        let mut actions = Vec::new();
+        delete_keyword_everywhere(&mut state, &mut engine, &mut actions, "beach");
+        assert_eq!(
+            actions,
+            vec![Action::DeleteTagRemote("beach".to_owned())],
+            "the shell asks for the computer's own delete"
+        );
+        assert!(!engine.tag_vocabulary().is_empty(), "the copy keeps the computer's keyword");
+
+        // This phone's own library is open: the same taps are the engine's.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let mut actions = Vec::new();
+        assert!(rename_keyword(&mut state, &mut engine, &mut actions, "beach", "shore"));
+        assert!(actions.is_empty(), "a local library writes nothing to the wire");
+        assert!(
+            engine.tag_vocabulary().iter().any(|(tag, _)| tag == "shore"),
+            "the phone's own catalog holds the new word"
+        );
+        let mut actions = Vec::new();
+        delete_keyword_everywhere(&mut state, &mut engine, &mut actions, "shore");
+        assert!(actions.is_empty(), "the delete is local too");
+        assert!(engine.tag_vocabulary().is_empty(), "the phone's own catalog drops it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

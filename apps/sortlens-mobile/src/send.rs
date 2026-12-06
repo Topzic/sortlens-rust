@@ -208,6 +208,23 @@ struct Collecting {
     answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
 }
 
+/// One keyword-vocabulary write for the computer (SL-J11.5): a rename names both words, a
+/// delete names the one. The value is what the host says in its notice, so the two sides of the
+/// wire cannot word a different change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagWrite {
+    /// Rename one keyword everywhere, the computer's `tag.rename`.
+    Renamed { from: String, to: String },
+    /// Remove one keyword from every photo that carries it, the computer's `tag.delete`.
+    Deleted(String),
+}
+
+/// One keyword-vocabulary write in flight (SL-J11.5): the write and the worker's answer slot.
+struct Tagging {
+    write: TagWrite,
+    answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
+}
+
 /// The computer's answer to one staged cull: files moved, and files the disk refused.
 type CullAnswer = Arc<Mutex<Option<Result<(u64, u64), AnnotationFailure>>>>;
 
@@ -324,6 +341,9 @@ pub struct DesktopLink {
     collecting: Vec<Collecting>,
     /// The cull batches this phone asked the computer to carry out, waiting for their answer.
     culling: Vec<Staging>,
+    /// The keyword-vocabulary writes in flight (SL-J11.5). A rename or a delete names words the
+    /// computer holds, so each carries its own answer and the frame loop collects whichever landed.
+    tagging: Vec<Tagging>,
     /// The changes the desktop has not confirmed, oldest first (M9's pending writes). A write
     /// that cannot reach the desktop waits here and is retried, in order, when one answers.
     edits: VecDeque<pending::Edit>,
@@ -374,6 +394,7 @@ impl DesktopLink {
             annotation: None,
             collecting: Vec::new(),
             culling: Vec::new(),
+            tagging: Vec::new(),
             edits: VecDeque::new(),
             collections: VecDeque::new(),
             edits_path: None,
@@ -509,8 +530,10 @@ impl DesktopLink {
                 self.collections.clear();
                 self.remember_edits();
                 // The write in flight is the old desktop's, and its failure must not refill the
-                // queue this pairing just emptied.
+                // queue this pairing just emptied. A keyword write names that desktop's words too,
+                // so its answer is not this desktop's notice.
                 self.annotation = None;
+                self.tagging.clear();
             }
             // The token and the address it belongs to land together: a settings file with one and
             // not the other would reopen paired against nothing.
@@ -1014,6 +1037,7 @@ impl DesktopLink {
         // failure that arrives afterwards cannot put the change back into a queue this phone
         // just emptied.
         self.annotation = None;
+        self.tagging.clear();
         self.discovery_ran = false;
         self.check_last = None;
         self.host.clear();
@@ -1513,6 +1537,106 @@ impl DesktopLink {
             }
         };
         Some((write.ids, write.collection, outcome))
+    }
+
+    /// Ask the computer to rename one keyword everywhere (SL-J11.5). The computer's mirror is a
+    /// copy, so the vocabulary write goes to the library that holds the words: a rename written
+    /// here would leave the computer's catalogue with the old word and make the next sync refuse
+    /// to replace the copy.
+    pub fn rename_tag(&mut self, from: String, to: String) -> AnnotationOutcome {
+        self.write_tag(TagWrite::Renamed { from, to })
+    }
+
+    /// Ask the computer to remove one keyword from every photo that carries it (SL-J11.5), the
+    /// vocabulary's other write and the same rule about whose catalogue owns the word.
+    pub fn delete_tag(&mut self, tag: String) -> AnnotationOutcome {
+        self.write_tag(TagWrite::Deleted(tag))
+    }
+
+    /// Whether a keyword-vocabulary write is still on the wire, so the host keeps repainting.
+    #[must_use]
+    pub fn writing_tags(&self) -> bool {
+        !self.tagging.is_empty()
+    }
+
+    /// The one door the two vocabulary writes share: a link with no pairing has no wire to ask,
+    /// and a paired one sends on its own worker so a frame is never held by the desktop's answer.
+    pub(crate) fn write_tag(&mut self, write: TagWrite) -> AnnotationOutcome {
+        let Some(token) = self.token.clone() else {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
+        };
+        let answer = self.spawn_tag(token, write.clone());
+        self.tagging.push(Tagging { write, answer });
+        AnnotationOutcome::Started
+    }
+
+    /// Ask the paired desktop to store one vocabulary write on its own worker: the token and
+    /// address are taken now, so a pairing that changes underneath the worker cannot send the
+    /// write anywhere but where it was asked.
+    fn spawn_tag(&self, token: String, write: TagWrite) -> Arc<Mutex<Option<Result<(), AnnotationFailure>>>> {
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-tag".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let call = match &write {
+                        TagWrite::Renamed { from, to } => client.call("tag.rename", &serde_json::json!({ "from": from, "to": to })),
+                        TagWrite::Deleted(tag) => client.call("tag.delete", &serde_json::json!({ "tag": tag })),
+                    };
+                    call.map(|_| ()).map_err(|error| match error {
+                        ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                        ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
+                        other => AnnotationFailure::Refused(other.to_string()),
+                    })
+                }
+                Err(sentence) => Err(AnnotationFailure::Refused(sentence)),
+            };
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
+        }
+        answer
+    }
+
+    /// Take one landed keyword-vocabulary write, if this frame had one (SL-J11.5).
+    ///
+    /// A rename or delete is a one-shot, not a held edit: it is not written into
+    /// `pending.rs`, so a desktop this phone could not reach answers as a refusal with its own
+    /// sentence rather than a change the host claims to keep. A refusal is the desktop's answer
+    /// and is never retried.
+    pub fn poll_tag_write(&mut self) -> Option<(TagWrite, AnnotationOutcome)> {
+        let index = self
+            .tagging
+            .iter()
+            .position(|write| write.answer.lock().ok().is_some_and(|slot| slot.is_some()))?;
+        let write = self.tagging.remove(index);
+        let answer = {
+            let mut slot = write.answer.lock().ok()?;
+            slot.take()?
+        };
+        let outcome = match answer {
+            Ok(()) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Stored
+            }
+            Err(AnnotationFailure::Held(reason)) => {
+                self.link = LinkState::Away;
+                AnnotationOutcome::Refused(reason)
+            }
+            Err(AnnotationFailure::Stale(reason) | AnnotationFailure::Refused(reason)) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Refused(reason)
+            }
+        };
+        Some((write.write, outcome))
     }
 
     /// Both halves of the remote bar's write, differing only in the registry call. A tap made
@@ -3557,6 +3681,107 @@ mod tests {
             matches!(refused, AnnotationOutcome::Refused(_)),
             "an unpaired link refuses: {refused:?}"
         );
+    }
+
+    /// A keyword rename and a keyword delete made on the computer's library are the wire's
+    /// `tag.rename` and `tag.delete` under the annotate scope (SL-J11.5): the mirror is a copy,
+    /// so the vocabulary write goes to the computer that holds the words, and the answer is the
+    /// computer's own. A link with no pairing has no wire to ask.
+    #[test]
+    fn a_keyword_rename_and_delete_go_out_as_tag_writes() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the tag port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            for answer in [
+                "{\"ok\":true,\"result\":{\"changed\":2}}",
+                "{\"ok\":true,\"result\":{\"removed\":2}}",
+            ] {
+                let (mut stream, _) = listener.accept().expect("a tag client connects");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("the request head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("the request body");
+                let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+                if let Ok(mut slot) = captured.lock() {
+                    slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+                stream.write_all(head.as_bytes()).expect("the answer head");
+                stream.write_all(answer.as_bytes()).expect("the answer body");
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-tag", DEVICE);
+        assert_eq!(link.rename_tag("beach".to_owned(), "shore".to_owned()), AnnotationOutcome::Started);
+        assert_eq!(link.delete_tag("beach".to_owned()), AnnotationOutcome::Started);
+        assert!(link.writing_tags(), "the host keeps its repaint coming while the writes are out");
+        let mut landed = Vec::new();
+        for _ in 0..20_000 {
+            while let Some(answer) = link.poll_tag_write() {
+                landed.push(answer);
+            }
+            if landed.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(landed.len(), 2, "both vocabulary writes answered: {landed:?}");
+        assert!(!link.writing_tags(), "the workers are done");
+        for (write, outcome) in &landed {
+            assert_eq!(outcome, &AnnotationOutcome::Stored, "the desktop confirmed {write:?}");
+        }
+        assert!(
+            landed.contains(&(
+                TagWrite::Renamed {
+                    from: "beach".to_owned(),
+                    to: "shore".to_owned()
+                },
+                AnnotationOutcome::Stored
+            )),
+            "the rename came back as the write it sent"
+        );
+        assert!(
+            landed.contains(&(TagWrite::Deleted("beach".to_owned()), AnnotationOutcome::Stored)),
+            "the delete came back as the write it sent"
+        );
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(seen.len(), 2, "one write each: {seen:?}");
+        let renamed = seen
+            .iter()
+            .find(|(method, _)| method == "tag.rename")
+            .expect("the rename's own command");
+        assert_eq!(renamed.1["from"], "beach");
+        assert_eq!(renamed.1["to"], "shore", "both words travel");
+        let deleted = seen
+            .iter()
+            .find(|(method, _)| method == "tag.delete")
+            .expect("the delete's own command");
+        assert_eq!(deleted.1["tag"], "beach", "the word to remove travels");
+
+        // An unpaired link has no wire to ask.
+        let mut unpaired = DesktopLink::open("127.0.0.1", 9, "", DEVICE);
+        let refused = unpaired.rename_tag("beach".to_owned(), "shore".to_owned());
+        let AnnotationOutcome::Refused(reason) = refused else {
+            panic!("an unpaired link refuses: {refused:?}");
+        };
+        assert!(reason.contains("Pair"), "the sentence names the door: {reason}");
     }
 
     /// M9's label and keyword rung on the wire: the phone's remote viewer writes `photo.label`

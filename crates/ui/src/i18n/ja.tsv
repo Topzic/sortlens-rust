@@ -1354,3 +1354,6 @@
 	The pairing link filled the form; test the connection, then pair.	ペアリングリンクがフォームを入力しました。接続をテストしてからペアリングしてください。
 	This phone is paired already; forget the desktop in Settings to pair with another.	このスマートフォンはすでにペアリング済みです。別のコンピューターとペアリングするには設定でこのコンピューターを忘れてください。
 	That pairing link could not be used: {reason}	そのペアリングリンクは使用できません: {reason}
+	Renamed #{tag} on the computer	コンピュータで #{tag} の名前を変更しました
+	#{tag} was deleted on the computer	コンピュータで #{tag} を削除しました
+	The keyword was not changed: {reason}	キーワードは変更されませんでした: {reason}

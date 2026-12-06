@@ -1353,3 +1353,6 @@
 	The pairing link filled the form; test the connection, then pair.	Liên kết ghép đôi đã điền biểu mẫu; hãy kiểm tra kết nối rồi ghép đôi.
 	This phone is paired already; forget the desktop in Settings to pair with another.	Điện thoại này đã được ghép đôi; hãy quên máy tính trong Cài đặt để ghép đôi với máy khác.
 	That pairing link could not be used: {reason}	Không thể dùng liên kết ghép đôi đó: {reason}
+	Renamed #{tag} on the computer	Đã đổi tên #{tag} trên máy tính
+	#{tag} was deleted on the computer	Đã xóa #{tag} trên máy tính
+	The keyword was not changed: {reason}	Từ khóa không được thay đổi: {reason}

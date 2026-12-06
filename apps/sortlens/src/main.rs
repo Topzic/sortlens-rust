@@ -297,6 +297,9 @@ impl App {
             // The desktop's own library is never the server source, so this page's Apply applied
             // locally before the action was built (SL-J11.5).
             Action::CullApplyRemote(..) => {}
+            // A keyword rename or delete aimed at the computer's mirror is the phone's route too
+            // (SL-J11.5): a desktop window edits its own catalogue, never a copy of one.
+            Action::RenameTagRemote(..) | Action::DeleteTagRemote(..) => {}
             Action::SetDensity(density) => {
                 self.store.update(|prefs| prefs.appearance.density = density.id().to_owned());
             }

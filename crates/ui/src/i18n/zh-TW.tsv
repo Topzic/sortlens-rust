@@ -1353,3 +1353,6 @@
 	The pairing link filled the form; test the connection, then pair.	配對連結已填入表單；請先測試連線，再進行配對。
 	This phone is paired already; forget the desktop in Settings to pair with another.	這支手機已配對；如要配對另一部電腦，請在設定中忘記目前的電腦。
 	That pairing link could not be used: {reason}	無法使用該配對連結：{reason}
+	Renamed #{tag} on the computer	已在電腦上將 #{tag} 改名
+	#{tag} was deleted on the computer	已在電腦上刪除 #{tag}
+	The keyword was not changed: {reason}	關鍵字未變更：{reason}

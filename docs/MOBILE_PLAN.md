@@ -4925,6 +4925,38 @@ snapshot` (5 passed, every published output unchanged); `cargo xtask mobile ios`
 here). No new interface string, so the six catalogues are unchanged. Next: the delta itself (a change
 feed on the server) or SL-J11.8's Android rungs (blocked here: no NDK), then SL-J11.9's sweep.
 
+**Progress (2026-12-06, a keyword rename on the computer's library is the computer's write).** SL-J11.5's
+write path still left the keyword vocabulary out: with the Server source open, the editor's Rename and the
+context menu's Delete Keyword ran against the mirror's engine, so the computer kept the old word while the
+copy held a local change — the same class as the collection edit fixed on 2026-12-05, and the next sync
+would refuse to replace the copy. The shell now routes both taps by `library_active`: the computer's
+library pushes `Action::RenameTagRemote(from, to)` or `Action::DeleteTagRemote(tag)` and writes nothing,
+while this phone's library keeps `engine.rename_tag`/`engine.delete_tag` and their notices. The host's
+`DesktopLink` carries each ask on its own `sortlens-tag` worker as the wire's `tag.rename`
+(`{"from","to"}`) or `tag.delete` (`{"tag"}`), words a connection or address failure as a refusal with the
+desktop's sentence (a vocabulary write is one-shot and is not held in `pending.rs`), answers a 409 the same
+way, and the frame loop reads the answer, says “Renamed #{tag} on the computer” or “#{tag} was deleted on
+the computer”, and re-reads the mirror so the vocabulary it paints is the computer's. A filter naming the
+old word is dropped at once, as the local path already did.
+
+Fail-then-pass: `crates/ui/src/shell.rs`'s
+`the_computers_library_changes_a_keyword_on_the_computer_not_on_its_copy` was written before
+`rename_keyword` and the two actions existed and was red as a compile failure until they did (`E0425`/
+`E0599`: no helper, no `RenameTagRemote`/`DeleteTagRemote`); it is green with the routing, the untouched
+copy and the local engine path; the desktop host's exhaustive match over `Action` grew the two
+no-op arms (it never opens a copy). `apps/sortlens-mobile/src/send.rs`'s
+`a_keyword_rename_and_delete_go_out_as_tag_writes` was red for the missing `TagWrite`, `rename_tag`,
+`delete_tag` and `poll_tag_write`; it is green with one `tag.rename` and one `tag.delete` at a fake
+desktop, `Stored` both, and an unpaired link refusing with the pairing sentence. Files:
+`crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/{send,lib}.rs`, `apps/sortlens/src/main.rs`, three rows added to each of the six
+`crates/ui/src/i18n/*.tsv` catalogues, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates:
+`cargo fmt --all -- --check` clean; clippy on `sortlens-ui` and `sortlens-mobile` with `--all-targets
+-- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib` (427 passed) and `cargo test -p sortlens-mobile
+--lib` (172 passed); `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask mobile ios` as reported in
+CHECKPOINT.md. Not run: `cargo xtask screenshots` — no scene paints differently; the Android half of
+`cargo xtask mobile` (no NDK here). Next: SL-J11.9's verification sweep; SL-J11.3's screenshot baseline
+still waits on a renderer this Mac does not have, and SL-J11.7 on an original-bytes route.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

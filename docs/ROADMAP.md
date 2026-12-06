@@ -4174,7 +4174,10 @@ the on-device Files/Documents round trip remains open.
     carries the page's staged reject ids to the host, which sends `photo.delete` under the delete scope behind
     the confirmation naming the count and the computer's Trash, and says the computer's applied count back;
     the computer's `library.deleted` receipt records the batch, and a moved batch comes back through
-    `library.restoreBatch`.
+    `library.restoreBatch`. Also 2026-12-06: the keyword vocabulary follows the same rule — the editor's
+    Rename and the context menu's Delete Keyword on the computer's library send `tag.rename`/`tag.delete`
+    to the computer and leave the mirror's copy alone, and an answered write re-reads the mirror; with this
+    phone's own library open both taps stay the engine's.
   - [x] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges. **Part landed
     2026-12-06:** `RemotePhoto` and `RemoteRow` carry the computer's `Photo.key` (with `#[serde(default)]`,

@@ -1318,6 +1318,8 @@ impl App {
                 self.ui.remote_info_toggle();
             }
             Action::AddToCollectionRemote(ids, collection) => self.collection_write(&ids, collection),
+            Action::RenameTagRemote(from, to) => self.tag_write(send::TagWrite::Renamed { from, to }),
+            Action::DeleteTagRemote(tag) => self.tag_write(send::TagWrite::Deleted(tag)),
             Action::CullApplyRemote(mode, ids) => self.cull_write(mode, &ids),
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
@@ -1595,6 +1597,42 @@ impl App {
         }
     }
 
+    /// Read this frame's keyword-vocabulary answers (SL-J11.5) and say what the computer did.
+    /// A stored write re-reads the mirror, because the word changed on the computer and the copy
+    /// the screen paints must be the computer's again.
+    fn poll_tag_answers(&mut self, ctx: &egui::Context) {
+        while let Some((write, outcome)) = self.link.poll_tag_write() {
+            match outcome {
+                send::AnnotationOutcome::Stored => {
+                    let said = match &write {
+                        send::TagWrite::Renamed { from, .. } => i18n::fmt("Renamed #{tag} on the computer", &[("tag", from)]),
+                        send::TagWrite::Deleted(tag) => i18n::fmt("#{tag} was deleted on the computer", &[("tag", tag)]),
+                    };
+                    self.ui.notice(said);
+                    self.sync_mirror();
+                    ctx.request_repaint();
+                }
+                send::AnnotationOutcome::Refused(reason) => {
+                    self.ui
+                        .notice_problem(i18n::fmt("The keyword was not changed: {reason}", &[("reason", &reason)]));
+                    ctx.request_repaint();
+                }
+                // A vocabulary write is one-shot and is not held in pending.rs, so the link reports
+                // a desktop it could not reach as a refusal; neither of these needs a sentence.
+                send::AnnotationOutcome::Started | send::AnnotationOutcome::Held => {}
+            }
+        }
+    }
+
+    /// Ask the computer to change one keyword's vocabulary (SL-J11.5). The shell only sends this
+    /// while the computer's library is open, and it sends the computer's own `tag.rename` or
+    /// `tag.delete` rather than writing the copy: the answer is read back with the next sync.
+    fn tag_write(&mut self, write: send::TagWrite) {
+        if let send::AnnotationOutcome::Refused(reason) = self.link.write_tag(write) {
+            self.ui.notice_problem(reason);
+        }
+    }
+
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
@@ -1815,6 +1853,8 @@ impl App {
                 send::AnnotationOutcome::Started => {}
             }
         }
+
+        self.poll_tag_answers(ctx);
         // A staged cull the computer answered (SL-J11.5): the files moved there, not on this
         // phone's copy, and the count is the computer's own.
         while let Some(answer) = self.link.poll_staged_cull() {
@@ -1833,7 +1873,7 @@ impl App {
         // The link the platform reports (SL-J11.6), read every frame so the send section's Wi-Fi
         // rule follows a phone that walks off its network rather than a launch's first answer.
         self.ui.send_network = network::kind().surface();
-        if self.link.writing_annotation() || self.link.writing_collection() || self.link.staging_cull() {
+        if self.link.writing_annotation() || self.link.writing_collection() || self.link.writing_tags() || self.link.staging_cull() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.ui.send.sending {

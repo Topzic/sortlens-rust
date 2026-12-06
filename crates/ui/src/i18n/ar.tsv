@@ -1354,3 +1354,6 @@
 	The pairing link filled the form; test the connection, then pair.	ملأ رابط الاقتران النموذج؛ اختبر الاتصال ثم اقترن.
 	This phone is paired already; forget the desktop in Settings to pair with another.	هذا الهاتف مقترن بالفعل؛ انسَ الحاسوب في الإعدادات لتقترن بآخر.
 	That pairing link could not be used: {reason}	تعذر استخدام رابط الاقتران: {reason}
+	Renamed #{tag} on the computer	أُعيدت تسمية #{tag} على الحاسوب
+	#{tag} was deleted on the computer	حُذف #{tag} على الحاسوب
+	The keyword was not changed: {reason}	لم تتغيّر الكلمة المفتاحية: {reason}

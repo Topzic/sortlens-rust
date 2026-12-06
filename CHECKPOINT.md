@@ -12898,6 +12898,44 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** Android's intent filter and Android Keystore parity, then SL-J11.9's verification and
   docs sweep.
 
+## 2026-12-06 (two-hundred-and-seventh) — the computer keeps its own keywords
+
+- **Slice.** SL-J11.5's vocabulary writes: with the Server source open, the keyword editor's Rename
+  and the context menu's Delete Keyword ran on the mirror, so the computer kept the old word and the
+  copy held a local change the next sync would refuse to replace. `UiState` now routes both by
+  `library_active`: `rename_keyword` pushes `Action::RenameTagRemote(from, to)` and
+  `delete_keyword_everywhere` pushes `Action::DeleteTagRemote(tag)`, each dropping the filter that
+  named the old word and writing nothing, while this phone's library keeps
+  `engine.rename_tag`/`engine.delete_tag` and their notices. `DesktopLink` sends each ask on its own
+  `sortlens-tag` worker as the wire's `tag.rename` (`{"from","to"}`) or `tag.delete` (`{"tag"}`),
+  words a connection, address or 409 failure as a refusal with the desktop's sentence (a vocabulary
+  write is one-shot and is not held in `pending.rs`), and `App::poll_tag_answers` says “Renamed #{tag}
+  on the computer” or “#{tag} was deleted on the computer” and re-reads the mirror on `Stored`. The
+  desktop host's exhaustive match over `Action` grew the two no-op arms, because a desktop edits its
+  own catalogue and never a copy.
+- **Fail-then-pass.** Red first: `crates/ui/src/shell.rs` failed to compile with E0425/E0599 for the
+  absent `rename_keyword` and the two actions, and `apps/sortlens-mobile/src/send.rs` for the absent
+  `TagWrite`, `rename_tag`, `delete_tag` and `poll_tag_write`. Green:
+  `the_computers_library_changes_a_keyword_on_the_computer_not_on_its_copy` (the computer's library
+  pushes the write and leaves the copy's word, the phone's library renames and deletes in the engine)
+  and `a_keyword_rename_and_delete_go_out_as_tag_writes` (one `tag.rename` with both words and one
+  `tag.delete` with its word at a fake desktop, `Stored` both, an unpaired link refused with the
+  pairing sentence).
+- **Gates.** fmt clean; clippy on `sortlens-ui` and `sortlens-mobile` with `--all-targets -- -D
+  warnings` (exit 0 after the tag answers moved out of `poll_link` into `poll_tag_answers`, the added
+  arm having crossed its complexity ceiling); `cargo test -p sortlens-ui --lib` (427 passed) and
+  `cargo test -p sortlens-mobile --lib` (172 passed); `cargo xtask ci` (exit 0, `layers`, `docs`,
+  `a11y` and `workflows` included; it caught the desktop host's missing arms) and `cargo xtask
+  snapshot` (5 passed, every published output unchanged); `cargo xtask mobile ios` (exit 0). Not run:
+  `cargo xtask screenshots` — no scene paints differently, and the Mac renderer gap stands; the Android
+  half of `cargo xtask mobile` (no NDK here).
+- **Files.** `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/{send,lib}.rs`,
+  `apps/sortlens/src/main.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.9's verification and docs sweep; SL-J11.3's screenshot baseline still waits on a
+  renderer this Mac does not have, and SL-J11.7 on an original-bytes route, while SL-J11.8's Android
+  rungs need the NDK and a JNI layer.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -12913,6 +12951,14 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.5's vocabulary writes: with the computer's library open,
+the keyword editor's Rename and the context menu's Delete Keyword are the wire's `tag.rename` and
+`tag.delete` (one `sortlens-tag` worker each, a connection/address/409 answer worded as a refusal, the
+stored answer re-reading the mirror), while this phone's own library keeps the engine's writes. Red on
+the missing helper, actions and `TagWrite`; green after; `cargo xtask ci`, `snapshot` and
+`mobile ios` were clean. **Next:** SL-J11.9's verification sweep; the SL-J11.3 screenshot baseline
+(renderer gap here), SL-J11.7 (needs an original-bytes route) and SL-J11.8's Android rungs (no NDK) stay
+blocked.
 **Latest (2026-12-06).** Shipped SL-J11.8's QR rung: `sortlens_remote::qr::PairingQr` paints the same
 `sortlens://pair` line the terminal prints as a black-on-white QR (medium error correction, the
 specification's quiet zone, two module rows per half-block cell), and `sortlens-server` prints it under

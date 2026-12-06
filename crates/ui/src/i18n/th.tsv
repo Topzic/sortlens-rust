@@ -1355,3 +1355,6 @@
 	The pairing link filled the form; test the connection, then pair.	ลิงก์จับคู่เติมแบบฟอร์มให้แล้ว ทดสอบการเชื่อมต่อแล้วจึงจับคู่
 	This phone is paired already; forget the desktop in Settings to pair with another.	โทรศัพท์นี้จับคู่แล้ว ลืมคอมพิวเตอร์ในตั้งค่าเพื่อจับคู่กับเครื่องอื่น
 	That pairing link could not be used: {reason}	ใช้ลิงก์จับคู่นั้นไม่ได้: {reason}
+	Renamed #{tag} on the computer	เปลี่ยนชื่อ #{tag} บนคอมพิวเตอร์แล้ว
+	#{tag} was deleted on the computer	ลบ #{tag} บนคอมพิวเตอร์แล้ว
+	The keyword was not changed: {reason}	คีย์เวิร์ดไม่เปลี่ยนแปลง: {reason}
