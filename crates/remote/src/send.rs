@@ -63,6 +63,13 @@ pub struct SendOutcome {
     /// stay on the phone whatever the toggle said: nothing was transferred, so nothing may be
     /// removed, and no ack named them.
     pub skipped: usize,
+    /// The content keys the run learned the computer holds (SL-J11.6): the files its library
+    /// already had, plus every file the server verified as this run uploaded. Sorted and
+    /// deduplicated, and never `0` — a file with no identity is not remembered as anywhere.
+    ///
+    /// The phone badges its own cells these keys name, so a person choosing what to send can
+    /// see what the computer already has. Empty when the run never got that far.
+    pub on_server: Vec<u64>,
     /// Photographs that did not land, with the reason each one failed: a file that cannot be
     /// read, or the server's own refusal for that file. The run continues past these.
     pub failed: Vec<(u64, String)>,
@@ -279,6 +286,7 @@ fn run(
         }
         if item.key != 0 && held.contains(&item.key) {
             outcome.skipped += 1;
+            outcome.on_server.push(item.key);
             if let Ok(mut shared) = shared.lock() {
                 shared.done += 1;
                 shared.waiting = None;
@@ -303,6 +311,10 @@ fn run(
         shared.current = None;
         shared.waiting = None;
     }
+    // The badge reads a set: a file the desktop already had and one this run uploaded are one
+    // fact, and the queue's order is the selection's, not an identity's.
+    outcome.on_server.sort_unstable();
+    outcome.on_server.dedup();
     finish(&shared, outcome);
 }
 
@@ -351,6 +363,9 @@ fn send_one(
         match client.upload(&upload) {
             Ok(ack) => {
                 outcome.sent += 1;
+                if item.key != 0 {
+                    outcome.on_server.push(item.key);
+                }
                 match ack.local_copy {
                     LocalCopy::Keep => outcome.kept += 1,
                     LocalCopy::Remove => {
@@ -745,6 +760,11 @@ mod tests {
         );
         let outcome = wait_done(&mut queue);
         assert_eq!(outcome.skipped, 1, "the held photograph is counted as skipped");
+        assert_eq!(
+            outcome.on_server,
+            vec![0x5eed, 0xbeef],
+            "the run remembers both the file the computer already had and the one it just verified"
+        );
         assert_eq!(outcome.sent, 1, "and the rest of the selection still lands");
         assert_eq!(outcome.kept, 1);
         assert_eq!(outcome.removed, 0);
@@ -778,6 +798,7 @@ mod tests {
         let outcome = wait_done(&mut queue);
         assert_eq!(outcome.skipped, 0, "a refused check skips nothing");
         assert_eq!(outcome.sent, 2, "every selected file is sent");
+        assert_eq!(outcome.on_server, vec![0x5eed, 0xbeef], "the files that landed are on the computer");
         assert_eq!(server.uploads(), 2);
         assert!(outcome.failed.is_empty());
         assert_eq!(outcome.error, None);

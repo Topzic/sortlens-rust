@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-thirty-eighth) — the phone's grid says when the computer already holds a photo
+
+- **Slice.** SL-J11.6's badge rung. `SendOutcome` gains `on_server`: every content key the desktop
+  held (a skipped file) or verified as uploaded this run, sorted and deduplicated. The phone's outcome
+  handler calls `UiState::remember_on_server`; forgetting the desktop or clearing local data clears it,
+  and `UiState::is_on_server` answers only while the phone's own library is active, so the computer's
+  mirror never badges itself. The grid and the shelf pass the answer to `photo_cell`.
+  Also in this build: the offline-folder banner is suppressed while the computer's mirror is open, and
+  a phone-folder scan is refused there. The phone had been reading the Mac's roots as absent local
+  volumes — the false “15/35 folders offline” warning — and writing a phone `Documents` root into the
+  mirror's ops log, which blocked the next sync.
+- **Tests.** `sortlens-remote`'s `a_photograph_the_desktop_already_holds_is_not_sent_again` and
+  `a_desktop_without_the_dedupe_route_still_receives_every_file` pin the new keys; `sortlens-ui`'s
+  `a_cell_says_the_computer_holds_it_only_in_the_phone_s_library` pins the badge's source and its
+  phone-only condition. The offline-banner and scan-guard behaviour is exercised by the existing
+  source-switch tests and the device pass.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo test -p sortlens-remote --lib` (66 passed);
+  `cargo test -p sortlens-ui a_cell_says_the_computer_holds_it_only_in_the_phone_s_library` (1 passed);
+  `cargo check -p sortlens-mobile`. The earlier banner/scan-guard build was installed on the paired
+  phone; the mirror stayed at zero ops and the phone read “synced just now”. This badge build was
+  compile- and test-checked, not reinstalled in this tick.
+- **Files.** `crates/remote/src/send.rs`, `crates/ui/src/shell.rs`,
+  `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `apps/sortlens-mobile/src/lib.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.6's per-item progress and Wi-Fi-only options, and the same compare against the
+  mirror's snapshot while offline.
+
 ## 2026-12-06 (two-hundred-and-thirty-seventh) — a send asks the computer which photographs it already has
 
 - **Slice.** SL-J11.6's dedupe rung. The wire gains `library.keys` (a registry `CommandSpec`, an

@@ -1405,6 +1405,14 @@ pub struct UiState {
     /// `None` is a phone that has never synced: the chip keeps `not checked yet` and Settings keeps
     /// the sentence about a copy that is empty until it is.
     pub library_synced: Option<i64>,
+    /// The content keys the paired computer last reported holding (SL-J11.6).
+    ///
+    /// A send run learns this both ways: the files the desktop's library already had, and the
+    /// files it verified as the run uploaded. The phone's own grid badges a cell whose key is
+    /// here, so the next selection can see what is already on the computer without asking the
+    /// wire again. Only the phone's own library reads it — the computer's mirror is already on
+    /// the computer. Empty until a run has answered, and dropped when the pairing is.
+    on_server: std::collections::BTreeSet<u64>,
     /// Grid density, mirrored from settings.
     pub density: Density,
     /// Grid layout, mirrored from settings.
@@ -1979,6 +1987,7 @@ impl UiState {
             library_asked: true,
             connect_open: false,
             library_synced: None,
+            on_server: std::collections::BTreeSet::new(),
             density: Density::default(),
             grid_mode: GridMode::default(),
             notices: std::collections::VecDeque::new(),
@@ -6836,6 +6845,31 @@ impl UiState {
         photo_mode(self) || review_mode(self)
     }
 
+    /// Remember that the paired computer holds these content keys (SL-J11.6).
+    ///
+    /// A completed send run says both which files the desktop already had and which it just
+    /// verified, so the phone can badge those cells. `0` is no identity and is dropped: an
+    /// unkeyed file is never claimed to be on a computer that cannot have compared it.
+    pub fn remember_on_server(&mut self, keys: impl IntoIterator<Item = u64>) {
+        self.on_server.extend(keys.into_iter().filter(|key| *key != 0));
+    }
+
+    /// Forget what the computer holds: a forgotten or replaced desktop is not the one that
+    /// answered, so keeping its badges would badge files against an identity that is gone.
+    pub fn forget_on_server(&mut self) {
+        self.on_server.clear();
+    }
+
+    /// Whether the active library is this phone's and the computer holds this file's bytes.
+    ///
+    /// The computer's own mirror is not badged as "on the computer": every row there is, and a
+    /// badge that never varies says nothing. A key of `0` matches no file, so an unkeyed
+    /// photograph is never claimed.
+    #[must_use]
+    pub fn is_on_server(&self, photo: &Photo) -> bool {
+        self.library_active == LibraryChoice::Phone && photo.key != 0 && self.on_server.contains(&photo.key)
+    }
+
     /// Keep a decoded desktop thumbnail. The map is bounded, so a long browse through a large
     /// library drops the oldest picture rather than every picture it has ever shown.
     pub fn remember_remote_thumb(&mut self, id: u64, texture: egui::TextureHandle) {
@@ -8174,7 +8208,11 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
             // The handoff's offline-folder banner sits in the Library tab between the header and
             // the zoom bar (`ios-app/app/(tabs)/index.tsx:419-426`): the folders on a volume the
             // platform says is gone, named once above the grid that badges their missing cells.
-            if phone_library_is_whole(state) {
+            // The computer's mirror holds roots on the computer's disks, not this phone's: the
+            // platform cannot mount them here, and calling every album "offline" would say the
+            // drive had gone away when the phone is simply reading a copy. The banner belongs to
+            // the phone's own catalog, where a root really can be on an unplugged volume.
+            if phone_library_is_whole(state) && state.library_source.opened(state.library_active) != LibraryChoice::Server {
                 phone_offline_banner(ui, t, phone_offline_folders(&engine.root_volumes()));
             }
             if on_phone(state) && state.view == View::Library && !library_is_empty {
@@ -9477,7 +9515,7 @@ fn square_grid(
                         match page.photos.get(index) {
                             Some(photo) => {
                                 let selected = state.selection.contains(photo.id);
-                                let response = photo_cell(ui, t, photo, selected, cell, caption, thumbs);
+                                let response = photo_cell(ui, t, photo, selected, state.is_on_server(photo), cell, caption, thumbs);
                                 painted_rects.push((photo.id, response.rect));
                                 cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                             }
@@ -9595,7 +9633,17 @@ fn justified_grid(
                     };
                     remaining = (remaining - wanted - gap).max(0.0);
                     let selected = state.selection.contains(photo.id);
-                    let response = photo_cell_sized(ui, t, photo, selected, vec2(wanted, row.height), CAPTION, thumbs, Fit::Contain);
+                    let response = photo_cell_sized(
+                        ui,
+                        t,
+                        photo,
+                        selected,
+                        vec2(wanted, row.height),
+                        CAPTION,
+                        thumbs,
+                        Fit::Contain,
+                        state.is_on_server(photo),
+                    );
                     painted_rects.push((photo.id, response.rect));
                     cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                 }
@@ -9682,7 +9730,7 @@ fn phone_section_grid(
                                 continue;
                             };
                             let selected = state.selection.contains(*id);
-                            let response = photo_cell(ui, t, photo, selected, cell, CAPTION, thumbs);
+                            let response = photo_cell(ui, t, photo, selected, state.is_on_server(photo), cell, CAPTION, thumbs);
                             painted_rects.push((*id, response.rect));
                             cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                         }
@@ -10227,8 +10275,17 @@ fn cell_badge(photo: &Photo, failure: Option<&str>) -> Option<CellBadge> {
     }
 }
 
-fn photo_cell(ui: &mut Ui, t: &Tokens, photo: &Photo, selected: bool, cell: f32, caption: f32, thumbs: &mut Thumbnails) -> egui::Response {
-    photo_cell_sized(ui, t, photo, selected, vec2(cell, cell), caption, thumbs, Fit::Cover)
+fn photo_cell(
+    ui: &mut Ui,
+    t: &Tokens,
+    photo: &Photo,
+    selected: bool,
+    on_server: bool,
+    cell: f32,
+    caption: f32,
+    thumbs: &mut Thumbnails,
+) -> egui::Response {
+    photo_cell_sized(ui, t, photo, selected, vec2(cell, cell), caption, thumbs, Fit::Cover, on_server)
 }
 
 /// Whether the thumbnail is cropped to the image box or letterboxed inside it.
@@ -10251,6 +10308,7 @@ fn photo_cell_sized(
     caption: f32,
     thumbs: &mut Thumbnails,
     fit: Fit,
+    on_server: bool,
 ) -> egui::Response {
     let cell = image_size.x;
     let (rect, response) = ui.allocate_exact_size(vec2(image_size.x, image_size.y + caption), Sense::click());
@@ -10310,6 +10368,18 @@ fn photo_cell_sized(
         painter.rect_filled(dot, 4.0, badge.colour(t));
         painter.text(dot.center(), Align2::CENTER_CENTER, badge.glyph(), t.font(9.0), Color32::WHITE);
         response.clone().on_hover_text(badge.hint_cached(texture.is_some()));
+    }
+
+    // A run's answer, on the cell it answered for: the computer already holds this file. The
+    // computer's own library never paints it because `is_on_server` answers false there.
+    if on_server {
+        let label = crate::i18n::tr("On server");
+        let galley = painter.layout_no_wrap(label.to_owned(), t.font(9.5), Color32::WHITE);
+        let pad = vec2(5.0, 2.5);
+        let size = galley.size() + pad * 2.0;
+        let pill = Rect::from_min_size(image.right_bottom() - size - vec2(5.0, 5.0), size);
+        painter.rect_filled(pill, 3.0, Color32::from_black_alpha(170));
+        painter.galley(pill.min + pad, galley, Color32::WHITE);
     }
 
     // Stars sit along the bottom edge of the thumbnail so the eye can scan a whole row.
@@ -27723,7 +27793,7 @@ mod tests {
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let response = photo_cell(ui, &tokens, &photo, false, 96.0, 16.0, &mut thumbs);
+                let response = photo_cell(ui, &tokens, &photo, false, false, 96.0, 16.0, &mut thumbs);
                 assert!(!response.clicked());
             });
         });
@@ -27735,6 +27805,59 @@ mod tests {
             "and the spoken name says what the badge shows"
         );
         photo.missing = false;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's grid answers "does the computer already have this?" on the cell, and only for
+    /// the phone's own library: every row of the computer's mirror is on the computer, so a badge
+    /// that never varies would say nothing there (SL-J11.6).
+    #[test]
+    fn a_cell_says_the_computer_holds_it_only_in_the_phone_s_library() {
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let photo = sample_photo(3, "held.jpg", 0);
+        assert!(!state.is_on_server(&photo), "nothing is known before a run answers");
+        state.remember_on_server([photo.key, 0, photo.key]);
+        assert!(state.is_on_server(&photo), "the run's answer badges the file");
+        assert_eq!(state.on_server.len(), 1, "0 is no identity and one key is one fact");
+        state.library_active = LibraryChoice::Server;
+        assert!(!state.is_on_server(&photo), "the computer's own library is not badged 'on server'");
+        state.library_active = LibraryChoice::Phone;
+        state.forget_on_server();
+        assert!(!state.is_on_server(&photo), "a forgotten desktop badges nothing");
+
+        fn walk(shape: &egui::Shape, sink: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => sink.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, sink)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-server-badge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let paint = |on_server: bool, thumbs: &mut Thumbnails| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = photo_cell(ui, &tokens, &photo, false, on_server, 104.0, 16.0, thumbs);
+                });
+            });
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+        assert!(
+            paint(true, &mut thumbs).iter().any(|text| text == "On server"),
+            "the badge's words are painted on a cell the computer holds"
+        );
+        assert!(
+            !paint(false, &mut thumbs).iter().any(|text| text == "On server"),
+            "and a cell the run did not answer for stays quiet"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

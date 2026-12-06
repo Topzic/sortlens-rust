@@ -520,7 +520,15 @@ impl App {
     }
 
     /// Queue folders for the engine, which accepts one scan at a time.
+    ///
+    /// A phone folder belongs to this phone's own catalog. While the shell is reading the
+    /// computer's mirror, scanning it here would write a phone path into the mirror's ops log,
+    /// which then blocks the next snapshot with "changes that have not gone to the computer".
+    /// The phone's own catalog is scanned when the person switches back to it.
     fn scan_roots(&mut self, roots: Vec<PathBuf>) {
+        if self.sources.active() == ActiveSource::Server {
+            return;
+        }
         self.deferred_roots = roots.into_iter();
         self.start_next_scan();
     }
@@ -1080,6 +1088,7 @@ impl App {
             Action::SendForget => {
                 self.link.forget();
                 self.save_link();
+                self.ui.forget_on_server();
                 self.ui
                     .notice(i18n::tr("The desktop is forgotten; pairing again needs a fresh code"));
             }
@@ -1096,6 +1105,7 @@ impl App {
                 // cache to delete under rows that still point at them.
                 self.link.forget();
                 self.save_link();
+                self.ui.forget_on_server();
                 prefs::clear_local_data(&mut self.store);
                 let _ = self.store.flush();
                 let _ = sortlens_thumbs::Cache::new(places::cache_dir(&self.data_dir)).clear();
@@ -1561,6 +1571,9 @@ impl App {
         // A transport failure is the chip's own answer — the computer is away — and the mirror
         // the phone reads stays exactly as it was.
         if let Some(outcome) = self.link.take_outcome() {
+            // The run's answer is the badge's only authority (SL-J11.6): a file the desktop held
+            // or verified is marked here, and switching to the computer's own library hides it.
+            self.ui.remember_on_server(outcome.on_server.iter().copied());
             let removal = send::remove_from_phone(self.sources.engine_mut(), &outcome, sortlens_cull::trash::Mode::Trash);
             let mut text = send::sentence(&outcome);
             text.push_str(&removal.coda);

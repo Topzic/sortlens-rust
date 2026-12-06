@@ -4495,6 +4495,22 @@ this machine). Next: the dedupe itself — compare the keys a send is about to u
 computer holds (the mirror's snapshot is the offline answer; a fresh read or a “which keys do you have?”
 route is the honest live one), say the count before the send, then the `On server` badge.
 
+**Progress (2026-12-06, SL-J11.6's badge rung: the phone's grid says “On server”).** The send's
+answer now carries the fact the grid needed: `SendOutcome.on_server` is the sorted, deduplicated
+set of content keys the desktop held (the skipped files) or verified as uploaded this run. The
+phone's outcome handler calls `UiState::remember_on_server`; forgetting the desktop and clearing
+local data call `forget_on_server`; `is_on_server` answers only while the phone's own library is
+active, so the computer's own mirror never badges itself. The grid and the shelf pass it to
+`photo_cell`. The same build stops the phone treating the Mac's roots as missing local volumes:
+the offline-folder banner is suppressed while the computer's mirror is open, and a phone-folder
+scan is refused there, so a `Documents` root cannot enter the mirror's ops log and block the next
+sync. Tests: `sortlens-remote`'s `a_photograph_the_desktop_already_holds_is_not_sent_again` and
+`a_desktop_without_the_dedupe_route_still_receives_every_file` pin the keys; `sortlens-ui`'s
+`a_cell_says_the_computer_holds_it_only_in_the_phone_s_library` pins the phone-only badge. Files:
+`crates/remote/src/send.rs`, `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`, this
+section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Next: the per-item progress and Wi-Fi-only
+options, then the offline compare against the mirror's snapshot.
+
 **Progress (2026-12-04, Android's back key leaves the phone's page and viewer).** The phone's back was
 read only as the iOS edge gesture's `UiState::system_back` or as Escape. Android's back is neither: winit
 maps `AKEYCODE_BACK` to `Key::BrowserBack` and egui-winit passes that key through, and the shell had no
