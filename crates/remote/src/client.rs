@@ -686,6 +686,15 @@ impl<T: Transport> Client<T> {
     /// Every answer is decoded through [`upload_step`], the one decision the blocking loop
     /// walks, so a second client cannot drift.
     pub fn upload(&mut self, item: &UploadItem) -> Result<UploadAck, ClientError> {
+        self.upload_with_progress(item, &mut |_| {})
+    }
+
+    /// [`Client::upload`], reporting how many of this one file's bytes the desktop has
+    /// acknowledged: the end of each ranged chunk as it lands, or the whole file for a one-shot
+    /// upload. A run that paints a bar for the photograph in flight reads this instead of
+    /// guessing at the transport's chunking; a resume reports the server's count, so the bar
+    /// never falls back.
+    pub fn upload_with_progress(&mut self, item: &UploadItem, progress: &mut dyn FnMut(u64)) -> Result<UploadAck, ClientError> {
         let Some(token) = self.token.as_deref() else {
             return Err(ClientError::Connection("the client is not paired".into()));
         };
@@ -705,7 +714,9 @@ impl<T: Transport> Client<T> {
         if total <= chunk {
             let headers = upload_headers(item, id, Some(&sha), token);
             let response = self.transport.request("POST", "/upload", &headers, &item.bytes)?;
-            return finish_upload(response, item.remove_after_upload);
+            let ack = finish_upload(response, item.remove_after_upload)?;
+            progress(total);
+            return Ok(ack);
         }
 
         // Chunked, resuming from wherever the server says its copy ends. The ranges are
@@ -742,14 +753,20 @@ impl<T: Transport> Client<T> {
             let response = self.transport.request("POST", "/upload", &headers, span)?;
             match upload_step(response, start) {
                 UploadStep::Saved { saved, sha256 } => {
+                    progress(total);
                     return Ok(UploadAck {
                         saved,
                         sha256,
                         local_copy: local_copy(item.remove_after_upload),
                     });
                 }
-                // The next pass starts after what the server received.
-                UploadStep::Continue(received) => cursor = received,
+                // The next pass starts after what the server received; the bar moves by the
+                // server's own count, so a resume continues from where it was rather than
+                // restarting at the bytes this attempt happened to carry.
+                UploadStep::Continue(received) => {
+                    progress(received);
+                    cursor = received;
+                }
                 UploadStep::Fail(error) => return Err(error),
             }
         }

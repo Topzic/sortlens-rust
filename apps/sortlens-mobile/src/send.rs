@@ -973,6 +973,8 @@ impl DesktopLink {
             sending: report.running,
             done: report.done,
             total: report.total,
+            sent: report.sent,
+            size: report.size,
             current: report.current,
             waiting: report.waiting.map(|attempt| SendAttempt {
                 next: attempt.next,

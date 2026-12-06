@@ -146,6 +146,10 @@ pub struct SendReport {
     pub done: usize,
     /// Photographs queued this run.
     pub total: usize,
+    /// Bytes of the photograph in flight that the desktop has acknowledged (SL-J11.6).
+    pub sent: u64,
+    /// The whole size of the photograph in flight, in bytes. Zero when no file is open.
+    pub size: u64,
     /// The photograph the worker is on right now, by name.
     pub current: Option<String>,
     /// The run is waiting to try again after the desktop stopped answering. `None` while it is
@@ -157,6 +161,8 @@ struct Shared {
     running: bool,
     done: usize,
     total: usize,
+    sent: u64,
+    size: u64,
     current: Option<String>,
     waiting: Option<Attempt>,
     finished: Option<SendOutcome>,
@@ -205,6 +211,8 @@ impl SendQueue {
             running: true,
             done: 0,
             total: items.len(),
+            sent: 0,
+            size: 0,
             current: None,
             waiting: None,
             finished: None,
@@ -240,6 +248,8 @@ impl SendQueue {
             running: shared.running,
             done: shared.done,
             total: shared.total,
+            sent: shared.sent,
+            size: shared.size,
             current: shared.current.clone(),
             waiting: shared.waiting,
         }
@@ -290,6 +300,8 @@ fn run(
             if let Ok(mut shared) = shared.lock() {
                 shared.done += 1;
                 shared.waiting = None;
+                shared.sent = 0;
+                shared.size = 0;
             }
             continue;
         }
@@ -302,6 +314,8 @@ fn run(
         if let Ok(mut shared) = shared.lock() {
             shared.done += 1;
             shared.waiting = None;
+            shared.sent = 0;
+            shared.size = 0;
         }
         if stop {
             break;
@@ -354,13 +368,23 @@ fn send_one(
             return false;
         }
     };
+    let size = bytes.len() as u64;
+    if let Ok(mut shared) = shared.lock() {
+        shared.sent = 0;
+        shared.size = size;
+    }
     let upload = UploadItem::new(item.name.clone(), bytes, item.remove_after_upload);
+    let mut progress = |sent: u64| {
+        if let Ok(mut shared) = shared.lock() {
+            shared.sent = sent.min(size);
+        }
+    };
     let mut retry = 0u32;
     loop {
         if cancel.load(Ordering::SeqCst) {
             return false;
         }
-        match client.upload(&upload) {
+        match client.upload_with_progress(&upload, &mut progress) {
             Ok(ack) => {
                 outcome.sent += 1;
                 if item.key != 0 {
@@ -408,6 +432,8 @@ fn finish(shared: &Mutex<Shared>, outcome: SendOutcome) {
     if let Ok(mut shared) = shared.lock() {
         shared.finished = Some(outcome);
         shared.current = None;
+        shared.sent = 0;
+        shared.size = 0;
         shared.running = false;
     }
 }
@@ -480,7 +506,17 @@ mod tests {
             self.failed.load(Ordering::SeqCst)
         }
 
+        /// A desktop that takes `delay` to answer each upload, for a test that reads the
+        /// report while one photograph is still on the wire.
+        fn start_delayed(delay: std::time::Duration) -> Self {
+            Self::start_with_optional_delay(None, Some(Vec::new()), Some(delay))
+        }
+
         fn start_with_optional(failure: Option<Failure>, held: Option<Vec<u64>>) -> Self {
+            Self::start_with_optional_delay(failure, held, None)
+        }
+
+        fn start_with_optional_delay(failure: Option<Failure>, held: Option<Vec<u64>>, delay: Option<std::time::Duration>) -> Self {
             let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let worker_failed = failed.clone();
             let partials: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -521,6 +557,11 @@ mod tests {
                                         let Ok(mut partials) = worker_partials.lock() else { return };
                                         let held = worker_held.lock().ok().and_then(|held| held.clone());
                                         let response = answer(&request, &mut partials, held.as_deref());
+                                        if let Some(delay) = delay
+                                            && request.line.contains("/upload")
+                                        {
+                                            std::thread::sleep(delay);
+                                        }
                                         let _ = stream.write_all(response.as_bytes());
                                     }
                                 }
@@ -976,6 +1017,39 @@ mod tests {
             8 + LARGE + 8,
             "the retry resumed from the desktop's received count instead of sending those bytes twice"
         );
+    }
+
+    /// Per-item progress (SL-J11.6): the report names how much of the photograph in flight the
+    /// desktop has acknowledged, so the section can show that one file's bytes instead of only
+    /// its place in the queue.
+    #[test]
+    fn the_report_names_the_photograph_s_bytes_while_they_land() {
+        let server = FakeServer::start_delayed(std::time::Duration::from_millis(60));
+        let dir = std::env::temp_dir().join("sortlens-send-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("writable dir");
+        let big = dir.join("big.jpg");
+        // One byte past the default chunk, so the transfer has a ranged first chunk to report.
+        const SIZE: usize = 600 * 1024;
+        std::fs::write(&big, vec![7u8; SIZE]).expect("writable");
+        let mut queue = SendQueue::spawn(server.addr(), "tok-1", vec![item(1, "big.jpg", &big, false)]);
+        let mut seen = None;
+        for _ in 0..4000 {
+            let report = queue.report();
+            if report.sent > 0 && report.sent < report.size {
+                seen = Some(report);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let seen = seen.expect("the report names the bytes the desktop has so far");
+        assert_eq!(seen.size, SIZE as u64, "the item's whole size is the denominator");
+        assert_eq!(seen.sent, 512 * 1024, "the first chunk the desktop acknowledged");
+        assert_eq!(seen.current.as_deref(), Some("big.jpg"));
+        let outcome = wait_done(&mut queue);
+        assert_eq!(outcome.sent, 1);
+        let report = queue.report();
+        assert_eq!((report.sent, report.size), (0, 0), "a finished run carries no item bytes");
     }
 
     /// A refusal the server meant — a bad name, a digest the bytes do not match — is not a

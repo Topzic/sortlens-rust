@@ -543,6 +543,11 @@ pub struct SendSurface {
     pub done: usize,
     /// Photographs queued this run.
     pub total: usize,
+    /// Bytes of the photograph in flight that the desktop has acknowledged (SL-J11.6). Zero
+    /// between photographs, so a section that paints only this one state never shows a stale bar.
+    pub sent: u64,
+    /// The whole size of the photograph in flight, in bytes; zero when no file is open.
+    pub size: u64,
     /// The photograph the run is on right now, by name.
     pub current: Option<String>,
     /// The run is waiting to try again because the desktop stopped answering (M8's reconnect):
@@ -21517,6 +21522,17 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
             ),
         };
         ui.label(RichText::new(progress).size(12.0));
+        if send.size > 0 {
+            // Per-item progress (SL-J11.6): the bar is this one photograph's acknowledged bytes,
+            // so a large file on a slow link moves between the queue's whole-item counts. The
+            // text is the byte measure, not a sentence: it needs no catalogue row.
+            let share = (send.sent as f32 / send.size as f32).clamp(0.0, 1.0);
+            ui.add(egui::ProgressBar::new(share).desired_width(220.0).text(format!(
+                "{} / {}",
+                sortlens_core::format_bytes(send.sent),
+                sortlens_core::format_bytes(send.size)
+            )));
+        }
         if let Some(wait) = &send.waiting {
             // An interrupted run is not a dead one (M8): the worker waits and tries the same
             // photograph again, resuming from the desktop's own received count, so the section
@@ -42926,12 +42942,18 @@ mod tests {
             done: 2,
             total: 5,
             current: Some("IMG_0009.jpg".into()),
+            sent: 524_288,
+            size: 614_400,
             ..SendSurface::default()
         };
         let output = frame(&mut state, egui::RawInput::default());
         assert!(
             text_rect(&output, "Sending IMG_0009.jpg — 3 of 5 finished").is_some(),
             "the run names the photograph it is on and its place"
+        );
+        assert!(
+            text_rect(&output, "524 kB / 614 kB").is_some(),
+            "the run shows how much of this photograph the desktop holds"
         );
         // A run whose desktop stopped answering says which attempt it is waiting for (M8's
         // reconnect), and Stop still leaves it: a wait is not a lock.

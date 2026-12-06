@@ -1,5 +1,33 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-first) — the run's bar moves by the bytes the computer has
+
+- **Slice.** SL-J11.6's per-item progress. `Client::upload_with_progress` reports how many of one file's
+  bytes the desktop has acknowledged — the end of each ranged chunk as it lands, the whole file for a
+  one-shot upload, and the server's own count on a resumed transfer so the bar never falls back.
+  `SendQueue` publishes it as `SendReport::sent`/`size` for the photograph in flight, clearing both
+  between photographs and when the run ends; `SendSurface` carries the pair, and Settings → Send to
+  desktop paints a 220-point bar above Stop labelled from `sortlens_core::format_bytes`
+  (`524 kB / 614 kB`). The text is a byte measure, not a sentence, so no catalogue row was added.
+- **Fail-then-pass.** `sortlens-remote`'s `the_report_names_the_photograph_s_bytes_while_they_land` was
+  red with `E0599` (no `start_delayed`) and `E0609` (no `sent`/`size`) and is green with a delayed
+  fake desktop acknowledging the first 512 kB of a 600 kB file, the report naming that count and the whole
+  size while the file is on the wire, and a finished run carrying neither; `sortlens-ui`'s
+  `the_send_section_pairs_sends_and_forgets` was red on the missing surface fields and is green with
+  `524 kB / 614 kB` painted beside the run.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-remote`, `sortlens-ui` and
+  `sortlens-mobile` with `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib`
+  (67 passed), `cargo test -p sortlens-ui --lib` (426 passed) and `cargo test -p sortlens-mobile --lib
+  send::tests` (33 passed); `cargo xtask ci` (exit 0, `layers`/`docs`/`a11y`/`templates`/
+  `workflows` included); `cargo xtask snapshot` (5 passed, every published output unchanged);
+  `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` (no new scene, and this Mac's
+  renderer still fails 24 of the 31 recorded scenes) and the Android half of `cargo xtask mobile` (no
+  NDK here).
+- **Files.** `crates/remote/src/{client,send}.rs`, `crates/ui/src/shell.rs`,
+  `apps/sortlens-mobile/src/send.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `docs/UX.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11.6's Wi-Fi-only choice, the last named item before SL-J11.7's Both-mode extras.
+
 ## 2026-12-06 (two-hundred-and-fortieth) — with the computer asleep, its last copy still badges what it holds
 
 - **Slice.** SL-J11.6's offline compare. `mirror::held_by_mirror` reads the computer's last

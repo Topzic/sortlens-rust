@@ -3653,7 +3653,10 @@ code has landed 2026-12-06: the row a page paints carries the computer's content
 `library.keys` once before its first byte and skips — never removes — the files the computer already
 holds, and the grid badges those cells `On server`. The badge's offline answer is the last mirror: at
 launch, after a sync and on a switch back to this phone, the copy's keys badge this phone's cells with
-the computer away and no run in this session. The Wi-Fi-only and per-item progress options remain.
+the computer away and no run in this session. The Wi-Fi-only choice remains. Per-item progress landed
+2026-12-06: `Client::upload_with_progress` reports the desktop's acknowledged bytes for the file in
+flight, `SendReport` carries them, and the send section paints the photograph's byte measure under its
+place in the queue.
 `Both` means both configured, one active at a time (product decision 2 above: never silently merge
 identities).
 
@@ -4644,6 +4647,30 @@ fail here). Not run: the Android half of `cargo xtask mobile` (no NDK here). Fil
 manifest's models are listed") while every other job passed — so repairing that is the next tick's slice;
 then SL-J11.6's Wi-Fi-only and per-item progress options, the last named items before SL-J11.7's Both-mode
 extras.
+
+**Progress (2026-12-06, the run's bar moves by the bytes the computer has).** SL-J11.6's per-item
+progress. `Client::upload_with_progress` reports how many of one file's bytes the desktop has acknowledged
+— the end of each ranged chunk as it lands, the whole file for a one-shot upload, and the server's own count
+on a resumed transfer so the bar never falls back. `SendQueue` publishes it as `SendReport::sent`/`size`
+for the photograph in flight and clears both between photographs and when the run ends; `SendSurface`
+carries the pair, and Settings → Send to desktop paints a 220-point bar above Stop labelled from
+`sortlens_core::format_bytes` (`524 kB / 614 kB`), so a large file on a slow link moves between the
+queue's whole-item counts. The text is a byte measure, not a sentence, so no catalogue row was added.
+Fail-then-pass: `sortlens-remote`'s `the_report_names_the_photograph_s_bytes_while_they_land` was red
+with `E0599` (no `start_delayed`) and `E0609` (no `sent`/`size`) and is green with a delayed fake
+desktop acknowledging the first 512 kB of a 600 kB file, the report naming that count and the whole size
+while the file is on the wire, and a finished run carrying neither; `sortlens-ui`'s
+`the_send_section_pairs_sends_and_forgets` was red on the missing surface fields and is green with
+`524 kB / 614 kB` painted beside the run. Gates: `cargo fmt --all -- --check` clean; clippy on
+`sortlens-remote`, `sortlens-ui` and `sortlens-mobile` with `--all-targets -- -D warnings` (exit 0);
+`cargo test -p sortlens-remote --lib` (67 passed), `cargo test -p sortlens-ui --lib` (426 passed) and
+`cargo test -p sortlens-mobile --lib send::tests` (33 passed); `cargo xtask ci` (exit 0, including
+`layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every published output
+unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` (no new scene, and this
+Mac's renderer still fails 24 of the 31 recorded scenes) and the Android half of `cargo xtask mobile` (no
+NDK here). Files: `crates/remote/src/{client,send}.rs`, `crates/ui/src/shell.rs`,
+`apps/sortlens-mobile/src/send.rs`, this section, `docs/ROADMAP.md` and `docs/UX.md`. Next: SL-J11.6's
+Wi-Fi-only choice, the last named item before SL-J11.7's Both-mode extras.
 
 ## Next slice and execution rules
 

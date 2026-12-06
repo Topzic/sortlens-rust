@@ -4182,8 +4182,10 @@ the on-device Files/Documents round trip remains open.
     answer the route still receives every file. The `On server` badges are drawn (2026-12-06, from the run's
     own answer). **Also 2026-12-06:** the offline compare — `mirror::held_by_mirror` answers which of this
     phone's keys the computer's last copy holds, and the host badges from it at launch, after a sync and on a
-    switch back to this phone, so a relaunch with the computer away still says what it holds. The progress
-    options remain.
+    switch back to this phone, so a relaunch with the computer away still says what it holds. **Also
+    2026-12-06:** per-item byte progress — `Client::upload_with_progress` reports each acknowledged chunk,
+    the queue publishes `sent`/`size` for the photograph in flight, and the send section paints the bar.
+    The Wi-Fi-only choice remains.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
     timeline with a source badge, identity by content hash.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
