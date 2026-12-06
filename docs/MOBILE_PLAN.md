@@ -3590,8 +3590,10 @@ still has no frame from this Mac (24 of 31 scenes, the known renderer gap). Phas
 its own file, the computer's cells and the viewer read the wire and are kept in `Server/Cache/thumbs`
 within a byte budget, the launch after that reads the kept files back instead of asking again, and a
 tier above the route's own edge is asked and filed at the edge. The whole shell therefore reads either
-library today; the writes (rate, flag, label, tag, collection, staged cull) are phase 5. `Both` means
-both configured, one active at a time (product decision 2 above: never silently merge identities).
+library today; the writes (rate, flag, label, tag, collection, staged cull) are phase 5. Phase 6's
+first rung landed 2026-12-06: the row a page paints carries the computer's content key, the identity an
+upload's dedupe compares; nothing is skipped yet, so a send still uploads every selected file. `Both`
+means both configured, one active at a time (product decision 2 above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -4409,6 +4411,32 @@ this machine's renderer cannot record (24 of the 31 scenes still fail here), so 
 alone. Not run: the Android half of `cargo xtask mobile` (no NDK on this machine).
 Next: the phone's receipt surface — read `library.deleted` back and show the batch, with "Put them back"
 (`library.restoreBatch`) for a batch that was moved rather than OS-trashed — then SL-J11.6.
+
+**Progress (2026-12-06, SL-J11.6's first rung: the page row carries the computer's content key).** The audit
+found `Photo.key` — the scan's cheap identity over a file's head, tail and size — already in every
+`library.page` row and in the mirror's snapshot, and the phone dropped it at the wire: `RemotePhoto` had
+no field for it, so `RemoteRow` (the row the remote shelf paints) could not compare anything. `RemotePhoto`
+gains `key: u64` with `#[serde(default)]` and `page_from_result` reads it, so a page cache written before
+the field still opens and its rows read `0`, which matches no file; `RemoteRow` gains the same key, and
+the host's `DesktopLink::remote` copies it into the row the shelf paints. Nothing is skipped yet: this is
+the identity upload dedupe will compare, not the dedupe itself, and a send still uploads every selected
+file. Fail-then-pass: `sortlens-remote`'s
+`a_page_of_the_desktop_library_reads_into_rows_a_phone_can_paint` was red on `no field key on type
+RemotePhoto` and is green with the keyed row carrying `1_234_567_890_123_456_789` while the sparse row
+reads 0; `sortlens-mobile`'s `the_phone_reads_a_page_of_the_desktops_library` now asserts the painted row
+carries `881_726_208_764_351_235` over the fake wire, the page-cache round-trip keeps its fixture's
+key, and `a_page_cached_before_the_key_still_opens` proves a cache written before the field still opens
+with the row's key at 0. Files: `crates/remote/src/client.rs`, `crates/ui/src/shell.rs`,
+`apps/sortlens-mobile/src/{send,page_cache}.rs`, this section and `docs/ROADMAP.md`. Gates: `cargo fmt
+--all` clean; clippy `-p sortlens-remote -p sortlens-ui -p sortlens-mobile --all-targets -- -D warnings`;
+`cargo test -p sortlens-remote --lib`; `cargo test -p sortlens-ui --lib`; `cargo test -p sortlens-mobile
+--lib`; `cargo xtask layers`; `cargo xtask ci`; `cargo xtask snapshot`; `cargo xtask mobile ios`. Not run:
+`cargo xtask screenshots` — this slice changes no painting and the reference set still cannot be recorded
+on this Mac (24 of the 31 scenes fail here). Not run: the Android half of `cargo xtask mobile` (no NDK on
+this machine). Next: the dedupe itself — compare the keys a send is about to upload against the keys the
+computer holds (the mirror's snapshot is the offline answer; a fresh read or a “which keys do you have?”
+route is the honest live one), say the count before the send, then the `On server` badge.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

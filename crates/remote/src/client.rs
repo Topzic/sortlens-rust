@@ -871,6 +871,12 @@ pub struct RemotePhoto {
     pub height: u32,
     /// Size in bytes.
     pub size: u64,
+    /// The desktop's content identity for the file: the scan's cheap key over the head, the
+    /// tail and the size (SL-J11.6). The phone keeps it so a later upload can compare what this
+    /// computer already holds instead of sending the same bytes again. A page cached before the
+    /// field reads `0`, which matches no file, so an older cache stays honest rather than fatal.
+    #[serde(default)]
+    pub key: u64,
     /// Stars, 0–5.
     pub rating: u8,
     /// The pick or reject mark, as the wire spells it (`"none"`, `"pick"`, `"reject"`).
@@ -937,6 +943,7 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
         let id = read_u64(photo, "id").ok_or_else(|| refused("a photograph in the page carried no id"))?;
         let name = photo.get("name").and_then(Value::as_str).unwrap_or_default();
         let size = read_u64(photo, "size").unwrap_or(0);
+        let key = read_u64(photo, "key").unwrap_or(0);
         let rating = u8::try_from(read_u64(photo, "rating").unwrap_or(0).min(5)).unwrap_or(0);
         let flag = photo.get("flag").and_then(Value::as_str).unwrap_or("none").to_string();
         let label = photo
@@ -954,6 +961,7 @@ pub fn page_from_result(result: &Value) -> Result<RemotePage, ClientError> {
             width: u32::try_from(read_u64(photo, "width").unwrap_or(0)).unwrap_or(0),
             height: u32::try_from(read_u64(photo, "height").unwrap_or(0)).unwrap_or(0),
             size,
+            key,
             rating,
             flag,
             label,
@@ -1101,6 +1109,7 @@ mod tests {
                         "width": 4032,
                         "height": 3024,
                         "size": 4_800_000,
+                        "key": 1_234_567_890_123_456_789_u64,
                         "rating": 3,
                         "flag": "pick",
                         "label": "purple",
@@ -1121,6 +1130,10 @@ mod tests {
         assert_eq!(page.photos[0].id, sortlens_core::PhotoId(7));
         assert_eq!(page.photos[0].name, "IMG_0007.jpg");
         assert_eq!((page.photos[0].width, page.photos[0].height), (4032, 3024));
+        assert_eq!(
+            page.photos[0].key, 1_234_567_890_123_456_789,
+            "the page carries the computer's content key, which upload dedupe compares"
+        );
         assert_eq!(page.photos[0].rating, 3);
         assert_eq!(page.photos[0].flag, "pick");
         assert_eq!(
@@ -1134,6 +1147,10 @@ mod tests {
             "and its keywords"
         );
         assert_eq!(page.photos[1].name, "IMG_0009.heic");
+        assert_eq!(
+            page.photos[1].key, 0,
+            "a row with no key reads none, so a page cached before the field still opens"
+        );
         assert_eq!(page.photos[1].flag, "none", "a missing flag is no mark, not a refusal");
         assert_eq!(page.photos[1].label, None, "a row with no label carries none");
         assert!(page.photos[1].tags.is_empty(), "and no keywords");

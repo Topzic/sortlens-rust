@@ -583,6 +583,11 @@ pub struct RemoteRow {
     pub width: u32,
     /// Pixel height, as the desktop's scan read it.
     pub height: u32,
+    /// The desktop's content identity for the file: the scan's cheap key over the head, the
+    /// tail and the size (SL-J11.6). The host keeps it so an upload can compare what the
+    /// computer already holds instead of sending the same bytes again; a row the wire could
+    /// not key reads `0`, which matches no file.
+    pub key: u64,
     /// Stars, 0–5, so a cell says what the desktop has already judged.
     pub rating: u8,
     /// The pick or reject mark, as the wire spells it.
@@ -26489,6 +26494,7 @@ mod tests {
                 name: "DSC_0042.jpg".to_string(),
                 width: 6000,
                 height: 4000,
+                key: 7,
                 rating: 0,
                 flag: String::new(),
                 label: None,
@@ -26590,6 +26596,7 @@ mod tests {
                 name: format!("P{step}.jpg"),
                 width: 6000,
                 height: 4000,
+                key: step + 1,
                 rating: 0,
                 flag: String::new(),
                 label: None,
@@ -26639,6 +26646,7 @@ mod tests {
                     name: format!("P{step}.jpg"),
                     width: 6000,
                     height: 4000,
+                    key: step + 1,
                     rating: 0,
                     flag: String::new(),
                     label: None,
@@ -26700,6 +26708,7 @@ mod tests {
                         name: format!("IMG_{id:04}.jpg"),
                         width: 6000,
                         height: 4000,
+                        key: id,
                         rating: 0,
                         flag: String::new(),
                         label: None,
@@ -26769,6 +26778,7 @@ mod tests {
             name: name.to_string(),
             width: 6000,
             height: 4000,
+            key: id,
             rating,
             flag: "pick".to_string(),
             label: None,
@@ -26923,6 +26933,7 @@ mod tests {
                     name: "DSC_0042.jpg".to_string(),
                     width: 6000,
                     height: 4000,
+                    key: 7,
                     rating: 3,
                     flag: "pick".to_string(),
                     label: Some(ColorLabel::Red),
@@ -27036,6 +27047,7 @@ mod tests {
             name: name.to_string(),
             width: 6000,
             height: 4000,
+            key: id,
             rating,
             flag: flag.to_string(),
             label: None,
@@ -27175,6 +27187,7 @@ mod tests {
                     name: "DSC_0042.jpg".to_string(),
                     width: 6000,
                     height: 4000,
+                    key: 7,
                     rating: 1,
                     flag: "none".to_string(),
                     label: None,
@@ -27237,6 +27250,7 @@ mod tests {
             name: name.to_string(),
             width: 6000,
             height: 4000,
+            key: id,
             rating: 0,
             flag: String::new(),
             label: None,

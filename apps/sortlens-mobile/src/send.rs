@@ -1012,6 +1012,7 @@ impl DesktopLink {
                     name: photo.name.clone(),
                     width: photo.width,
                     height: photo.height,
+                    key: photo.key,
                     rating: photo.rating,
                     flag: photo.flag.clone(),
                     label: photo.label,
@@ -2666,7 +2667,7 @@ mod tests {
                 "offset": 0,
                 "sort": "natural",
                 "photos": [
-                    { "id": 1, "name": "IMG_0001.jpg", "width": 4032, "height": 3024, "size": 4_800_000 },
+                    { "id": 1, "name": "IMG_0001.jpg", "width": 4032, "height": 3024, "size": 4_800_000, "key": 881_726_208_764_351_235_u64 },
                     { "id": 2, "name": "IMG_0002.heic" }
                 ]
             }
@@ -2696,6 +2697,12 @@ mod tests {
         assert_eq!(page.photos[1].name, "IMG_0002.heic", "a sparse row is still a row");
         assert!(link.page_error().is_none());
         assert!(link.page_read(), "the screen may say the read happened");
+        let browse = link.remote().expect("the page paints");
+        assert_eq!(
+            browse.rows[0].key, 881_726_208_764_351_235,
+            "the row the screen paints carries the computer's content key (SL-J11.6)"
+        );
+        assert_eq!(browse.rows[1].key, 0, "a sparse row carries no key, and says so");
 
         let request = request.lock().expect("the captured request").clone();
         let request: serde_json::Value = serde_json::from_slice(&request).expect("a JSON body");
@@ -3121,6 +3128,7 @@ mod tests {
                 width: 6000,
                 height: 4000,
                 size: 12_000_000,
+                key: 0x5eed_0000_0000_0004,
                 rating: 2,
                 flag: "none".to_string(),
                 label: Some(sortlens_core::ColorLabel::Red),
@@ -3365,6 +3373,7 @@ mod tests {
                 width: 6000,
                 height: 4000,
                 size: 12_000_000,
+                key: 0x5eed_0000_0000_0004,
                 rating: 2,
                 flag: "none".to_string(),
                 label: Some(sortlens_core::ColorLabel::Red),

@@ -1,5 +1,31 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-thirty-sixth) — the computer's page row carries the content key an upload dedupe compares
+
+- **Slice.** SL-J11.6's first rung. The audit found the identity already on the wire and the phone dropping
+  it: the engine's `library.page` serializes the catalogue's `Photo`, whose `key` is the scan's cheap
+  identity over the file's head, tail and size, while `RemotePhoto` had no field for it, so `RemoteRow`
+  — the row the remote shelf paints — could not compare a photograph with anything the computer holds.
+  `RemotePhoto` gains `key: u64` with `#[serde(default)]`, `page_from_result` reads it, `RemoteRow`
+  carries it, and the host's `DesktopLink::remote` copies it into the painted row. Nothing is skipped:
+  the send path still uploads every selected file; this is dedupe's input, not the dedupe.
+- **Fail-then-pass.** `sortlens-remote`'s
+  `a_page_of_the_desktop_library_reads_into_rows_a_phone_can_paint` was red on `no field key on type
+  RemotePhoto` and is green with `1_234_567_890_123_456_789` on the keyed row and 0 on the sparse one;
+  `sortlens-mobile`'s `the_phone_reads_a_page_of_the_desktops_library` now proves the painted row carries
+  `881_726_208_764_351_235` over the fake wire, and `a_page_cached_before_the_key_still_opens` proves a
+  cache written before the field still opens with the row's key at 0.
+- **Files.** `crates/remote/src/client.rs`, `crates/ui/src/shell.rs`,
+  `apps/sortlens-mobile/src/{send,page_cache}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`.
+- **Gates.** `cargo fmt --all` clean; clippy `-p sortlens-remote -p sortlens-ui -p sortlens-mobile
+  --all-targets -- -D warnings` clean; the three crates' libraries' tests green; `cargo xtask layers`
+  green; `cargo xtask ci` green; `cargo xtask snapshot` green; `cargo xtask mobile ios` green. `cargo
+  xtask screenshots` was not due (no painting changed) and could not record on this Mac anyway (24 of 31
+  scenes, the known renderer gap); the Android half of `mobile` was not run (no NDK here).
+- **Next.** The dedupe itself: compare the keys a send is about to upload against the keys the computer
+  holds (offline, the mirror's snapshot; live, a fresh read or a "which keys do you have?" route), say
+  the count before sending, then the `On server` badge.
+
 ## 2026-12-05 (two-hundred-and-thirty-fifth) — the phone's Apply on the computer's library is the computer's delete
 
 - **Slice.** SL-J11.5's phone half, the step the two-hundred-and-thirty-fourth entry named next. On the Server
@@ -12488,6 +12514,13 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.6's first rung: the wire's page row carries the computer's
+`Photo.key` (`RemotePhoto.key`, `RemoteRow.key`, `#[serde(default)]` so a page cached before the field
+still opens with 0), which is the identity the upload dedupe compares; the send path still uploads
+every selected file, so the dedupe itself, its options and the `On server` badge remain. Gates were
+clean. **Next:** the dedupe — compare a send's keys against the computer's (the mirror's snapshot
+offline; a fresh read or a "which keys do you have?" route live), say the count before sending, then
+the `On server` badge.
 **Latest (2026-12-05).** Shipped `0e83e10`, SL-J11.5's phone half: the Server source's Apply carries the
 page's staged reject ids, the host sends them as the wire's `photo.delete` under the delete scope and says the
 computer's count back, and tag-only takes the same route with `mode: "tag"`. Red before it (the sender asked

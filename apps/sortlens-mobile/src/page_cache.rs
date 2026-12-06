@@ -97,6 +97,7 @@ mod tests {
             width: 4032,
             height: 3024,
             size: 4_800_000,
+            key: id.wrapping_mul(7).wrapping_add(1),
             rating: 3,
             flag: "pick".to_owned(),
             label: Some(sortlens_core::ColorLabel::Green),
@@ -144,6 +145,22 @@ mod tests {
         assert!(!back.answers("192.0.2.10", 47_831, &kept.filter, Sort::Natural), "another order");
     }
 
+    /// A cache written before the row carried the computer's content key still opens: the row
+    /// reads 0, which matches no file, rather than failing the whole page.
+    #[test]
+    fn a_page_cached_before_the_key_still_opens() {
+        let fixture = sortlens_testkit::Fixture::new("page-cache-old-key");
+        let file = path(fixture.root());
+        let mut old = serde_json::to_value(snapshot(vec![photo(1, "IMG_0001.jpg")])).expect("a page");
+        for row in old["page"]["photos"].as_array_mut().expect("rows") {
+            row.as_object_mut().expect("a row").remove("key");
+        }
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the cache folder");
+        std::fs::write(&file, serde_json::to_vec(&old).expect("old bytes")).expect("the old cache");
+        let back = load(&file).expect("an old cache still opens");
+        assert_eq!(back.page.photos[0].key, 0, "a row with no key reads none, not a refusal");
+        assert_eq!(back.page.photos[0].name, "IMG_0001.jpg", "the rest of the row survives");
+    }
     /// A file that is missing, empty or torn is no snapshot: the phone shows nothing rather than
     /// a page it cannot vouch for.
     #[test]
