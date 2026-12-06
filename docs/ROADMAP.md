@@ -4248,6 +4248,14 @@ the on-device Files/Documents round trip remains open.
     - [ ] Still open in this row: Android's intent filter and Android Keystore parity.
   - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
+    **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a
+    phone-only shell — `docs/MOBILE_PLAN.md`'s evidence bullet ("the phone does not yet expose a
+    remote-server library browser") and `docs/ARCHITECTURE.md`'s phones line ("no network at runtime") —
+    and both now say what SL-J11.3's switcher and SL-J11.4's mirror do. `cargo xtask docs` fails when
+    either sentence returns or when the plan stops saying the shell reads either library, proven
+    red-then-green and pinned by `xtask`'s `the_sweep_reports_a_restored_phone_only_library_claim`.
+    Still open: the fresh-toolchain and device probe (no NDK here; the paired iPhones report
+    `unavailable`) and the honestly recorded walk.
 
 ### Phase 5 — Autonomous GitHub maintenance setup
 

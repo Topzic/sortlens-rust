@@ -965,6 +965,12 @@ fn docs() -> Result<(), String> {
         }
     }
 
+    // SL-J11.9's sweep: two documents promised a shell that could only read this phone, and one
+    // of them still said so after the mirror and the two-source shell shipped. The sweep holds
+    // only while the retired sentence stays out and the sentence that replaced it stays in.
+    let mobile_plan = fs::read_to_string("docs/MOBILE_PLAN.md").map_err(|error| format!("docs/MOBILE_PLAN.md: {error}"))?;
+    problems.extend(retired_library_claims(&mobile_plan, &architecture));
+
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
         let path = entry.map_err(|error| format!("crates: {error}"))?.path();
@@ -1011,6 +1017,47 @@ fn docs() -> Result<(), String> {
         }
     }
     report("docs", problems)
+}
+
+/// The claims about the phone's library that SL-J11 retired (SL-J11.9).
+///
+/// `docs/MOBILE_PLAN.md` promised a shell that could not read the computer's library and
+/// `docs/ARCHITECTURE.md` promised a phone with no network at run time. Both are untrue since
+/// the mirror and the two-source shell shipped, so the sweep is only finished while the retired
+/// sentences stay out and the sentence that replaced the first one stays in. Both are facts — the
+/// document either says the two-source shell or it does not — so this is a check, not a prose
+/// linter, and whitespace and case are folded because a rewrapped line is not a different claim.
+fn retired_library_claims(plan: &str, architecture: &str) -> Vec<String> {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    // The two sentences live in one line each; the rest of either document may discuss the old
+    // wording (a progress note does), so only the line that states the fact is read.
+    let evidence = flat(
+        plan.lines()
+            .find(|line| line.trim_start().starts_with("- `apps/sortlens-mobile/src/lib.rs`"))
+            .unwrap_or(""),
+    );
+    let phones = flat(
+        architecture
+            .lines()
+            .find(|line| line.trim_start().starts_with("- Phones:"))
+            .unwrap_or(""),
+    );
+    let mut problems = Vec::new();
+    if evidence.contains("does not yet expose a remote-server library browser") {
+        problems.push(
+            "docs/MOBILE_PLAN.md still says the phone does not expose the computer's library, which SL-J11.3 and SL-J11.4 shipped"
+                .to_string(),
+        );
+    }
+    if !evidence.contains("reads either library") {
+        problems.push("docs/MOBILE_PLAN.md no longer says the phone's whole shell reads either library".to_string());
+    }
+    if phones.contains("no network at runtime") {
+        problems.push(
+            "docs/ARCHITECTURE.md still says the phone uses no network at run time, which the paired mirror makes untrue".to_string(),
+        );
+    }
+    problems
 }
 
 /// The highest milestone in `docs/ROADMAP.md` with at least one ticked row.
@@ -1218,6 +1265,41 @@ fn report(name: &str, problems: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SL-J11.9's sweep: a restored phone-only claim, or a rewrite that drops the two-source
+    /// fact, is a red gate rather than a harmless rewording.
+    #[test]
+    fn the_sweep_reports_a_restored_phone_only_library_claim() {
+        let problems = retired_library_claims(
+            "- `apps/sortlens-mobile/src/lib.rs` the phone does not yet expose a remote-server library browser; the whole shell reads either library",
+            "- Phones: an APK; no network at runtime.",
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("docs/MOBILE_PLAN.md"), "{problems:?}");
+        assert!(problems[1].contains("docs/ARCHITECTURE.md"), "{problems:?}");
+
+        assert!(
+            retired_library_claims(
+                "- `apps/sortlens-mobile/src/lib.rs` the whole shell reads either library",
+                "- Phones: the paired computer's mirror.",
+            )
+            .is_empty(),
+            "the shipped wording passes"
+        );
+        // A note that discusses the sweep is not the evidence line: only the bullet counts.
+        assert!(
+            retired_library_claims(
+                "- `apps/sortlens-mobile/src/lib.rs` nothing about sources\n\nA note that says reads either library.",
+                "- Phones.",
+            )
+            .len()
+                == 1,
+            "a progress note does not stand in for the evidence line"
+        );
+        let missing = retired_library_claims("- `apps/sortlens-mobile/src/lib.rs` nothing about sources", "- Phones.");
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].contains("reads either library"), "{missing:?}");
+    }
 
     #[test]
     fn the_android_check_names_the_ndk_s_clang_for_the_api_the_phone_ships() {

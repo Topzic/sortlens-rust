@@ -12973,6 +12973,36 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   baseline can be painted, SL-J11.7 still waits on an original-bytes route, and SL-J11.8's Android rungs
   on the NDK and a JNI layer.
 
+## 2026-12-06 (two-hundred-and-ninth) — the sweep retires the phone-only sentence
+
+- **Slice.** SL-J11.9's first rung, the stale-phrase search its row names. Two current sentences still
+  described a shell that could only read this phone: `docs/MOBILE_PLAN.md`'s evidence bullet said "the
+  phone does not yet expose a remote-server library browser" and kept the line true "until those phases
+  land"; `docs/ARCHITECTURE.md`'s phones line said "no network at runtime". Both are false since
+  SL-J11.3's onboarding and switcher and SL-J11.4's mirror: the shell opens whichever catalog the source
+  names, and a phone left on the computer's copy re-reads it on launch, on a switch and then every five
+  minutes over the pinned, paired wire. The bullet now says what the code does and points at
+  "Library sources (SL-J11)" for what the sources still do not do; the architecture line says the phone's
+  only network is that paired wire, with no third-party service and no account. `cargo xtask docs` gains
+  `retired_library_claims`: it folds whitespace and case, fails when either retired sentence comes back,
+  and fails when the plan stops saying the shell reads either library, so the sweep cannot be undone by a
+  later edit. No behaviour changed and no interface string was added.
+- **Fail-then-pass.** With the gate and before the two edits, `cargo xtask docs` exited 1 with exactly
+  "docs/MOBILE_PLAN.md still says the phone does not expose the computer's library, which SL-J11.3 and
+  SL-J11.4 shipped" and "docs/ARCHITECTURE.md still says the phone uses no network at run time, which the
+  paired mirror makes untrue"; after the edits it prints `xtask docs: ok` (exit 0). `xtask`'s
+  `the_sweep_reports_a_restored_phone_only_library_claim` pins a restored claim, a dropped replacement and
+  the shipped wording.
+- **Gates.** fmt clean; clippy on `xtask` with `--all-targets -- -D warnings` (exit 0); the sweep test
+  green; `cargo xtask ci` (exit 0) and `cargo xtask snapshot` (5 passed, five goldens unchanged). Not
+  run: `cargo xtask mobile` (no phone-facing crate changed) and `cargo xtask screenshots` (nothing paints;
+  this Mac's renderer gap stands).
+- **Files.** `xtask/src/main.rs`, `docs/MOBILE_PLAN.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** The rest of SL-J11.9: a fresh-toolchain and device probe and an honestly recorded walk.
+  SL-J11.3's row stays unticked until its screenshot baseline can be painted, SL-J11.7 waits on an
+  original-bytes route, and SL-J11.8's Android rungs on the NDK and a JNI layer.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -12988,6 +13018,15 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Shipped SL-J11.9's stale-phrase rung: `docs/MOBILE_PLAN.md`'s evidence
+bullet and `docs/ARCHITECTURE.md`'s phones line no longer promise a phone-only shell (the mirror's
+launch/switch/five-minute reads and SL-J11.3's switcher made both sentences false), and
+`cargo xtask docs` now fails when either retired sentence returns or when the plan stops saying the
+shell reads either library. Red-then-green: `cargo xtask docs` exited 1 with the two stale sentences
+before the edits and prints `xtask docs: ok` after; `cargo xtask ci`, `snapshot` and clippy on
+`xtask` were clean. **Next:** the rest of SL-J11.9 (a fresh-toolchain and device probe and the recorded
+walk); SL-J11.3's screenshot baseline (renderer gap here), SL-J11.7 (needs an original-bytes route) and
+SL-J11.8's Android rungs (no NDK) stay blocked.
 **Latest (2026-12-06).** Shipped SL-J11.5's vocabulary writes: with the computer's library open,
 the keyword editor's Rename and the context menu's Delete Keyword are the wire's `tag.rename` and
 `tag.delete` (one `sortlens-tag` worker each, a connection/address/409 answer worded as a refusal, the

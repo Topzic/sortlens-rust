@@ -1217,7 +1217,7 @@ snapshot-update job. Sonar or `cargo-mutants` optional for the catalog crate.
   `update.check` (SL-I10, opt-in); the answer — tag, version, notes headline — shows in Settings →
   Updates and `update.status`. Nothing downloads or installs automatically; self-update stays out
   until the installer work in M10's absence table exists.
-- Phones: an APK/AAB from `cargo-apk` and an iOS app linking the `sortlens-mobile` staticlib; no network at runtime.
+- Phones: an APK/AAB from `cargo-apk` and an iOS app linking the `sortlens-mobile` staticlib. Since SL-J11 the phone's library is this phone's own catalog or the paired computer's mirror, so the only network it uses at run time is the pinned, paired wire to that computer — no third-party service and no account.
 - Geography: `assets/land.txt` and `assets/coastline.txt` — the Natural Earth 1:110m land polygons and
   coastline (public domain), embedded in `sortlens-geo` with `include_str!`. The land is triangulated once with
   `earcutr` and painted as one filled mesh under the Places pins; the coast is stroked over it. Both carry their
