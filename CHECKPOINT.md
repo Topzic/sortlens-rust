@@ -12488,13 +12488,20 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
-**Latest (2026-12-05).** Shipped SL-J11.5's server-side delete scope: `Permission::Delete` with
+**Latest (2026-12-05).** Shipped `0e83e10`, SL-J11.5's phone half: the Server source's Apply carries the
+page's staged reject ids, the host sends them as the wire's `photo.delete` under the delete scope and says the
+computer's count back, and tag-only takes the same route with `mode: "tag"`. Red before it (the sender asked
+`cull.apply`; the action carried no ids) and green after; `cargo xtask ci`, `snapshot` and `mobile ios` were
+clean. A first pass had added its own `DELETE /cull` route, but `caa0030` landed the delete scope on
+origin/main while the tick ran, so the branch was rebased onto it and the duplicate route dropped rather than
+leaving two delete paths. **Next:** the phone's receipt surface — read `library.deleted` back and offer `Put
+them back` (`library.restoreBatch`) for a batch that was moved rather than OS-trashed — then SL-J11.6.
+
+**Previous (2026-12-05).** Shipped SL-J11.5's server-side delete scope: `Permission::Delete` with
 `photo.delete`, `library.deleted` and `library.restoreBatch` behind it, absent from an older token file, not
 granted by a pairing that does not name it in `--allow`, and `cull.apply` over the wire staged only — `trash` and
 `move` refused in `api.rs` with a sentence naming the scope. Two loopback tests and one token test, red before
-the rule and green after. **Next:** the phone's own Apply path — the shell sends the staged verdicts through the
-cull scope and, when the person asks for the originals removed, names the count and the destination before
-`photo.delete`, then shows the receipt's undo. The gates were clean (`cargo xtask ci`, `snapshot`); no phone
+the rule and green after. Its next was the phone's own Apply path, which the entry above shipped. The gates were clean (`cargo xtask ci`, `snapshot`); no phone
 crate or app string changed, so neither `mobile` nor `screenshots` was due.
 
 **Next tick.** The phone replacement continues on `docs/MOBILE_PLAN.md`. The newest slice closed the page's
