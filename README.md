@@ -42,7 +42,9 @@ scripts and AI agents.
 > own library or the owner's computer, picked in onboarding and switchable in Settings, with `Both`
 > meaning both configured and one active at a time. Its phases, the design record and what is honestly
 > still missing are in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section; the computer it
-> reads is the same paired, pinned-TLS one, never a hosted service. The "Deliberately absent from M10"
+> reads is the same paired, pinned-TLS one, never a hosted service. The whole first-run passage — the
+> source question, the pairing link, the launch sync and the chip's switch — is walked on the simulator
+> by `scripts/maestro/phone-sources.yaml`. The "Deliberately absent from M10"
 > table holds only work that needs something outside the repository (an Apple signing identity,
 > installer toolchains, a screen-reader session, a chosen palette with a redistribution licence, the
 > owner's 1.0 tag). The backlog holds what is buildable but outside that

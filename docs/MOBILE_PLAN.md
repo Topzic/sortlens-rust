@@ -5088,6 +5088,28 @@ under an SDK is the one `mobile` builds with. Files: `xtask/src/main.rs`, `READM
 says). Next: SL-J11.9's walk on the booted simulator, recorded from this probe's answer, then its
 ROADMAP tick.
 
+**Progress (2026-12-06, the sources walk runs on the booted simulator).** SL-J11.9's honestly recorded
+walk: `scripts/maestro/phone-sources.yaml` drives a freshly installed phone through the whole passage —
+the first-run `Where are your photos?`, `Connect your computer`, a `sortlens://pair` link filling host,
+port and code, `Test connection`, `Pair`, `Done`, `Both`, the source chip switching the shell to the
+computer's launch-synced mirror (a photograph from the computer's grid), and the chip switching back to
+this phone's own library. The host, port, code and photograph are `SORTLENS_WALK_*` values passed at run
+time, so the file commits no address, token or fixture name; the screenshots stay in Maestro's run folder.
+Run it against a disposable `sortlens-server` on loopback with a fixture photograph in its library, after
+erasing the app's `Library/Application Support/Sortlens/config.toml` (a fresh install has none).
+
+The red runs were the harness finding its own assumptions, not a product defect: the connect page does not
+paint Settings' "pairing link filled the form" note (the filled address, port and code are the evidence),
+and the pinned code's ten-minute window can expire while the machine is prepared, so a fresh code belongs
+to the setup. With the assertions corrected and the server restarted, the walk's 24 executable steps ran
+green and the two conditional steps (the Photos permission alert and iOS's open confirmation) skipped
+because this install had already granted both. Files: `scripts/maestro/phone-sources.yaml`, this section,
+`docs/ROADMAP.md`, `README.md`, `CHECKPOINT.md`. Gates: `cargo xtask ci`, `cargo xtask snapshot`,
+`cargo xtask docs` and `cargo xtask probe`. Not run: `cargo xtask screenshots` (this Mac's renderer gap
+stands) and `cargo xtask mobile` (no crate changed, and this machine has no NDK for the Android half).
+Next: SL-J11.9's row is ticked; the phases still open are SL-J11.3's screenshot baseline (renderer gap),
+SL-J11.7 (an original-bytes route) and SL-J11.8's Android rungs (the NDK and a JNI layer).
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

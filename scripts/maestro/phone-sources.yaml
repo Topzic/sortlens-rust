@@ -1,0 +1,64 @@
+appId: app.sortlens.mobile
+name: The whole shell takes this phone's library or the paired computer's
+---
+# Setup, outside this flow: a disposable sortlens-server serves a library holding at least one
+# photograph, and the app has no settings document (a fresh install, or delete
+# `Library/Application Support/Sortlens/config.toml` from its container before launching).
+# The three values below are passed in, never committed; the code is one-time and short-lived.
+- launchApp:
+    clearState: false
+- runFlow:
+    when:
+      visible: "Allow Full Access"
+    commands:
+      - tapOn: "Allow Full Access"
+- extendedWaitUntil:
+    visible: "Where are your photos?"
+    timeout: 20000
+- takeScreenshot: walk-01-question
+# The computer rows wait for a pairing; this door opens the same form Settings carries.
+- tapOn: "Connect your computer"
+- assertVisible: "Desktop address"
+- takeScreenshot: walk-02-connect
+# The pairing line carries host, port and the code, so the walk types none of them.
+- openLink: "sortlens://pair?host=${SORTLENS_WALK_HOST}&port=${SORTLENS_WALK_PORT}&code=${SORTLENS_WALK_CODE}"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
+- extendedWaitUntil:
+    visible: "${SORTLENS_WALK_HOST}"
+    timeout: 10000
+- takeScreenshot: walk-03-link-filled
+- tapOn: "Test connection"
+- extendedWaitUntil:
+    visible: "The desktop at ${SORTLENS_WALK_HOST}:${SORTLENS_WALK_PORT} answered"
+    timeout: 15000
+- tapOn: "Pair"
+- extendedWaitUntil:
+    visible: "Paired with ${SORTLENS_WALK_HOST}:${SORTLENS_WALK_PORT}"
+    timeout: 15000
+- takeScreenshot: walk-04-paired
+# Done returns to the question, now with both computer rows open.
+- tapOn: "Done"
+- assertVisible: "Where are your photos?"
+- takeScreenshot: walk-05-question-paired
+- tapOn: "Both"
+# Both is one active library at a time: the chip names this phone first.
+- extendedWaitUntil:
+    visible: "Library source: This phone.*"
+    timeout: 15000
+- takeScreenshot: walk-06-phone-side
+# The chip switches the whole shell to the mirror, which the launch sync filled.
+- tapOn: "Library source: This phone.*"
+- extendedWaitUntil:
+    visible: "${SORTLENS_WALK_PHOTO}"
+    timeout: 30000
+- takeScreenshot: walk-07-computer-library
+- assertVisible: "Library source: My computer.*"
+- tapOn: "Library source: My computer.*"
+- extendedWaitUntil:
+    visible: "Welcome to Sortlens"
+    timeout: 15000
+- takeScreenshot: walk-08-back-on-phone

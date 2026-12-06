@@ -4251,7 +4251,7 @@ the on-device Files/Documents round trip remains open.
       `crates/remote`'s `a_pairing_link_becomes_a_qr_a_camera_can_locate` and the server's
       `a_terminal_start_paints_the_pairing_link_as_a_qr`. Landed 2026-12-06.
     - [ ] Still open in this row: Android's intent filter and Android Keystore parity.
-  - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
+  - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a
     phone-only shell — `docs/MOBILE_PLAN.md`'s evidence bullet ("the phone does not yet expose a
@@ -4265,8 +4265,12 @@ the on-device Files/Documents round trip remains open.
     the home folder. It reports a missing phone environment rather than failing it, and fails only a
     pinned channel, target or component. On this Mac it says 1.98.0 with both pinned targets, no NDK,
     Xcode and one booted simulator: the iOS half can run here and the Android half cannot. Proven by
-    five `xtask` tests, red then green. Still open: the honestly recorded walk, which the booted
-    simulator makes possible now.
+    five `xtask` tests, red then green. **Also 2026-12-06:** the honestly recorded walk —
+    `scripts/maestro/phone-sources.yaml` passes from a fresh install through the source question, the
+    pairing link, the test and pair, `Both`, and the chip switching the shell to the computer's synced
+    mirror and back to the phone. The walk's own first runs were red on its assumptions (a Settings-only
+    note, and a pairing code whose ten-minute window had passed), not on the product; the 24 executable
+    steps then ran green. Its screenshots stay out of the tree.
 
 ### Phase 5 — Autonomous GitHub maintenance setup
 

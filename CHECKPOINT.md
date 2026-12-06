@@ -13065,6 +13065,28 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   SL-J11.3's row stays unticked until its screenshot baseline can be painted, SL-J11.7 waits on an
   original-bytes route, and SL-J11.8's Android rungs on the NDK and a JNI layer.
 
+## 2026-12-06 (two-hundred-and-eleventh) — the whole phone shell walks onto the computer's library
+
+- **Slice.** SL-J11.9's honestly recorded walk: `scripts/maestro/phone-sources.yaml` starts on a fresh
+  install's `Where are your photos?`, opens `Connect your computer`, receives a `sortlens://pair` link that
+  fills host, port and code, tests the address, pairs, returns with `Done`, chooses `Both`, and switches the
+  whole shell to the computer's launch-synced mirror with the source chip and back to this phone's own
+  library. The address, one-time code and the photograph it waits for are `SORTLENS_WALK_*` values passed at
+  run time; the flow commits none of them, and its screenshots stay in Maestro's run folder.
+- **Fail-then-pass.** The walk was red first on the harness rather than the product: the connect page does
+  not paint Settings' "pairing link filled the form" note (the filled address, port and code are the
+  evidence), and a pinned code minted before setup had passed its ten-minute window, so the pair was
+  refused and the server printed a fresh code. With those corrected and the server restarted, 24 executable
+  steps completed and the two conditional steps (the Photos permission alert and iOS's open confirmation)
+  skipped legitimately. No product code changed; the walk is the evidence for lanes already shipped.
+- **Gates.** `cargo xtask ci` (exit 0), `cargo xtask snapshot` (5 passed), `cargo xtask docs`
+  (`xtask docs: ok`) and `cargo xtask probe` (exit 0; the iOS half can run here, no NDK for Android).
+  Not run: `cargo xtask screenshots` (this Mac's renderer gap stands) and `cargo xtask mobile` (nothing in a
+  phone-facing crate changed; the walk drove the already-built app).
+- **Files.** `scripts/maestro/phone-sources.yaml`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `README.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11.9 is ticked. The phases still open are SL-J11.3's screenshot baseline (renderer gap),
+  SL-J11.7 (an original-bytes route) and SL-J11.8's Android rungs (the NDK and a JNI layer).
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
@@ -13080,6 +13102,13 @@ Release run `46588466460` was dispatched for it and is still in flight — read 
 fingerprint field (the adopt path exists; the form has no field yet), then the on-device pass over a TLS
 desktop.
 
+**Latest (2026-12-06).** Recorded SL-J11.9's walk: `scripts/maestro/phone-sources.yaml` runs the first-run
+source question, the pairing link, the test and pair, `Both`, and the chip's switch to the computer's synced
+mirror and back, with the address, code and photograph passed as `SORTLENS_WALK_*` values; 24 executable
+steps were green from a fresh install after the harness corrected two assumptions. `cargo xtask ci`,
+`snapshot`, `docs` and `probe` were clean; `screenshots` and `mobile` were not due. **Next:** SL-J11.9 is
+ticked; SL-J11.3's screenshot baseline (renderer gap here), SL-J11.7 (an original-bytes route) and
+SL-J11.8's Android rungs (no NDK) stay blocked.
 **Latest (2026-12-06).** Shipped SL-J11.5's receipt: `photo.delete` answers the batch it filed, so the
 phone opens that batch's own page and `Put them back` sends `library.restoreBatch` with the answered id; a
 batch in the computer's Trash names that Trash and offers no button. Red first: the engine's
