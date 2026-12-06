@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use craft_settings::store::SettingsStore;
 use egui::{Rect, SafeAreaInsets, pos2};
 use sortlens_engine::Engine;
+use sortlens_remote::client::SnapshotAnswer;
 use sortlens_ui::{Action, LibraryChoice, RemoteSaved, Thumbnails, UiState, apply as apply_theme, i18n};
 
 use crate::prefs::{ActiveSource, LibrarySource, PhonePrefs};
@@ -211,6 +212,10 @@ pub struct App {
     /// When a mirror that landed is read again (SL-J11.4): a phone left open on the computer's
     /// library shows the photographs the computer added since, without a switch or a relaunch.
     mirror_refresh: mirror::Refresh,
+    /// The sequence the copy on this phone was taken at (SL-J11.4), so a refresh asks the
+    /// computer only for what it does not already hold. Cleared whenever the pairing changes:
+    /// another computer's sequence names an edition this phone has never seen.
+    mirror_seq: Option<u64>,
     /// The app's private directory, so the Photos import writes beside its catalog.
     data_dir: PathBuf,
     /// Whether the host is exporting the phone's photo library right now.
@@ -364,6 +369,7 @@ impl App {
                 .with_page_cache(page_cache::path(&data_dir)),
             mirror_retry: mirror::Reconnect::new(),
             mirror_refresh: mirror::Refresh::new(),
+            mirror_seq: None,
             data_dir,
             importing: false,
             awaiting_access: false,
@@ -399,7 +405,7 @@ impl App {
         if !self.store.get().library_source().reads_server() {
             return;
         }
-        self.link.read_snapshot();
+        self.link.read_snapshot(self.mirror_seq);
     }
 
     /// Badge this phone's own cells from the computer's last copy (SL-J11.6).
@@ -1676,6 +1682,9 @@ impl App {
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
+        // Another computer (or none) answers the next refresh: the sequence this phone holds
+        // belonged to the old pairing and names nothing the new one sent.
+        self.mirror_seq = None;
         let (host, port, token, device) = self.link.config();
         let host = host.to_owned();
         let token = token.to_owned();
@@ -1836,8 +1845,11 @@ impl App {
         // Server source opens, and a refusal leaves the copy the phone already had (SL-J11.4).
         if let Some(answer) = self.link.poll_snapshot() {
             match answer {
-                Ok(snapshot) => match self.sources.replace_mirror(&snapshot) {
+                // The computer's edition is not the one this phone holds: replace the copy and
+                // remember the sequence the replacement was taken at.
+                Ok(SnapshotAnswer::Full { snapshot, seq }) => match self.sources.replace_mirror(&snapshot) {
                     Ok(synced) => {
+                        self.mirror_seq = Some(seq);
                         let n = i18n::count(synced.photos as u64);
                         self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
                         // The write dates the copy, and the chip and Settings read that date rather
@@ -1855,6 +1867,15 @@ impl App {
                         &[("error", &error)],
                     )),
                 },
+                // The computer's edition is still the one this phone holds: nothing is pulled and
+                // nothing is rewritten, so a grid on the Server source keeps the rows, the
+                // scroll and the open viewer it already had. Only the clocks move, so the next
+                // refresh is scheduled exactly as a landed copy schedules it.
+                Ok(SnapshotAnswer::Same { seq }) => {
+                    self.mirror_seq = Some(seq);
+                    self.mirror_retry.succeeded();
+                    self.mirror_refresh.succeeded(std::time::Instant::now());
+                }
                 // The chip says the computer is away; the host asks again on its own clock rather
                 // than every frame or never (SL-J11.8).
                 Err(_) => self.mirror_retry.failed(std::time::Instant::now()),

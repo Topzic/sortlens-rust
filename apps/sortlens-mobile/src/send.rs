@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use sortlens_core::{CollectionId, PhotoId};
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Client, ClientError, RemotePage, Wire};
+use sortlens_remote::client::{Client, ClientError, RemotePage, SnapshotAnswer, Wire};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
@@ -106,7 +106,7 @@ struct Shelf {
 /// slot. The snapshot is the mirror's source; a read is one command on the same paired wire the
 /// page uses, never a second, unpinned connection or a second API.
 struct SnapshotRead {
-    answer: Arc<Mutex<Option<Result<String, String>>>>,
+    answer: Arc<Mutex<Option<Result<SnapshotAnswer, String>>>>,
 }
 
 /// How many rows one page of the desktop's library asks for. A phone grid shows about a dozen
@@ -895,9 +895,15 @@ impl DesktopLink {
     /// worker, so a large library is read off the frame thread; poll
     /// [`DesktopLink::poll_snapshot`] for the answer.
     ///
+    /// `since` is the sequence the copy on this phone carries. The desktop answers `unchanged`
+    /// when its library is still that edition, so a refresh of a quiet computer costs one small
+    /// answer instead of the catalogue; `None` (no copy yet, or a fresh pairing) always asks for
+    /// the whole library, because an empty computer at sequence zero must not read as "nothing to
+    /// send" to a phone that has never had a copy.
+    ///
     /// The read is refused before a thread exists when the link is unpaired: a snapshot with no
     /// desktop behind it would be an empty mirror the phone could mistake for the computer's.
-    pub fn read_snapshot(&mut self) {
+    pub fn read_snapshot(&mut self, since: Option<u64>) {
         if self.snapshot.is_some() {
             return;
         }
@@ -906,11 +912,18 @@ impl DesktopLink {
         };
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
-        let answer: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+        let answer: Arc<Mutex<Option<Result<SnapshotAnswer, String>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-snapshot".into()).spawn(move || {
             let result = match link_wire(addr, pin) {
-                Ok(wire) => Client::paired(token, wire).snapshot().map_err(|error| error.to_string()),
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let answer = match since {
+                        Some(since) => client.snapshot_since(since),
+                        None => client.snapshot_answer(),
+                    };
+                    answer.map_err(|error| error.to_string())
+                }
                 Err(sentence) => Err(sentence),
             };
             if let Ok(mut slot) = worker.lock() {
@@ -928,7 +941,7 @@ impl DesktopLink {
     /// Take the snapshot the last read produced, if it landed this frame. A transport failure is
     /// the chip's fact too: the computer that did not answer is away, and the mirror the phone
     /// already holds stays the one it reads.
-    pub fn poll_snapshot(&mut self) -> Option<Result<String, String>> {
+    pub fn poll_snapshot(&mut self) -> Option<Result<SnapshotAnswer, String>> {
         let read = self.snapshot.as_ref()?;
         let answer = read.answer.lock().ok()?.take()?;
         self.snapshot = None;
@@ -2744,7 +2757,7 @@ mod tests {
 
         let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-snapshot", DEVICE);
         assert!(!link.reading_snapshot(), "nothing is in flight before the tap");
-        link.read_snapshot();
+        link.read_snapshot(None);
         assert!(link.reading_snapshot(), "the read says it is in flight");
         let mut got = None;
         for _ in 0..20_000 {
@@ -2756,7 +2769,12 @@ mod tests {
         }
         server.join().expect("the fake desktop finishes");
         let got = got.expect("the snapshot read answers").expect("the snapshot is a catalogue");
-        assert_eq!(got, snapshot, "the bytes the desktop answered are the mirror's source");
+        match got {
+            SnapshotAnswer::Full { snapshot: got, .. } => {
+                assert_eq!(got, snapshot, "the bytes the desktop answered are the mirror's source");
+            }
+            SnapshotAnswer::Same { .. } => panic!("a first ask with no sequence is the whole catalogue"),
+        }
         assert_eq!(link.surface().link, LinkState::Reachable, "an answer is the chip's fact");
         assert!(!link.reading_snapshot(), "the answer ends the read");
 
@@ -2772,6 +2790,73 @@ mod tests {
             body.contains("\"library.snapshot\""),
             "the registry command is the snapshot: {body}"
         );
+    }
+
+    /// A refresh asks with the sequence the last copy carried, and an unchanged computer answers
+    /// without a snapshot: the link says so rather than handing the host a catalogue to rewrite
+    /// over an unchanged mirror (SL-J11.4's cheapest delta).
+    #[test]
+    fn a_refresh_asks_with_its_sequence_and_hears_that_nothing_changed() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the refresh port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&seen);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the refresh client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the request body");
+            if let Ok(mut slot) = captured.lock() {
+                slot.push(String::from_utf8_lossy(&body).into_owned());
+            }
+            let answer = serde_json::json!({ "ok": true, "result": { "unchanged": true, "seq": 7 } }).to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(answer.as_bytes()).expect("the answer body");
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-refresh", DEVICE);
+        link.read_snapshot(Some(7));
+        let mut got = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_snapshot() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        server.join().expect("the fake desktop finishes");
+        let got = got.expect("the refresh answers").expect("the answer is readable");
+        assert!(
+            matches!(got, SnapshotAnswer::Same { seq: 7 }),
+            "an unchanged computer names the sequence it compared"
+        );
+
+        let seen = seen.lock().expect("the request was captured");
+        let body = seen.first().expect("one request");
+        assert!(body.contains("\"library.snapshot\""), "{body}");
+        assert!(body.contains("\"since\":7"), "the ask carries the sequence it holds: {body}");
     }
 
     /// The send items come from the engine's own catalog: name, path and the batch's one

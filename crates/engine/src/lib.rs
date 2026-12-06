@@ -3735,7 +3735,16 @@ impl Engine {
                 }
                 Ok(json!({ "held": self.held_keys(&keys) }))
             }
-            "library.snapshot" => Ok(json!({ "snapshot": self.snapshot_json()? })),
+            "library.snapshot" => {
+                let seq = self.revision();
+                match args.get("since").and_then(Value::as_u64) {
+                    // The caller already holds this edition (SL-J11.4): a refresh costs one small
+                    // answer instead of the whole catalogue, so a phone left open neither pulls
+                    // the library again nor rewrites the copy the person is reading.
+                    Some(since) if since == seq => Ok(json!({ "unchanged": true, "seq": seq })),
+                    _ => Ok(json!({ "snapshot": self.snapshot_json()?, "seq": seq })),
+                }
+            }
             "photo.rate" => {
                 let ids = ids_from(args)?;
                 let stars = args.get("stars").and_then(Value::as_u64).unwrap_or(0) as u8;
@@ -9462,6 +9471,37 @@ mod tests {
             .run("photo.rate", &json!({ "ids": [ids[1]], "stars": 0, "expect": rev }))
             .expect_err("stale");
         assert!(matches!(stale, Error::StaleRevision { .. }), "the guard holds in memory: {stale:?}");
+    }
+
+    /// A snapshot asked for the sequence it already sent answers `unchanged` instead of the whole
+    /// library (SL-J11.4's cheapest delta). A phone left open refreshes on its clock, so without
+    /// this every refresh carried a complete catalogue over the wire and reopened the mirror
+    /// under the person; with it, an unchanged computer costs one small answer, and any change
+    /// since makes the next ask a full one.
+    #[test]
+    fn a_snapshot_asked_for_what_it_already_sent_says_nothing_changed() {
+        let (_lib, _photos, mut engine) = library_with_images("snapshot-since", 2);
+        let first = engine.run("library.snapshot", &json!({})).expect("first");
+        let seq = first["seq"].as_u64().expect("the answer names its sequence");
+        assert!(first["snapshot"].is_string(), "the first ask is the whole library");
+
+        let same = engine.run("library.snapshot", &json!({ "since": seq })).expect("same");
+        assert_eq!(same["unchanged"], true, "nothing changed since the last ask");
+        assert!(same.get("snapshot").is_none(), "an unchanged library is not sent again");
+        assert_eq!(same["seq"].as_u64(), Some(seq), "the answer repeats the sequence it compared");
+
+        let ids: Vec<u64> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id.0)
+            .collect();
+        engine.rate(&[sortlens_core::PhotoId(ids[0])], 4).expect("rate");
+        let after = engine.run("library.snapshot", &json!({ "since": seq })).expect("after");
+        assert_ne!(after["unchanged"], true, "a change makes the ask a full one");
+        assert!(after["snapshot"].is_string(), "the changed library is sent");
+        let moved = after["seq"].as_u64().expect("seq");
+        assert!(moved > seq, "the sequence moved with the change: {moved} was {seq}");
     }
 
     /// The wire's "which of these do you have?" question (SL-J11.6's upload dedupe): the

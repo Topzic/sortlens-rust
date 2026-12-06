@@ -13087,6 +13087,32 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   `CHECKPOINT.md`.
 - **Next.** SL-J11.9 is ticked. The phases still open are SL-J11.3's screenshot baseline (renderer gap),
   SL-J11.7 (an original-bytes route) and SL-J11.8's Android rungs (the NDK and a JNI layer).
+## 2026-12-06 (two-hundred-and-twelfth) — a quiet refresh keeps the mirror it already has
+
+- **Slice.** SL-J11.4's delta, at the grain the wire can carry without a change feed: `library.snapshot` takes
+  `since` — the log sequence a caller holds — and answers `{"unchanged": true, "seq": n}` while the computer's
+  library is still that edition, instead of the whole catalogue. The phone asks with the sequence its copy was
+  taken at (`App::mirror_seq`, cleared by `save_link` so another pairing's sequence never names an edition this
+  phone has not seen); an unchanged answer moves only the retry and refresh clocks, so the open engine, the grid's
+  rows, its scroll and the viewer stay where the person left them, where the five-minute refresh used to rewrite
+  the mirror and reopen its engine under them.
+- **Fail-then-pass.** Three tests, written first:
+  `a_snapshot_asked_for_what_it_already_sent_says_nothing_changed` (the engine's unchanged answer, and the change
+  that makes the next ask a full one), `a_snapshot_asked_for_its_sequence_answers_unchanged_or_the_catalogue` (the
+  client's parse of both answers and the `since` in the request) and
+  `a_refresh_asks_with_its_sequence_and_hears_that_nothing_changed` (the paired wire: `read_snapshot(Some(7))`
+  answers `Same { seq: 7 }` and the body carries `"since":7`). The engine test was run against the old one-line
+  command and failed there before the handler changed. No string was added to any catalogue.
+- **Gates.** `cargo clippy -p sortlens-engine -p sortlens-remote -p sortlens-mobile --all-targets -- -D warnings`
+  (exit 0), the three tests, `cargo xtask ci` (exit 0, `xtask docs` included), `cargo xtask snapshot` (5
+  passed) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` (nothing new is painted;
+  this Mac's renderer gap stands) and `cargo xtask mobile`'s Android half (no NDK here).
+- **Files.** `crates/engine/src/lib.rs`, `crates/remote/src/client.rs`, `apps/sortlens-mobile/src/send.rs`,
+  `apps/sortlens-mobile/src/lib.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** The SL-J11 phases still open are SL-J11.3's screenshot baseline (renderer gap), SL-J11.7 (an
+  original-bytes route and owner opt-in) and SL-J11.8's Android rungs (no NDK and no JNI layer). A snapshot larger
+  than one request wants still has no paging.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

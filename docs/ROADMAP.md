@@ -4158,6 +4158,17 @@ the on-device Files/Documents round trip remains open.
     after one lands, `poll_link` starts it when it is due while the reconnect has nothing pending, and a source
     that stops reading the computer clears it, so a phone left open on the computer's library shows the
     photographs the computer added since. One test, red then green; no new string.
+    **Also 2026-12-06:** the delta the wire can carry at all — `library.snapshot` takes `since` (the log
+    sequence a caller holds) and answers `{"unchanged": true, "seq": n}` while the computer is still that
+    edition, so a refresh of a quiet library costs one small answer instead of the whole catalogue. The phone
+    asks with the sequence its copy was taken at (`App::mirror_seq`, cleared by `save_link` so another
+    pairing's sequence never names an edition this phone has not seen), and an unchanged answer moves only the
+    retry and refresh clocks: the open engine, the grid's rows and the viewer stay where the person left them,
+    where every refresh used to rewrite the mirror and reopen its engine. Three tests, red then green
+    (`a_snapshot_asked_for_what_it_already_sent_says_nothing_changed`,
+    `a_snapshot_asked_for_its_sequence_answers_unchanged_or_the_catalogue`,
+    `a_refresh_asks_with_its_sequence_and_hears_that_nothing_changed`); no new string. Still open: an
+    answer larger than one request wants (the snapshot has no paging).
     **Bootstrapped 2026-12-04:** the transport and store land — `DesktopLink::read_snapshot` reads
     `library.snapshot` on the paired wire, and `mirror::write` validates it, replaces
     `Server/Library/snapshot.json` atomically and reopens it as the catalog the Server source opens;

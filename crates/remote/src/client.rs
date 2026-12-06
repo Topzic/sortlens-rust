@@ -245,6 +245,40 @@ pub fn held_keys_from_result(result: &Value) -> Result<Vec<u64>, ClientError> {
     Ok(keys)
 }
 
+/// What one `library.snapshot` answer carries (SL-J11.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SnapshotAnswer {
+    /// The whole library, and the sequence it was taken at.
+    Full {
+        /// The state a client opens with [`sortlens_engine::Engine::open_memory`].
+        snapshot: String,
+        /// The library's log sequence when the snapshot was taken.
+        seq: u64,
+    },
+    /// The library is still the edition the caller's `since` named: nothing to send.
+    Same {
+        /// The sequence the answer compared and found unchanged.
+        seq: u64,
+    },
+}
+
+/// The answer inside a `library.snapshot` result: the whole state, or the sequence the caller
+/// already holds.
+///
+/// A desktop built before the sequence was answered sends neither `unchanged` nor `seq`; its
+/// snapshot is still a full answer at sequence zero, which every later ask reads as "no edition
+/// known" and asks for in full again.
+pub fn snapshot_answer_from_result(result: &Value) -> Result<SnapshotAnswer, ClientError> {
+    let seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    if result.get("unchanged").and_then(Value::as_bool) == Some(true) {
+        return Ok(SnapshotAnswer::Same { seq });
+    }
+    Ok(SnapshotAnswer::Full {
+        snapshot: snapshot_from_result(result)?,
+        seq,
+    })
+}
+
 /// The snapshot string inside a `library.snapshot` result — the state a client opens
 /// with [`sortlens_engine::Engine::open_memory`] and saves back between sessions.
 pub fn snapshot_from_result(result: &Value) -> Result<String, ClientError> {
@@ -612,7 +646,26 @@ impl<T: Transport> Client<T> {
     /// The library as snapshot JSON — the state a client opens with `Engine::open_memory`
     /// and saves back between sessions.
     pub fn snapshot(&mut self) -> Result<String, ClientError> {
-        snapshot_from_result(&self.call("library.snapshot", &json!({}))?)
+        match self.snapshot_answer()? {
+            SnapshotAnswer::Full { snapshot, .. } => Ok(snapshot),
+            SnapshotAnswer::Same { .. } => Err(ClientError::Server {
+                status: 200,
+                message: "the snapshot answer carried no snapshot".to_string(),
+            }),
+        }
+    }
+
+    /// The whole library and the sequence it was taken at.
+    pub fn snapshot_answer(&mut self) -> Result<SnapshotAnswer, ClientError> {
+        snapshot_answer_from_result(&self.call("library.snapshot", &json!({}))?)
+    }
+
+    /// The library asked for the sequence the caller already holds (SL-J11.4).
+    ///
+    /// A computer whose library is still that sequence answers `unchanged`, so a refresh after
+    /// a quiet interval costs one small answer instead of the whole catalogue.
+    pub fn snapshot_since(&mut self, since: u64) -> Result<SnapshotAnswer, ClientError> {
+        snapshot_answer_from_result(&self.call("library.snapshot", &json!({ "since": since }))?)
     }
 
     /// Which of `keys` the desktop's library already holds (SL-J11.6), sorted and deduplicated.
@@ -1445,6 +1498,37 @@ mod tests {
         client.token = Some("t".to_string());
         let snapshot = client.snapshot().expect("snapshot");
         assert_eq!(snapshot, "{\"version\":3}");
+    }
+
+    /// A refresh asks with the sequence it already holds; an unchanged computer answers that
+    /// nothing changed instead of the catalogue, and a changed one still carries the whole state
+    /// with its new sequence (SL-J11.4's cheapest delta).
+    #[test]
+    fn a_snapshot_asked_for_its_sequence_answers_unchanged_or_the_catalogue() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "unchanged": true, "seq": 7 } })),
+            ok_json(json!({ "ok": true, "result": { "snapshot": "{\"version\":3}", "seq": 9 } })),
+        ]));
+        client.token = Some("t".to_string());
+
+        let answer = client.snapshot_since(7).expect("unchanged");
+        assert!(matches!(answer, SnapshotAnswer::Same { seq: 7 }), "{answer:?}");
+        let body: Value = serde_json::from_slice(&client.transport.requests[0].3).expect("the request body");
+        assert_eq!(body["params"]["since"], 7, "the ask carries the sequence it holds");
+
+        let answer = client.snapshot_since(7).expect("changed");
+        match answer {
+            SnapshotAnswer::Full { snapshot, seq } => {
+                assert_eq!(snapshot, "{\"version\":3}");
+                assert_eq!(seq, 9, "the answer names the sequence the snapshot carries");
+            }
+            SnapshotAnswer::Same { .. } => panic!("a changed library is a full answer"),
+        }
+
+        // An answer that says neither is not a snapshot: a client that painted it would keep a
+        // copy it cannot date.
+        let broken = snapshot_answer_from_result(&json!({ "seq": 3 })).expect_err("no state");
+        assert!(broken.to_string().contains("no snapshot"), "{broken}");
     }
 
     /// The wire builders are the protocol: what the client builds is what the server
