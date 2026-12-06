@@ -23,7 +23,7 @@ use egui::{
     Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, Popup, PopupKind, Pos2,
     Rect, RichText, Sense, SetOpenCommand, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
-use sortlens_core::{ColorLabel, Flag, MediaKind, PhotoId};
+use sortlens_core::{CollectionId, ColorLabel, Flag, MediaKind, PhotoId};
 use sortlens_cull::gesture::Gesture;
 use sortlens_engine::{Decision, Engine, Filter, Job, JobDetail, Photo, ScanFinished, Sort, TagOrder};
 use std::cell::RefCell;
@@ -443,6 +443,12 @@ pub enum Action {
     KeywordRemote(u64, String, bool),
     /// Open or close the remote viewer's Info page, where the colour label and keywords live.
     RemoteInfo,
+    /// Add these photographs to one of the computer's collections, because the library the shell
+    /// is reading is the computer's mirror and not this phone's own catalog (SL-J11.5). A member
+    /// written to the mirror would leave the computer without the membership and would make the
+    /// next sync refuse to replace the copy, so the host sends the computer's own
+    /// `collection.addTo` and the shell writes nothing.
+    AddToCollectionRemote(Vec<PhotoId>, CollectionId),
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -4754,10 +4760,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
         state.selection.clear();
     }
     if let Some(collection) = add_to {
-        match engine.add_to_collection(&ids, collection) {
-            Ok(_) => state.notice(tl!("Added to collection")),
-            Err(error) => state.notice_problem(error.to_string()),
-        }
+        add_to_collection(state, engine, actions, &ids, collection);
         state.phone_selection_page = None;
     }
 }
@@ -10119,10 +10122,7 @@ fn grid(
         phone_scrubber(ui, t, state, engine, filter);
     }
     if let Some((photo, collection)) = requests.add_to {
-        match engine.add_to_collection(&[photo], collection) {
-            Ok(_) => state.notice(tl!("Added to collection")),
-            Err(error) => state.notice_problem(error.to_string()),
-        }
+        add_to_collection(state, engine, actions, &[photo], collection);
     }
     if let Some((targets, colour)) = requests.label {
         match engine.label(&targets, colour) {
@@ -15534,6 +15534,23 @@ struct CollectionMenuActions {
     recolour: Option<(Vec<sortlens_core::CollectionId>, Option<sortlens_core::ColorLabel>)>,
     rename: Option<(sortlens_core::CollectionId, String)>,
     delete: Option<Vec<sortlens_core::CollectionId>>,
+}
+
+/// Store one collection membership where it belongs (SL-J11.5).
+///
+/// With this phone's own library open the tap is the engine's, as every build before it did. With
+/// the computer's library open the shell is reading a copy, and a member written to it would leave
+/// the computer without the membership and make the next sync refuse to replace the copy; so the
+/// shell asks the host for the computer's own `collection.addTo` and writes nothing.
+fn add_to_collection(state: &mut UiState, engine: &mut Engine, actions: &mut Vec<Action>, ids: &[PhotoId], collection: CollectionId) {
+    if state.library_active == LibraryChoice::Server {
+        actions.push(Action::AddToCollectionRemote(ids.to_vec(), collection));
+        return;
+    }
+    match engine.add_to_collection(ids, collection) {
+        Ok(_) => state.notice(tl!("Added to collection")),
+        Err(error) => state.notice_problem(error.to_string()),
+    }
 }
 
 /// How many collections a row's menu is about, said above its rows, in the reader's digits.
@@ -38029,6 +38046,53 @@ mod tests {
             "a desktop window paints no source chip"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A collection edit made while the computer's library is open belongs to the computer
+    /// (SL-J11.5): this phone's catalog is only the computer's copy, so a member written here would
+    /// make the next sync refuse to replace the copy and would still leave the computer without
+    /// the membership. The shell therefore asks the host for the computer's own `collection.addTo`
+    /// and writes nothing. The same tap with this phone's own library open writes the engine, as
+    /// every build before it did.
+    #[test]
+    fn the_computers_library_adds_to_a_collection_on_the_computer_not_on_its_copy() {
+        let (dir, mut engine, _thumbs, mut state, _ctx) = phone_grid("collection-on-the-computer");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert!(ids.len() >= 2, "the fixture holds rows to select");
+        let collection = engine.create_collection("Keepers").expect("collection");
+        let members = |engine: &Engine| {
+            engine
+                .collections()
+                .into_iter()
+                .find(|held| held.id == collection)
+                .map_or(0, |held| held.photos.len())
+        };
+
+        // The computer's copy is open: the tap is an ask the host sends, and nothing is written here.
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let mut actions = Vec::new();
+        add_to_collection(&mut state, &mut engine, &mut actions, &ids[..2], collection);
+        assert_eq!(
+            actions,
+            vec![Action::AddToCollectionRemote(ids[..2].to_vec(), collection)],
+            "the shell asks for the computer's own collection write"
+        );
+        assert_eq!(members(&engine), 0, "the copy is not written");
+
+        // This phone's own library is open: the same tap is the engine's.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let mut actions = Vec::new();
+        add_to_collection(&mut state, &mut engine, &mut actions, &ids[..2], collection);
+        assert!(actions.is_empty(), "a local library writes nothing to the wire");
+        assert_eq!(members(&engine), 2, "the phone's own catalog holds the membership");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

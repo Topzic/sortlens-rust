@@ -1198,6 +1198,7 @@ impl App {
             Action::RemoteInfo => {
                 self.ui.remote_info_toggle();
             }
+            Action::AddToCollectionRemote(ids, collection) => self.collection_write(&ids, collection),
             Action::LoadMorePhotos => self.load_more_photos(),
             Action::ReloadPhotoLibrary => self.reload_photo_library(),
             Action::CancelPhotoImport => {
@@ -1445,6 +1446,17 @@ impl App {
         }
     }
 
+    /// Ask the computer to file a collection membership, because its mirror is the library on
+    /// screen (SL-J11.5): the copy is never written, and a refusal the link knows at once — an
+    /// unpaired phone, an empty selection — is said now rather than on a later frame.
+    fn collection_write(&mut self, ids: &[sortlens_core::PhotoId], collection: sortlens_core::CollectionId) {
+        let outcome = self.link.add_to_collection(ids, collection);
+        if let send::AnnotationOutcome::Refused(reason) = &outcome {
+            let sentence = i18n::fmt("The collection was not changed: {reason}", &[("reason", reason)]);
+            self.ui.notice_problem(sentence);
+        }
+    }
+
     /// Write the link's current pairing: the address to the settings document, the token to the
     /// platform's vault, where it survives the OS ending the process without sitting in the file.
     fn save_link(&mut self) {
@@ -1559,8 +1571,28 @@ impl App {
             self.ui.remote_saved(id.value(), &saved);
             ctx.request_repaint();
         }
+        // A collection write the computer answered (SL-J11.5): a stored membership is read back
+        // with the next sync, so the collection paints the rows the person just added rather than
+        // a copy changed locally, and a refusal is the computer's own sentence.
+        while let Some((added, _collection, outcome)) = self.link.poll_collection() {
+            match outcome {
+                send::AnnotationOutcome::Stored => {
+                    self.ui.notice(i18n::tr("Added to collection"));
+                    if !added.is_empty() {
+                        self.sync_mirror();
+                    }
+                    ctx.request_repaint();
+                }
+                send::AnnotationOutcome::Refused(reason) => {
+                    self.ui
+                        .notice_problem(i18n::fmt("The collection was not changed: {reason}", &[("reason", &reason)]));
+                    ctx.request_repaint();
+                }
+                send::AnnotationOutcome::Started | send::AnnotationOutcome::Held => {}
+            }
+        }
         self.ui.send = self.link.surface();
-        if self.link.writing_annotation() {
+        if self.link.writing_annotation() || self.link.writing_collection() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.ui.send.sending {

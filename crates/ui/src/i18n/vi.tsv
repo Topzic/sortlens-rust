@@ -1330,3 +1330,5 @@
 	The computer’s library could not be synced: {error}	Không thể đồng bộ thư viện của máy tính: {error}
 	synced {age}	Đã đồng bộ {age}
 	Last synced {age}	Đồng bộ lần cuối {age}
+	The collection was not changed: {reason}	Bộ sưu tập không được thay đổi: {reason}
+	No photographs are selected	Chưa chọn ảnh nào

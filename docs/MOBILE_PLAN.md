@@ -4269,6 +4269,49 @@ note. Not run: the Android half of `cargo xtask mobile`, this machine having no 
 remaining writes — the collection allow-list, staged cull syncing with the server-side delete scope behind
 a confirmation naming the count and destination, the audit entry and the undo receipt.
 
+**Progress (2026-12-05, the computer's library files a collection membership on the computer).**
+SL-J11.5's second rung, the collection allow-list on the write path. The gap was in the shell, not the wire:
+`Add to Collection` called `engine.add_to_collection` wherever the person was, and with the computer's
+library open that engine is the mirror. The member landed in this phone's copy, the computer never learned
+it, and `mirror::write` refuses to replace a mirror holding local changes, so the next sync would have
+said the copy had changes and kept the stale catalog on screen. Both call sites — the selection page's
+`Add to Collection` and the grid cell's menu — now go through one helper that reads which library is open:
+this phone's own library writes the engine exactly as before, while the computer's mirror pushes
+`Action::AddToCollectionRemote(ids, collection)` and writes nothing. The host answers it through
+`Client::add_to_collection`, the registry's own `collection.addTo` (already `Ready` in the allow-list
+under the `annotate` scope): every selected row in the one call, the collection's id, and no `expect` —
+the mirror holds the computer's rows, not a page this launch read, so it claims no revision. `DesktopLink`
+keeps the writes in flight in `collecting`, answers each one on the frame loop (`poll_collection`) and
+repaints while one is out. A stored write is the host's `Added to collection` notice followed by
+`sync_mirror()`, so the collection paints the rows the computer now holds rather than a copy changed
+locally; a refusal is `The collection was not changed: {reason}`. Four bounds keep it honest. A link with
+no pairing refuses at the tap instead of pretending. An empty selection refuses. A transport failure is a
+refusal, not a held edit: this build holds no collection write in `pending.rs`, and the note says so
+rather than promise a retry that would never come. And a count of zero from the desktop — every row already
+a member — is a stored write, because the membership the person asked for is the one the computer has. Two
+new strings, each in all six catalogues: `The collection was not changed: {reason}` and `No photographs
+are selected`. Fail-then-pass: red first against the previous build (`E0599` for the missing
+`Client::add_to_collection` and the link's three methods, `E0425` for the shell's routing helper), then
+`crates/remote`'s `a_remote_collection_add_names_the_rows_and_the_revision` (61 in the lib suite), the
+link's `a_remote_collection_add_is_a_write_the_desktop_confirms` against a fake desktop that captures
+`(method, params)` (151 in the mobile lib suite) and the shell's
+`the_computers_library_adds_to_a_collection_on_the_computer_not_on_its_copy` (423 in the UI suite) pass.
+Files: `crates/remote/src/client.rs`, `crates/ui/src/shell.rs` and the six `i18n` catalogues,
+`apps/sortlens-mobile/src/{send,lib}.rs`, `apps/sortlens/src/main.rs` (the desktop's never-sent arm),
+this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy
+`-p sortlens-remote -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings` (exit 0); `cargo test
+-p sortlens-remote --lib` (61 passed), `cargo test -p sortlens-mobile --lib` (151 passed) and `cargo test
+-p sortlens-ui --lib` (423 passed); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`,
+`a11y`, `templates` and `workflows` gates included); `cargo xtask snapshot` (exit 0, five published
+outputs unchanged); `cargo xtask mobile ios` (exit 0). The worktree on this external volume had again left
+AppleDouble `._*` files beside every tracked file, and `icons`' own catalog test read them as extra
+icons; they were removed (ignored, untracked metadata, none of it work). Not run: `cargo xtask
+screenshots` — the shell change routes an action and paints nothing new, and this Mac's renderer still
+fails 24 of the 31 scenes recorded before. Not run: the Android half of `cargo xtask mobile` (no NDK on
+this machine). Next: SL-J11.5's remaining writes — staged cull syncing with the server-side delete scope
+behind a confirmation naming the count and destination, the audit entry and the undo receipt — and a held
+collection write in `pending.rs`, so a membership the wire cannot carry waits instead of refusing.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, the phone's Backup page reopens the rollback folder as the library).** The gap was read

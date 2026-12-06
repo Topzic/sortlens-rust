@@ -572,6 +572,25 @@ impl<T: Transport> Client<T> {
         changed_from_result(&answer)
     }
 
+    /// Add photographs to one of the desktop's collections through the registry's own
+    /// `collection.addTo` under the token's `annotate` scope (SL-J11.5). Every row the person
+    /// selected rides in the one call, and the answer is the number of rows the desktop moved, so
+    /// a collection it does not hold is a refusal rather than a membership this phone would paint
+    /// alone. `expect` is the catalogue revision the rows were painted from; a caller reading a
+    /// mirror rather than a page passes `None`, because a copy holds no revision to claim.
+    pub fn add_to_collection(
+        &mut self,
+        ids: &[sortlens_core::PhotoId],
+        collection: sortlens_core::CollectionId,
+        expect: Option<u64>,
+    ) -> Result<usize, ClientError> {
+        let rows: Vec<u64> = ids.iter().map(|id| id.0).collect();
+        let mut params = json!({ "ids": rows, "id": collection.0 });
+        with_expect(&mut params, expect);
+        let answer = self.call("collection.addTo", &params)?;
+        changed_from_result(&answer)
+    }
+
     /// One page of the desktop's library (M8's paged remote library): `library.page` under
     /// the paired token's `read` scope. The limit is bounded here as well as on the server, so
     /// a phone that asks for everything still reads a page it can paint.
@@ -1441,6 +1460,52 @@ mod tests {
         quiet.token = Some("t".to_string());
         let error = quiet.rate(sortlens_core::PhotoId(7), 2, None).expect_err("no count");
         assert!(error.to_string().contains("changed count"), "{error}");
+    }
+
+    /// A collection add is the registry's own `collection.addTo` under the same `annotate`
+    /// scope (SL-J11.5): every row the person selected, the collection they chose, and — when the
+    /// caller read them from a page — the revision that page was read at. The answer is the count
+    /// the desktop moved, so a collection it does not hold is a refusal rather than a membership
+    /// this phone would paint alone.
+    #[test]
+    fn a_remote_collection_add_names_the_rows_and_the_revision() {
+        let mut client = Client::new(Scripted::with(vec![
+            ok_json(json!({ "ok": true, "result": { "changed": 2 } })),
+            error_json(404, json!({ "ok": false, "error": "no such collection: 9" })),
+        ]));
+        client.token = Some("t".to_string());
+        assert_eq!(
+            client
+                .add_to_collection(
+                    &[sortlens_core::PhotoId(4), sortlens_core::PhotoId(7)],
+                    sortlens_core::CollectionId(3),
+                    Some(7),
+                )
+                .expect("add"),
+            2
+        );
+        let error = client
+            .add_to_collection(&[sortlens_core::PhotoId(4)], sortlens_core::CollectionId(9), None)
+            .expect_err("a collection the desktop does not hold");
+        assert!(
+            error.to_string().contains("no such collection"),
+            "the desktop's reason travels: {error}"
+        );
+
+        let sent: Vec<Value> = client
+            .transport
+            .requests
+            .iter()
+            .map(|request| serde_json::from_slice(&request.3).expect("a JSON call"))
+            .collect();
+        assert_eq!(sent[0]["method"], "collection.addTo");
+        assert_eq!(sent[0]["params"]["ids"], json!([4, 7]), "every row the person selected");
+        assert_eq!(sent[0]["params"]["id"], 3, "the collection by its id");
+        assert_eq!(sent[0]["params"]["expect"], 7, "the revision the page was read at");
+        assert!(
+            sent[1]["params"].get("expect").is_none(),
+            "a mirror holds no revision to claim: {sent:?}"
+        );
     }
 
     /// A write made from a page the phone read carries that page's revision (SL-J11.5): the

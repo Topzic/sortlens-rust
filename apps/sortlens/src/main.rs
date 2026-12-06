@@ -291,6 +291,9 @@ impl App {
             // A desktop reads only the library its window opened: the library-source choice is
             // the phone's (SL-J11.3), and no desktop surface paints the rows that send it.
             Action::SetLibrarySource { .. } => {}
+            // A desktop's library is the one it opened: a collection write aimed at the computer's
+            // mirror is the phone's route (SL-J11.5), and no desktop surface sends it.
+            Action::AddToCollectionRemote(..) => {}
             Action::SetDensity(density) => {
                 self.store.update(|prefs| prefs.appearance.density = density.id().to_owned());
             }

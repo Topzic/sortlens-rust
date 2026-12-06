@@ -15,7 +15,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use sortlens_core::PhotoId;
+use sortlens_core::{CollectionId, PhotoId};
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
 use sortlens_remote::client::{Client, ClientError, RemotePage, Wire};
@@ -183,6 +183,16 @@ struct Annotation {
     answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
 }
 
+/// One add-to-collection write in flight (SL-J11.5): the rows the person selected, the
+/// collection they chose, and the answer once the desktop gives one. A collection write names
+/// many rows, so it is not a `pending::Edit` and is not held in the queue; the link refuses a
+/// second write while one is out rather than promising a retry this build does not make.
+struct Collecting {
+    ids: Vec<PhotoId>,
+    collection: CollectionId,
+    answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>>,
+}
+
 /// Why the desktop did not store a write, as the queue needs to know it: a transport failure is
 /// held and retried, while a refusal is the desktop's own answer and is never retried.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +279,10 @@ pub struct DesktopLink {
     focus: Option<Focus>,
     /// The one annotation write in flight, if there is one (M9's first rung).
     annotation: Option<Annotation>,
+    /// The collection writes in flight (SL-J11.5). They are not the annotation queue's: a
+    /// collection edit names many rows, so each write carries its own answer and the frame loop
+    /// collects whichever landed.
+    collecting: Vec<Collecting>,
     /// The changes the desktop has not confirmed, oldest first (M9's pending writes). A write
     /// that cannot reach the desktop waits here and is retried, in order, when one answers.
     edits: VecDeque<pending::Edit>,
@@ -313,6 +327,7 @@ impl DesktopLink {
             atlas: None,
             focus: None,
             annotation: None,
+            collecting: Vec::new(),
             edits: VecDeque::new(),
             edits_path: None,
             discovery_ran: false,
@@ -1159,6 +1174,93 @@ impl DesktopLink {
     /// `photo.keyword`, the same scope and the same one write in flight.
     pub fn write_keyword(&mut self, id: PhotoId, tag: String, add: bool) -> AnnotationOutcome {
         self.write_annotation(id, AnnotationWrite::Keyword(tag, add))
+    }
+
+    /// Add photographs to one of the desktop's collections — the registry's `collection.addTo`
+    /// under the paired token's `annotate` scope (SL-J11.5). The shell adds the rows the person
+    /// selected while the computer's mirror is on screen, so the write goes to the computer whose
+    /// catalogue that mirror copies: a member written to the copy would leave the computer without
+    /// it and would make the next sync refuse to replace the copy.
+    ///
+    /// The write names no revision: the mirror holds the computer's rows, not a page this launch
+    /// read, so it makes no claim the desktop could refuse. A link with no pairing has no wire to
+    /// ask, and an empty selection is not a write.
+    pub fn add_to_collection(&mut self, ids: &[PhotoId], collection: CollectionId) -> AnnotationOutcome {
+        let Some(token) = self.token.clone() else {
+            return AnnotationOutcome::Refused(i18n::tr("Pair with the desktop first").to_owned());
+        };
+        if ids.is_empty() {
+            return AnnotationOutcome::Refused(i18n::tr("No photographs are selected").to_owned());
+        }
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let rows = ids.to_vec();
+        let spawned = std::thread::Builder::new().name("sortlens-collection".into()).spawn(move || {
+            let mut client = Client::paired(token, Wire::new(addr, pin));
+            // A count of zero is the desktop already holding every row: the membership the
+            // person asked for is the one it has, so the write is stored, not refused.
+            let result = client
+                .add_to_collection(&rows, collection, None)
+                .map(|_| ())
+                .map_err(|error| match error {
+                    ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                    ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
+                    other => AnnotationFailure::Refused(other.to_string()),
+                });
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(AnnotationFailure::Held(error.to_string())));
+        }
+        self.collecting.push(Collecting {
+            ids: ids.to_vec(),
+            collection,
+            answer,
+        });
+        AnnotationOutcome::Started
+    }
+
+    /// Whether a collection write is still on the wire, so the host keeps repainting while it is.
+    #[must_use]
+    pub fn writing_collection(&self) -> bool {
+        !self.collecting.is_empty()
+    }
+
+    /// Take one landed collection write, if this frame had one. A desktop that could not be
+    /// reached is a refusal rather than a held edit: this build holds no collection write in
+    /// `pending.rs`, so the shell says the membership was not changed instead of promising a
+    /// retry it would never make.
+    pub fn poll_collection(&mut self) -> Option<(Vec<PhotoId>, CollectionId, AnnotationOutcome)> {
+        let index = self
+            .collecting
+            .iter()
+            .position(|write| write.answer.lock().ok().is_some_and(|slot| slot.is_some()))?;
+        let write = self.collecting.remove(index);
+        let answer = {
+            let mut slot = write.answer.lock().ok()?;
+            slot.take()?
+        };
+        let outcome = match answer {
+            Ok(()) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Stored
+            }
+            Err(AnnotationFailure::Held(reason)) => {
+                self.link = LinkState::Away;
+                AnnotationOutcome::Refused(reason)
+            }
+            Err(AnnotationFailure::Stale(reason) | AnnotationFailure::Refused(reason)) => {
+                self.link = LinkState::Reachable;
+                AnnotationOutcome::Refused(reason)
+            }
+        };
+        Some((write.ids, write.collection, outcome))
     }
 
     /// Both halves of the remote bar's write, differing only in the registry call. A tap made
@@ -2854,6 +2956,76 @@ mod tests {
         assert_eq!(seen[2].1["stars"], 0, "the favorite toggle clears with a real zero");
     }
 
+    /// A collection edit is the wire's own `collection.addTo` (SL-J11.5): the shell sends the rows
+    /// the person selected from the computer's mirror, so the computer learns the membership rather
+    /// than the copy, and the answer's changed count is the proof it landed. An unpaired link has no
+    /// wire to ask and says so.
+    #[test]
+    fn a_remote_collection_add_is_a_write_the_desktop_confirms() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the collection port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let captured = seen.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a collection client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_string();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the request body");
+            let call: serde_json::Value = serde_json::from_slice(&body).expect("a JSON call");
+            if let Ok(mut slot) = captured.lock() {
+                slot.push((call["method"].as_str().unwrap_or_default().to_string(), call["params"].clone()));
+            }
+            let answer = "{\"ok\":true,\"result\":{\"changed\":2}}";
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", answer.len());
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(answer.as_bytes()).expect("the answer body");
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-annotate", DEVICE);
+        assert_eq!(
+            link.add_to_collection(&[PhotoId(4), PhotoId(7)], sortlens_core::CollectionId(3)),
+            AnnotationOutcome::Started
+        );
+        assert!(
+            link.writing_collection(),
+            "the host keeps its repaint coming while the write is out"
+        );
+        let (ids, collection, outcome) = poll_collection(&mut link);
+        assert_eq!(ids, vec![PhotoId(4), PhotoId(7)]);
+        assert_eq!(collection, sortlens_core::CollectionId(3));
+        assert_eq!(outcome, AnnotationOutcome::Stored, "the desktop confirmed the membership");
+        assert!(!link.writing_collection(), "the worker is done");
+        server.join().expect("the fake desktop finishes");
+
+        let seen = seen.lock().expect("the calls").clone();
+        assert_eq!(seen.len(), 1, "one write for the whole selection: {seen:?}");
+        assert_eq!(seen[0].0, "collection.addTo", "the registry's own command");
+        assert_eq!(seen[0].1["ids"], serde_json::json!([4, 7]), "every row the person selected");
+        assert_eq!(seen[0].1["id"], 3, "the collection by its id");
+
+        // An unpaired link has no wire to ask.
+        let mut unpaired = DesktopLink::open("127.0.0.1", 9, "", DEVICE);
+        let refused = unpaired.add_to_collection(&[PhotoId(4)], sortlens_core::CollectionId(3));
+        let AnnotationOutcome::Refused(reason) = refused else {
+            panic!("an unpaired link refuses: {refused:?}");
+        };
+        assert!(reason.contains("Pair"), "the sentence names the door: {reason}");
+    }
+
     /// M9's label and keyword rung on the wire: the phone's remote viewer writes `photo.label`
     /// and `photo.keyword` through the paired token's `annotate` scope, a stored answer moves the
     /// held page's row, and the same one-write-in-flight rule covers them.
@@ -3205,6 +3377,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("the annotation worker answered");
+    }
+
+    /// Wait for one collection write to answer, the way the host's frame loop polls it.
+    fn poll_collection(link: &mut DesktopLink) -> (Vec<PhotoId>, sortlens_core::CollectionId, AnnotationOutcome) {
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_collection() {
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the collection worker answered");
     }
 
     /// Which of the wire's two picture routes a painted cell needs (SL-J11.4): a grid tier is the

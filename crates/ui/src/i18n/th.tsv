@@ -1332,3 +1332,5 @@
 	The computer’s library could not be synced: {error}	ซิงค์คลังภาพของคอมพิวเตอร์ไม่ได้: {error}
 	synced {age}	ซิงค์แล้ว {age}
 	Last synced {age}	ซิงค์ล่าสุด {age}
+	The collection was not changed: {reason}	คอลเลกชันไม่เปลี่ยนแปลง: {reason}
+	No photographs are selected	ยังไม่ได้เลือกภาพถ่าย

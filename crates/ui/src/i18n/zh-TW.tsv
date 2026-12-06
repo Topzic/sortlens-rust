@@ -1330,3 +1330,5 @@
 	The computer’s library could not be synced: {error}	無法同步電腦的圖庫：{error}
 	synced {age}	已於 {age}同步
 	Last synced {age}	上次同步 {age}
+	The collection was not changed: {reason}	集合未變更：{reason}
+	No photographs are selected	未選取任何照片

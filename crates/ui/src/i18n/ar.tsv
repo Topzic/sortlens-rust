@@ -1331,3 +1331,5 @@
 	The computer’s library could not be synced: {error}	تعذّرت مزامنة مكتبة الحاسوب: {error}
 	synced {age}	تمت المزامنة {age}
 	Last synced {age}	آخر مزامنة {age}
+	The collection was not changed: {reason}	لم تتغيّر المجموعة: {reason}
+	No photographs are selected	لم يتم تحديد أي صورة

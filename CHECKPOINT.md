@@ -1,5 +1,51 @@
 # Checkpoint
 
+## 2026-12-05 (two-hundred-and-thirty-second) — the computer's library files a collection membership on the computer
+
+- **Slice.** SL-J11.5's second rung, the collection allow-list on the write path. The gap was in the shell:
+  `Add to Collection` called `engine.add_to_collection` wherever the person was, and with the computer's
+  library open that engine is the mirror — the member landed in this phone's copy, the computer never
+  learned it, and `mirror::write` refuses to replace a mirror holding local changes, so the next sync
+  would have kept the stale catalog on screen. Both call sites now go through one helper that reads which
+  library is open. This phone's own library writes the engine as before; the computer's mirror pushes
+  `Action::AddToCollectionRemote(ids, collection)` and writes nothing. `Client::add_to_collection` sends
+  `collection.addTo` (already `Ready` in the allow-list under the `annotate` scope) with every selected
+  row, the collection's id and no `expect`: the mirror holds the computer's rows, not a page this launch
+  read, so it claims no revision. `DesktopLink` keeps the writes in flight in `collecting`, answers each on
+  the frame loop (`poll_collection`) and repaints while one is out; a stored write is `Added to
+  collection` followed by `sync_mirror()`, a refusal is `The collection was not changed: {reason}`. Four
+  bounds: an unpaired link and an empty selection refuse at the tap; a transport failure is a refusal, not a
+  held edit, because `pending.rs` holds no collection write in this build; and a count of zero (every row
+  already a member) is stored, since the membership asked for is the one the computer has. Two new strings,
+  each in all six catalogues.
+- **Fail-then-pass.** Red first against the previous build: `E0599` for the missing
+  `Client::add_to_collection`, `DesktopLink::{add_to_collection, writing_collection, poll_collection}` and
+  the shell's routing helper (`E0425`, with the compiler's own "a function with a similar name exists:
+  add_to_collection_menu"). Green now: `crates/remote`'s `a_remote_collection_add_names_the_rows_and_the_revision`
+  reads the wire's `method`, `ids`, `id` and `expect`, and the desktop's 404 reason; the link's
+  `a_remote_collection_add_is_a_write_the_desktop_confirms` runs a fake desktop that captures
+  `(method, params)` and answers `{"changed": 2}`; the shell's
+  `the_computers_library_adds_to_a_collection_on_the_computer_not_on_its_copy` proves the computer's
+  library emits the action and leaves the copy empty, and the phone's own library still writes the engine.
+  Lib suites read 61 (remote), 151 (mobile) and 423 (UI).
+- **Gates.** `cargo fmt --all -- --check` clean; clippy `-p sortlens-remote -p sortlens-mobile -p
+  sortlens-ui --all-targets -- -D warnings` (exit 0) — a first run failed on `apply`'s cognitive
+  complexity at 31/30, so the host's arm became `collection_write`; the full `cargo xtask ci` (exit 0, its
+  `xtask docs`, `layers`, `a11y`, `templates` and `workflows` gates included) — a first run failed
+  because the desktop's `apply` matched `Action` exhaustively and now has the never-sent arm; `cargo xtask
+  snapshot` (exit 0, five published outputs unchanged); `cargo xtask mobile ios` (exit 0). The worktree on
+  this external volume had again left AppleDouble `._*` files beside every tracked file and the `icons`
+  catalog test read them as extra icons; they were removed (ignored, untracked metadata, none of it work).
+  Not run: `cargo xtask screenshots` — the shell change routes an action and paints nothing new, and this
+  Mac's renderer still fails 24 of the 31 scenes recorded before. Not run: the Android half of `cargo xtask
+  mobile` (no NDK on this machine).
+- **Files.** `crates/remote/src/client.rs`, `crates/ui/src/shell.rs` and the six `i18n` catalogues,
+  `apps/sortlens-mobile/src/{send,lib}.rs`, `apps/sortlens/src/main.rs`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.5's remaining writes: staged cull syncing with the server-side delete scope behind a
+  confirmation naming the count and destination, the audit entry and the undo receipt. A held collection
+  write in `pending.rs` would let a membership the wire cannot carry wait instead of refusing.
+
 ## 2026-12-05 (two-hundred-and-thirty-first) — a write from a page the desktop has left is refused and the page is read again
 
 - **Slice.** SL-J11.5's first rung: the optimistic-concurrency claim on the remote write path. The engine

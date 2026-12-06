@@ -1331,3 +1331,5 @@
 	The computer’s library could not be synced: {error}	コンピュータのライブラリを同期できませんでした: {error}
 	synced {age}	{age}に同期済み
 	Last synced {age}	最終同期 {age}
+	The collection was not changed: {reason}	コレクションは変更されませんでした: {reason}
+	No photographs are selected	写真が選択されていません

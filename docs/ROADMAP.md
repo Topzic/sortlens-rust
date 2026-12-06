@@ -4096,8 +4096,12 @@ the on-device Files/Documents round trip remains open.
     optimistic apply, reconcile on `StaleRevision`, staged cull syncing and a server-side delete scope
     behind a confirmation naming the count and destination, an audit entry and an undo receipt. Part landed
     2026-12-05: a write made from the page on the glass carries that page's `rev` as `expect`, and a 409 is
-    reconciled by re-reading the page rather than painting the refused tap; the collection allow-list, the
-    staged cull, the delete scope, the audit entry and the undo receipt are next.
+    reconciled by re-reading the page rather than painting the refused tap. Also 2026-12-05: a collection
+    edit made while the computer's library is open goes to the computer as `collection.addTo` instead of
+    into its copy — the mirror would otherwise hold a local change that the next sync refuses to replace —
+    and the copy is read again once the computer stores the membership; a write the wire cannot carry is
+    refused rather than held, because `pending.rs` holds no collection write yet. The staged cull, the
+    delete scope, the audit entry and the undo receipt are next.
   - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged

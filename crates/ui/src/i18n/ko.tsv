@@ -1330,3 +1330,5 @@
 	The computer’s library could not be synced: {error}	컴퓨터의 라이브러리를 동기화하지 못했습니다: {error}
 	synced {age}	{age} 동기화됨
 	Last synced {age}	마지막 동기화 {age}
+	The collection was not changed: {reason}	컬렉션이 변경되지 않았습니다: {reason}
+	No photographs are selected	선택된 사진이 없습니다
