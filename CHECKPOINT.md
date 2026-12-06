@@ -1,5 +1,25 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-thirty-ninth) — the badge's ninth argument made main's clippy gate red
+
+- **Slice.** CI repair, not an SL-J11 rung: `main` at `a256c44` was red (run 47626364605, both
+  `ci (ubuntu-latest)` and `ci (macos-latest)`), so this loop's rule made fixing it the tick.
+- **Cause and fix.** `crates/ui/src/shell.rs`'s `photo_cell_sized` had nine parameters after the
+  badge slice added `on_server: bool`; the workspace denies `too_many_arguments`, so clippy stopped
+  with `this function has too many arguments (9/8)` before either runner reached a test. The
+  `selected` and `on_server` flags are now one `CellFlags` value, which both the helper (9 → 8)
+  and `photo_cell` (8 → 7) take; the painted result is unchanged.
+- **Fail-then-pass.** `cargo clippy -p sortlens-ui --all-targets -- -D warnings` reproduced the
+  runner's sentence and `shell.rs:10302` span, then exits 0; `cargo test -p sortlens-ui --lib`
+  (426 passed), including `a_cell_says_the_computer_holds_it_only_in_the_phone_s_library`.
+- **Gates.** `cargo xtask ci` (exit 0, `xtask docs`/`layers`/`a11y`/`templates`/`workflows`
+  included), `cargo xtask snapshot` (exit 0, five goldens unchanged), `cargo fmt --all -- --check`
+  clean. Not run: `cargo xtask screenshots` (no paint changed; this Mac's renderer still fails the
+  recorded scenes) and `cargo xtask mobile` (no phone-facing crate changed).
+- **Files.** `crates/ui/src/shell.rs`, `docs/MOBILE_PLAN.md`, `CHECKPOINT.md`.
+- **Next.** Unchanged: SL-J11.6's per-item progress and Wi-Fi-only options, then the offline
+  compare against the mirror's snapshot.
+
 ## 2026-12-06 (two-hundred-and-thirty-eighth) — the phone's grid says when the computer already holds a photo
 
 - **Slice.** SL-J11.6's badge rung. `SendOutcome` gains `on_server`: every content key the desktop

@@ -9515,7 +9515,11 @@ fn square_grid(
                         match page.photos.get(index) {
                             Some(photo) => {
                                 let selected = state.selection.contains(photo.id);
-                                let response = photo_cell(ui, t, photo, selected, state.is_on_server(photo), cell, caption, thumbs);
+                                let flags = CellFlags {
+                                    selected,
+                                    on_server: state.is_on_server(photo),
+                                };
+                                let response = photo_cell(ui, t, photo, flags, cell, caption, thumbs);
                                 painted_rects.push((photo.id, response.rect));
                                 cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                             }
@@ -9633,17 +9637,11 @@ fn justified_grid(
                     };
                     remaining = (remaining - wanted - gap).max(0.0);
                     let selected = state.selection.contains(photo.id);
-                    let response = photo_cell_sized(
-                        ui,
-                        t,
-                        photo,
+                    let flags = CellFlags {
                         selected,
-                        vec2(wanted, row.height),
-                        CAPTION,
-                        thumbs,
-                        Fit::Contain,
-                        state.is_on_server(photo),
-                    );
+                        on_server: state.is_on_server(photo),
+                    };
+                    let response = photo_cell_sized(ui, t, photo, flags, vec2(wanted, row.height), CAPTION, thumbs, Fit::Contain);
                     painted_rects.push((photo.id, response.rect));
                     cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                 }
@@ -9730,7 +9728,11 @@ fn phone_section_grid(
                                 continue;
                             };
                             let selected = state.selection.contains(*id);
-                            let response = photo_cell(ui, t, photo, selected, state.is_on_server(photo), cell, CAPTION, thumbs);
+                            let flags = CellFlags {
+                                selected,
+                                on_server: state.is_on_server(photo),
+                            };
+                            let response = photo_cell(ui, t, photo, flags, cell, CAPTION, thumbs);
                             painted_rects.push((*id, response.rect));
                             cell_gestures(ui, state, engine, photo, &response, filter, actions, requests);
                         }
@@ -10275,17 +10277,27 @@ fn cell_badge(photo: &Photo, failure: Option<&str>) -> Option<CellBadge> {
     }
 }
 
+/// The two facts about a cell that are not about its size: whether this frame's selection holds it
+/// and whether a send answered that the paired computer already has the file (SL-J11.6).
+///
+/// They travel together, and bundling them keeps the paint helper inside the workspace's
+/// too-many-arguments bound — the helper already carries a size, a caption and a fit.
+#[derive(Debug, Clone, Copy, Default)]
+struct CellFlags {
+    selected: bool,
+    on_server: bool,
+}
+
 fn photo_cell(
     ui: &mut Ui,
     t: &Tokens,
     photo: &Photo,
-    selected: bool,
-    on_server: bool,
+    flags: CellFlags,
     cell: f32,
     caption: f32,
     thumbs: &mut Thumbnails,
 ) -> egui::Response {
-    photo_cell_sized(ui, t, photo, selected, vec2(cell, cell), caption, thumbs, Fit::Cover, on_server)
+    photo_cell_sized(ui, t, photo, flags, vec2(cell, cell), caption, thumbs, Fit::Cover)
 }
 
 /// Whether the thumbnail is cropped to the image box or letterboxed inside it.
@@ -10303,17 +10315,22 @@ fn photo_cell_sized(
     ui: &mut Ui,
     t: &Tokens,
     photo: &Photo,
-    selected: bool,
+    flags: CellFlags,
     image_size: Vec2,
     caption: f32,
     thumbs: &mut Thumbnails,
     fit: Fit,
-    on_server: bool,
 ) -> egui::Response {
     let cell = image_size.x;
     let (rect, response) = ui.allocate_exact_size(vec2(image_size.x, image_size.y + caption), Sense::click());
     // A painted cell is invisible to a screen reader unless it says what it is.
-    crate::a11y::label_widget(ui, &response, egui::Role::Button, &crate::a11y::describe_photo(photo), selected);
+    crate::a11y::label_widget(
+        ui,
+        &response,
+        egui::Role::Button,
+        &crate::a11y::describe_photo(photo),
+        flags.selected,
+    );
     let image = Rect::from_min_size(rect.min, image_size);
     let painter = ui.painter();
 
@@ -10372,7 +10389,7 @@ fn photo_cell_sized(
 
     // A run's answer, on the cell it answered for: the computer already holds this file. The
     // computer's own library never paints it because `is_on_server` answers false there.
-    if on_server {
+    if flags.on_server {
         let label = crate::i18n::tr("On server");
         let galley = painter.layout_no_wrap(label.to_owned(), t.font(9.5), Color32::WHITE);
         let pad = vec2(5.0, 2.5);
@@ -10397,7 +10414,7 @@ fn photo_cell_sized(
         t.text,
     );
 
-    if selected {
+    if flags.selected {
         painter.rect_stroke(image, t.corner(), Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     response
@@ -27793,7 +27810,7 @@ mod tests {
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let response = photo_cell(ui, &tokens, &photo, false, false, 96.0, 16.0, &mut thumbs);
+                let response = photo_cell(ui, &tokens, &photo, CellFlags::default(), 96.0, 16.0, &mut thumbs);
                 assert!(!response.clicked());
             });
         });
@@ -27840,7 +27857,11 @@ mod tests {
         let paint = |on_server: bool, thumbs: &mut Thumbnails| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = photo_cell(ui, &tokens, &photo, false, on_server, 104.0, 16.0, thumbs);
+                    let flags = CellFlags {
+                        selected: false,
+                        on_server,
+                    };
+                    let _ = photo_cell(ui, &tokens, &photo, flags, 104.0, 16.0, thumbs);
                 });
             });
             output.textures_delta.clear();

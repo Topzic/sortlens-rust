@@ -4511,6 +4511,29 @@ sync. Tests: `sortlens-remote`'s `a_photograph_the_desktop_already_holds_is_not_
 section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Next: the per-item progress and Wi-Fi-only
 options, then the offline compare against the mirror's snapshot.
 
+**Progress (2026-12-06, main's red CI: one more flag than the workspace's argument bound).** No
+SL-J11 phase advanced this tick: CI on `main` was red at `a256c44` (run 47626364605 — both
+`ci (ubuntu-latest)` and `ci (macos-latest)` failed before their tests ran), and this loop's rule
+makes fixing it the slice. The cause was the badge slice's own signature: `photo_cell_sized` in
+`crates/ui/src/shell.rs` had grown an `on_server: bool` beside the `selected` flag and stood at
+nine parameters, so `cargo clippy --workspace --all-targets -- -D warnings` stopped with `this
+function has too many arguments (9/8)` at `shell.rs:10302` and neither CI job reached its tests.
+The two flags now travel as one `CellFlags { selected, on_server }`; the painting helper takes
+that value in place of its two booleans (9 → 8 parameters) and its `photo_cell` wrapper takes it
+too (8 → 7), so the same wash, badge and selection stroke are painted from one value. Fail-then-
+pass: the failing command was reproduced here with the runner's exact sentence and line span, and
+the same command now exits 0; `a_cell_says_the_computer_holds_it_only_in_the_phone_s_library`
+still paints `On server` for the run's answer and nothing for a cell it did not answer for.
+Files: `crates/ui/src/shell.rs`, this section and `CHECKPOINT.md`; `docs/ROADMAP.md` needed no
+change (no `SL-J11.x` row moved). Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p
+sortlens-ui --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib` (426
+passed); the full `cargo xtask ci` (exit 0, its `xtask docs`, `layers`, `a11y`, `templates` and
+`workflows` gates included); `cargo xtask snapshot` (exit 0, five published outputs unchanged).
+Not run: `cargo xtask screenshots` — the helper's arguments moved and no scene paints
+differently, and this Mac's renderer still fails the recorded scenes. Not run: `cargo xtask
+mobile` — no phone-facing crate changed. Next: unchanged from the badge note — the per-item
+progress and Wi-Fi-only options, then the offline compare against the mirror's snapshot.
+
 **Progress (2026-12-04, Android's back key leaves the phone's page and viewer).** The phone's back was
 read only as the iOS edge gesture's `UiState::system_back` or as Escape. Android's back is neither: winit
 maps `AKEYCODE_BACK` to `Key::BrowserBack` and egui-winit passes that key through, and the shell had no
