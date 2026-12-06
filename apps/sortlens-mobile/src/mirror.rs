@@ -8,11 +8,81 @@
 //! the phone could read.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use sortlens_engine::{Engine, Filter};
 
 use crate::prefs::ActiveSource;
+
+/// How long a launch waits before asking an asleep computer again (SL-J11.8).
+///
+/// A launch asks the paired computer for its catalogue once. When that read is refused because
+/// the computer is asleep or off the network, this holder schedules another, doubling the wait
+/// after each refusal up to `Reconnect::LAST`, and starts over after a read that lands. The
+/// phone therefore finds a computer that comes back by itself, without asking every frame, and
+/// a run that is working never schedules a second read.
+#[derive(Clone, Debug)]
+pub struct Reconnect {
+    next: Option<Instant>,
+    wait: Duration,
+}
+
+impl Reconnect {
+    /// The wait after the first refused read.
+    pub const FIRST: Duration = Duration::from_secs(5);
+    /// The longest wait between asks: a computer that is away stays away for a while.
+    pub const LAST: Duration = Duration::from_secs(60);
+
+    /// Nothing pending: a launch has not yet found the computer away.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            next: None,
+            wait: Self::FIRST,
+        }
+    }
+
+    /// A read was refused: ask again after the current wait, doubling it up to the cap.
+    pub fn failed(&mut self, now: Instant) {
+        self.next = Some(now + self.wait);
+        self.wait = (self.wait * 2).min(Self::LAST);
+    }
+
+    /// A read landed: a later refusal starts the wait over.
+    pub fn succeeded(&mut self) {
+        self.next = None;
+        self.wait = Self::FIRST;
+    }
+
+    /// The pending ask was started: nothing is due until its answer.
+    pub fn taken(&mut self) {
+        self.next = None;
+    }
+
+    /// No ask is pending.
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        self.next.is_none()
+    }
+
+    /// The pending ask's time has come.
+    #[must_use]
+    pub fn due(&self, now: Instant) -> bool {
+        self.next.is_some_and(|at| now >= at)
+    }
+
+    /// How long until the pending ask, for the frame clock; `None` when nothing is pending.
+    #[must_use]
+    pub fn wait_from(&self, now: Instant) -> Option<Duration> {
+        self.next.map(|at| at.saturating_duration_since(now))
+    }
+}
+
+impl Default for Reconnect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// What the computer's pictures may take on this phone (SL-J11.4).
 ///
@@ -175,11 +245,12 @@ fn replace(temp: &Path, path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::{held_by_mirror, last_synced, snapshot_path, synced_at, write};
+    use super::{Reconnect, held_by_mirror, last_synced, snapshot_path, synced_at, write};
     use crate::prefs::ActiveSource;
     use crate::sources::SourceManager;
 
@@ -386,6 +457,61 @@ mod tests {
             held_by_mirror(&data_dir, &[0, absent]),
             Vec::<u64>::new(),
             "0 is no identity, and a key the mirror does not carry is not held"
+        );
+    }
+
+    /// A launch behind a sleeping computer used to ask the wire once and stay away until the
+    /// person switched sources (SL-J11.8). A refused read now schedules another ask: five
+    /// seconds, then twice as long, never more than a minute apart, and a read that lands starts
+    /// the wait over, so a computer that comes back is found without the phone asking every frame.
+    #[test]
+    fn a_launch_that_found_the_computer_asleep_asks_again_with_backoff() {
+        let now = Instant::now();
+        let mut reconnect = Reconnect::new();
+        assert!(reconnect.idle(), "a fresh launch has nothing pending");
+        assert!(!reconnect.due(now), "and nothing is due yet");
+        assert_eq!(reconnect.wait_from(now), None, "and it has no wait to paint");
+
+        reconnect.failed(now);
+        assert_eq!(reconnect.wait_from(now), Some(Duration::from_secs(5)));
+        assert!(!reconnect.due(now + Duration::from_secs(4)), "the first retry is not a busy loop");
+        assert!(reconnect.due(now + Duration::from_secs(5)), "the first ask is five seconds later");
+
+        // The ask is in flight: consume the pending time so no frame asks a second time.
+        let asked = now + Duration::from_secs(5);
+        reconnect.taken();
+        assert!(reconnect.idle(), "the ask is in flight and nothing else is scheduled");
+
+        reconnect.failed(asked);
+        assert_eq!(
+            reconnect.wait_from(asked),
+            Some(Duration::from_secs(10)),
+            "each refusal doubles the wait"
+        );
+        let asked = asked + Duration::from_secs(10);
+        reconnect.failed(asked);
+        assert_eq!(reconnect.wait_from(asked), Some(Duration::from_secs(20)));
+        let asked = asked + Duration::from_secs(20);
+        reconnect.failed(asked);
+        assert_eq!(reconnect.wait_from(asked), Some(Duration::from_secs(40)));
+        let asked = asked + Duration::from_secs(40);
+        reconnect.failed(asked);
+        assert_eq!(
+            reconnect.wait_from(asked),
+            Some(Duration::from_secs(60)),
+            "the wait is capped at a minute"
+        );
+        let asked = asked + Duration::from_secs(60);
+        reconnect.failed(asked);
+        assert_eq!(reconnect.wait_from(asked), Some(Duration::from_secs(60)), "and stays there");
+
+        reconnect.succeeded();
+        assert!(reconnect.idle(), "a read that landed has nothing left to ask");
+        reconnect.failed(asked);
+        assert_eq!(
+            reconnect.wait_from(asked),
+            Some(Duration::from_secs(5)),
+            "a read that landed starts the wait over"
         );
     }
 }

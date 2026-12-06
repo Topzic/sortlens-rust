@@ -3653,10 +3653,12 @@ code has landed 2026-12-06: the row a page paints carries the computer's content
 `library.keys` once before its first byte and skips — never removes — the files the computer already
 holds, and the grid badges those cells `On server`. The badge's offline answer is the last mirror: at
 launch, after a sync and on a switch back to this phone, the copy's keys badge this phone's cells with
-the computer away and no run in this session. The Wi-Fi-only choice remains. Per-item progress landed
+the computer away and no run in this session. The Wi-Fi-only choice and per-item progress landed
 2026-12-06: `Client::upload_with_progress` reports the desktop's acknowledged bytes for the file in
 flight, `SendReport` carries them, and the send section paints the photograph's byte measure under its
-place in the queue.
+place in the queue while a metered link holds the send until Wi-Fi. The first ask reconnects too: a
+launch whose snapshot read is refused asks again at a growing wait (five seconds doubling to a minute,
+reset by a read that lands), so the computer coming back fills the mirror without a switch.
 `Both` means both configured, one active at a time (product decision 2 above: never silently merge
 identities).
 
@@ -4705,6 +4707,30 @@ honestly hidden until an Android observer exists. Files: `apps/sortlens-mobile/s
 `apps/sortlens/src/main.rs`, `crates/ui/src/{shell,lib}.rs`, the six catalogues, `xtask/src/ios.rs`,
 this section, `docs/ROADMAP.md`, `docs/UX.md`. Next: SL-J11.7's Both-mode extras (owner opt-in) are the
 last phase before SL-J11.8's connectivity hardening.
+
+**Progress (2026-12-06, a launch that found the computer asleep asks again).** SL-J11.8's reconnect rung.
+Phase 7 is the owner's opt-in and no opt-in is recorded in this section or `CHECKPOINT.md`, so this tick
+took phase 8's first non-opt-in item instead of copy or move between sources.
+`apps/sortlens-mobile/src/mirror.rs` gains `Reconnect`: a refused `library.snapshot` read schedules the
+next ask five seconds later, then ten, twenty, forty and a minute at most; a read that lands starts the
+wait over; `taken` consumes a pending ask before it is made, so no frame starts a second read.
+`apps/sortlens-mobile/src/lib.rs` holds one on the app; `poll_link` schedules the wait when the wire
+refuses, starts the next read when it is due — asking for a repaint at that moment rather than every
+frame — and clears the schedule when the source stops reading the computer, the pairing is forgotten or
+the link holds no token. A phone launched behind a sleeping computer now fills the mirror when that
+computer comes back instead of staying `Away` until the person switches sources.
+Fail-then-pass: `sortlens-mobile`'s `a_launch_that_found_the_computer_asleep_asks_again_with_backoff`
+was written before the type existed; on the tree without it the test module is red with `E0432` (no
+`Reconnect` in `mirror`), and it is green with the first wait at five seconds, the doubling, the
+one-minute cap, the in-flight ask consuming the pending time, and a landed read starting over. Files:
+`apps/sortlens-mobile/src/{lib,mirror}.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates:
+`cargo fmt --all -- --check` clean; clippy on `sortlens-mobile` with `--all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-mobile --lib` (164 passed); `cargo xtask ci` (exit 0, including
+`layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every published output
+unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — nothing paints
+differently and this Mac's renderer still fails 24 of the 31 recorded scenes; the Android half of
+`cargo xtask mobile` (no NDK here). No new string, so the six catalogues are unchanged. Next: SL-J11.8's
+deep-link pairing payload (host, port, fingerprint, one-time code), or phase 7 if the owner opts in.
 
 ## Next slice and execution rules
 

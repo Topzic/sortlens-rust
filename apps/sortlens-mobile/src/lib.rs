@@ -180,6 +180,10 @@ pub struct App {
     mirror_kept: u32,
     /// The link to a paired desktop, built from the settings document the file reopens.
     link: DesktopLink,
+    /// When to ask the paired computer for its catalogue again (SL-J11.8): a refused read
+    /// schedules another, at a growing wait, so a launch that found the computer away is not
+    /// stuck until the person switches sources.
+    mirror_retry: mirror::Reconnect,
     /// The app's private directory, so the Photos import writes beside its catalog.
     data_dir: PathBuf,
     /// Whether the host is exporting the phone's photo library right now.
@@ -328,6 +332,7 @@ impl App {
                 // The last page the desktop listed survives the OS ending the process, so a
                 // phone that opens in a tunnel paints what it last saw instead of nothing.
                 .with_page_cache(page_cache::path(&data_dir)),
+            mirror_retry: mirror::Reconnect::new(),
             data_dir,
             importing: false,
             awaiting_access: false,
@@ -1598,25 +1603,42 @@ impl App {
         }
         // The computer's whole catalogue, read on a worker: the answer replaces the mirror the
         // Server source opens, and a refusal leaves the copy the phone already had (SL-J11.4).
-        if let Some(answer) = self.link.poll_snapshot()
-            && let Ok(snapshot) = answer
-        {
-            match self.sources.replace_mirror(&snapshot) {
-                Ok(synced) => {
-                    let n = i18n::count(synced.photos as u64);
-                    self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
-                    // The write dates the copy, and the chip and Settings read that date rather than
-                    // the sentence this frame raised (SL-J11.4). The fresh copy is also the newest
-                    // answer to which of this phone's files the computer holds (SL-J11.6).
-                    self.ui.library_synced = mirror::synced_at(&self.data_dir);
-                    self.remember_mirror_held();
-                }
-                Err(error) => self.ui.notice(i18n::fmt(
-                    "The computer’s library could not be synced: {error}",
-                    &[("error", &error)],
-                )),
+        if let Some(answer) = self.link.poll_snapshot() {
+            match answer {
+                Ok(snapshot) => match self.sources.replace_mirror(&snapshot) {
+                    Ok(synced) => {
+                        let n = i18n::count(synced.photos as u64);
+                        self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
+                        // The write dates the copy, and the chip and Settings read that date rather
+                        // than the sentence this frame raised (SL-J11.4). The fresh copy is also the
+                        // newest answer to which of this phone's files the computer holds (SL-J11.6).
+                        self.ui.library_synced = mirror::synced_at(&self.data_dir);
+                        self.remember_mirror_held();
+                        self.mirror_retry.succeeded();
+                    }
+                    Err(error) => self.ui.notice(i18n::fmt(
+                        "The computer’s library could not be synced: {error}",
+                        &[("error", &error)],
+                    )),
+                },
+                // The chip says the computer is away; the host asks again on its own clock rather
+                // than every frame or never (SL-J11.8).
+                Err(_) => self.mirror_retry.failed(std::time::Instant::now()),
+            }
+            if let Some(wait) = self.mirror_retry.wait_from(std::time::Instant::now()) {
+                ctx.request_repaint_after(wait);
             }
             ctx.request_repaint();
+        }
+        // A launch that found the computer away asks again when its wait is up (SL-J11.8). The
+        // pending time is consumed before the ask so no frame starts a second read, and a source
+        // that no longer reads the computer — or a forgotten pairing — has nothing to ask.
+        if !self.store.get().library_source().reads_server() || !self.store.get().desktop.paired() || !self.link.token_held() {
+            self.mirror_retry.succeeded();
+        } else if self.mirror_retry.due(std::time::Instant::now()) && !self.link.reading_snapshot() {
+            self.mirror_retry.taken();
+            self.sync_mirror();
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         // A transport failure is the chip's own answer — the computer is away — and the mirror
         // the phone reads stays exactly as it was.

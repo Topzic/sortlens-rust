@@ -4195,6 +4195,9 @@ the on-device Files/Documents round trip remains open.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.
+    - [x] Reconnect and backoff: a launch whose snapshot read is refused asks again after five
+      seconds, doubling to a minute and starting over when a read lands, so a computer that comes
+      back fills the mirror without the person switching sources. Landed 2026-12-06.
   - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
 

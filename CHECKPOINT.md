@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-third) — a launch asks the sleeping computer again
+
+- **Slice.** SL-J11.8's reconnect and backoff. `apps/sortlens-mobile/src/mirror.rs` gains `Reconnect`,
+  which schedules the next `library.snapshot` read after a refusal: five seconds, then ten, twenty,
+  forty and a minute at most, starting over when a read lands; `taken` consumes a pending ask so a
+  frame cannot start two. `apps/sortlens-mobile/src/lib.rs` holds one on the app; `poll_link` schedules
+  the wait on a refused read, starts the read when it is due and asks the frame clock for that moment
+  rather than every frame, and clears the schedule when the source stops reading the computer, the
+  pairing is forgotten or the link holds no token. A phone launched behind a sleeping computer now
+  fills its mirror when that computer comes back. Phase 7 stays owner opt-in with no recorded opt-in,
+  so this tick took phase 8's first non-opt-in rung.
+- **Fail-then-pass.** `sortlens-mobile`'s
+  `a_launch_that_found_the_computer_asleep_asks_again_with_backoff` was written before the type existed
+  and is red on the tree without it (`E0432`: no `Reconnect` in `mirror`); it is green with the first
+  wait, the doubling, the minute cap, the in-flight ask consuming the pending time and a landed read
+  starting over. `cargo test -p sortlens-mobile --lib` grew from 163 to 164.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-mobile` with `--all-targets -- -D
+  warnings` (exit 0); `cargo test -p sortlens-mobile --lib` (164 passed); `cargo xtask ci` (exit 0,
+  including `layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every published
+  output unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — nothing
+  paints differently and this Mac's renderer still fails 24 of the 31 recorded scenes; the Android half
+  of `cargo xtask mobile` (no NDK here).
+- **Files.** `apps/sortlens-mobile/src/{lib,mirror}.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`. No new string; the six catalogues are unchanged.
+- **Next.** SL-J11.8's deep-link pairing payload (host, port, fingerprint, one-time code), or SL-J11.7
+  if the owner opts into Both-mode extras.
+
 ## 2026-12-06 (two-hundred-and-forty-second) — a large send can wait for Wi-Fi
 
 - **Slice.** SL-J11.6's Wi-Fi-only choice. `apps/sortlens-mobile/ios/main.m` observes the phone's path
