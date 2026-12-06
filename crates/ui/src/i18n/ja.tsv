@@ -1364,3 +1364,12 @@
 	This is the computer’s library	これはコンピュータのライブラリです
 	Add photos on the computer; they arrive here on the next sync.	写真はコンピュータで追加してください。次回の同期でここに届きます。
 	Its backups are made on the computer.	バックアップはコンピュータで作成されます。
+	Copy to this phone	このスマートフォンにコピー
+	Copying {n} photo(s) from the computer…	コンピューターから {n} 枚の写真をコピーしています…
+	Copied {n} photo(s) to this phone	{n} 枚の写真をこのスマートフォンにコピーしました
+	Those photos are already on this phone	その写真はすでにこのスマートフォンにあります
+	Copied {copied} of {n} photo(s) to this phone	{n} 枚のうち {copied} 枚の写真をこのスマートフォンにコピーしました
+	The phone could not read the copied photos: {error}	スマートフォンはコピーした写真を読み込めませんでした: {error}
+	The computer could not copy the photos: {error}	コンピューターは写真をコピーできませんでした: {error}
+	A copy is already running	コピーはすでに実行中です
+	Nothing to copy: the chosen photos have no readable files	コピーするものがありません: 選択した写真に読み込めるファイルがありません

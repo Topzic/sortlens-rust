@@ -3664,7 +3664,10 @@ address may be spoken to, and every route — pairing, the connection test, a pa
 a send — passes that one door. A phone can revoke its own pairing on the desktop (2026-12-06):
 `POST /revoke` removes exactly the bearer's token, and the Send section's `Revoke on the desktop`
 forgets the pair here only after the desktop says the row is gone. `Both` means both configured,
-one active at a time (product decision 2 above: never silently merge identities).
+one active at a time (product decision 2 above: never silently merge identities). Since 2026-12-06 the
+computer's run can also come home: `Copy to this phone` on its selection page reads each row's own
+bytes over `/original` into `From computer` beside this phone's library, dedupes on the content key,
+and reads the folder into the phone's catalog.
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -5186,6 +5189,44 @@ painted frame changed and this Mac's renderer gap stands. Not run: the Android h
 mobile`, this machine having no NDK. Next: SL-J11.7's owner-facing half — the phone's copy between
 sources, which reads this route into this phone's library and ingests it — then the optional merged
 timeline behind its own opt-in. SL-J11.7's row stays unticked until that action exists.
+
+**Progress (2026-12-06, the computer's run can come home as files this phone owns).** SL-J11.7's
+owner-facing half. The read path put the computer's library in the same shell, and its run's
+selection page now offers `Copy to this phone` while the computer's library is the one open.
+`apps/sortlens-mobile/src/copy.rs` is the copy itself: `copy_all` asks the paired wire for each
+row's `/original` bytes, writes them to a staging file inside the destination, hashes that file
+with the scan's own `content_key`, and only then claims a name — the computer's own leaf, cleaned
+of the characters a foreign folder cannot hold, with `-1`, `-2`… when a different photograph
+already carries it. A file whose key already matches is `already_here` and is not written again,
+and bytes that do not match the key the computer recorded are refused rather than stored.
+`copy::ingest` opens this phone's catalog (the one not open while the computer's is) and scans the
+folder, so the copies are the phone's own rows with the same keys. `DesktopLink::copy` runs the
+whole thing on a worker over the same pinned door every route uses, `poll_copy` lands
+`CopyAnswer { report, library_error }`, and the host says `Copied {n} photo(s) to this phone`,
+`Those photos are already on this phone`, `Copied {copied} of {n} photo(s) to this phone` or
+`The computer could not copy the photos: {error}`; a folder that landed but could not be read is
+its own sentence, because the bytes are on the phone either way. Nine strings gained rows in all
+six catalogues.
+Red first: the copy module's five tests were written against stubs and failed with `not yet
+implemented` before `copy_all`, `safe_name` and `ingest` existed; the wire test and the shell test
+were added with the code they exercise. Green: the first copy writes the computer's bytes under
+its name and the second asks the wire again yet writes nothing; two different files of one name
+leave `holiday.jpg` and `holiday-1.jpg`; a name is a leaf a Windows folder can hold; bytes that
+do not match the computer's key never land; two copied photographs are the phone's catalog's
+rows; a fake `/original` desktop puts the file in this phone's library over the paired wire; and
+the computer's run offers the row, the tap names exactly that run, and this phone's own run offers
+no such row.
+Files: `apps/sortlens-mobile/src/{copy,send,lib,places}.rs`, `apps/sortlens-mobile/Cargo.toml`,
+`Cargo.lock`, `apps/sortlens/src/main.rs`, `crates/ui/src/shell.rs`, `crates/ui/src/i18n/*.tsv`
+(six), this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check`
+clean (via `ci`); `cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-mobile copy` (7 passed) and `the_phone_copies` (1 passed);
+`cargo test -p sortlens-ui the_computers_run_offers` (1 passed) and `every_painted_literal` (1
+passed); full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (5 passed, every published output
+unchanged) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` (this Mac's
+renderer gap stands) and the Android half of `cargo xtask mobile` (no NDK here). Next: SL-J11.7's
+move (the computer's copy removed after the phone's ingest, under its own opt-in) and the optional
+merged timeline behind its own opt-in; the row stays unticked until then.
 
 ## Next slice and execution rules
 

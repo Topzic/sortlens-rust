@@ -1363,3 +1363,12 @@
 	This is the computer’s library	這是電腦的圖庫
 	Add photos on the computer; they arrive here on the next sync.	在電腦上新增照片，下次同步時就會送到這裡。
 	Its backups are made on the computer.	備份是在電腦上建立的。
+	Copy to this phone	複製到此手機
+	Copying {n} photo(s) from the computer…	正在從電腦複製 {n} 張照片…
+	Copied {n} photo(s) to this phone	已將 {n} 張照片複製到此手機
+	Those photos are already on this phone	這些照片已在這支手機上
+	Copied {copied} of {n} photo(s) to this phone	已將 {n} 張照片中的 {copied} 張複製到此手機
+	The phone could not read the copied photos: {error}	手機無法讀取已複製的照片：{error}
+	The computer could not copy the photos: {error}	電腦無法複製照片：{error}
+	A copy is already running	已有複製正在進行
+	Nothing to copy: the chosen photos have no readable files	沒有可複製的項目：所選照片沒有可讀取的檔案

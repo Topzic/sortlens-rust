@@ -13,6 +13,7 @@ pub mod activation;
 pub mod appearance;
 pub mod back;
 pub mod backup;
+pub mod copy;
 pub mod entry;
 pub mod keyboard;
 pub mod launch;
@@ -1044,6 +1045,48 @@ impl App {
         }
     }
 
+    /// Copy rows of the computer's library into this phone's own library (SL-J11.7).
+    ///
+    /// The rows are this phone's mirror of the computer's library, so the ids and keys travel on
+    /// the same paired wire every other mirror read uses. The bytes land in a folder of the phone's
+    /// own and a worker reads that folder into its catalog; the library on screen stays the
+    /// computer's, because that is the library the run was chosen in.
+    fn copy_to_phone(&mut self, ids: &[sortlens_core::PhotoId]) {
+        if self.sources.active() != ActiveSource::Server {
+            // Only the computer's rows have somewhere to come from, and a stale action must not
+            // pretend this phone's own library is a source.
+            return;
+        }
+        if self.link.copying() {
+            self.ui.notice(i18n::tr("A copy is already running"));
+            return;
+        }
+        if !self.link.token_held() {
+            return;
+        }
+        let items: Vec<copy::Item> = ids
+            .iter()
+            .filter_map(|id| self.sources.engine().photo(*id))
+            .map(|photo| copy::Item {
+                id: photo.id,
+                name: photo.name.clone(),
+                key: photo.key,
+            })
+            .collect();
+        if items.is_empty() {
+            self.ui
+                .notice(i18n::tr("Nothing to copy: the chosen photos have no readable files"));
+            return;
+        }
+        let n = i18n::count(items.len() as u64);
+        self.ui.notice(i18n::fmt("Copying {n} photo(s) from the computer…", &[("n", &n)]));
+        self.link.copy(
+            items,
+            places::computer_copy_dir(&self.data_dir),
+            backup::open_library(&self.data_dir),
+        );
+    }
+
     /// The Wi-Fi-only switch moved (SL-J11.6): hold the answer in the frame's state and write it to
     /// the settings file, so the next launch holds the rule before it paints a frame.
     fn set_send_wifi_only(&mut self, on: bool) {
@@ -1229,6 +1272,7 @@ impl App {
             Action::RestoreBackupNow => self.restore_library(),
             Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
             Action::SharePhotos(ids) => self.share_photos(&ids),
+            Action::CopyToPhone(ids) => self.copy_to_phone(&ids),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
                 // forgetting it writes the emptied address and drops the vault's pair. The
@@ -1819,6 +1863,43 @@ impl App {
     /// The link's own answers between frames: a pairing that landed (its token is kept on the
     /// device, its reason is said), a finished run (its remove decisions handed to the library's
     /// audited delete path), and the surface the Settings section paints.
+    /// The computer's photographs copied into this phone's own library (SL-J11.7): the bytes and
+    /// the catalog's answer arrive together, so the receipt can say both. A failure the wire
+    /// reported marks the computer away; a library that could not read the bytes does not,
+    /// because the computer answered and the files are on this phone.
+    fn poll_copy(&mut self, ctx: &egui::Context) {
+        let Some(answer) = self.link.poll_copy() else {
+            return;
+        };
+        match answer {
+            Ok(send::CopyAnswer { report, library_error }) => {
+                if report.failed > 0 {
+                    let copied = i18n::count(report.copied.len() as u64);
+                    let n = i18n::count(report.total() as u64);
+                    self.ui.notice_problem(i18n::fmt(
+                        "Copied {copied} of {n} photo(s) to this phone",
+                        &[("copied", &copied), ("n", &n)],
+                    ));
+                } else if report.copied.is_empty() {
+                    self.ui.notice(i18n::tr("Those photos are already on this phone"));
+                } else {
+                    let n = i18n::count(report.copied.len() as u64);
+                    self.ui.notice(i18n::fmt("Copied {n} photo(s) to this phone", &[("n", &n)]));
+                }
+                if let Some(error) = library_error {
+                    self.ui.notice_problem(i18n::fmt(
+                        "The phone could not read the copied photos: {error}",
+                        &[("error", &error)],
+                    ));
+                }
+            }
+            Err(error) => self
+                .ui
+                .notice_problem(i18n::fmt("The computer could not copy the photos: {error}", &[("error", &error)])),
+        }
+        ctx.request_repaint();
+    }
+
     fn poll_link(&mut self, ctx: &egui::Context) {
         if let Some(answer) = self.link.poll_pair() {
             match answer {
@@ -1885,6 +1966,7 @@ impl App {
             }
             ctx.request_repaint();
         }
+        self.poll_copy(ctx);
         self.poll_mirror_clock(ctx);
         // A transport failure is the chip's own answer — the computer is away — and the mirror
         // the phone reads stays exactly as it was.

@@ -1364,3 +1364,12 @@
 	This is the computer’s library	هذه مكتبة الحاسوب
 	Add photos on the computer; they arrive here on the next sync.	أضف الصور على الحاسوب؛ ستصل إلى هنا عند المزامنة التالية.
 	Its backups are made on the computer.	تُنشأ نسخها الاحتياطية على الحاسوب.
+	Copy to this phone	نسخ إلى هذا الهاتف
+	Copying {n} photo(s) from the computer…	جارٍ نسخ {n} من الصور من الحاسوب…
+	Copied {n} photo(s) to this phone	نُسخت {n} من الصور إلى هذا الهاتف
+	Those photos are already on this phone	تلك الصور موجودة على هذا الهاتف بالفعل
+	Copied {copied} of {n} photo(s) to this phone	نُسخت {copied} من {n} صورة إلى هذا الهاتف
+	The phone could not read the copied photos: {error}	تعذّر على الهاتف قراءة الصور المنسوخة: {error}
+	The computer could not copy the photos: {error}	تعذّر على الحاسوب نسخ الصور: {error}
+	A copy is already running	يجري نسخ بالفعل
+	Nothing to copy: the chosen photos have no readable files	لا شيء لنسخه: الصور المختارة ليس لها ملفات قابلة للقراءة

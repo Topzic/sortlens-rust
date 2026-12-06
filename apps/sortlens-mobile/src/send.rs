@@ -24,6 +24,7 @@ use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
 use sortlens_ui::{LinkState, RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
+use crate::copy::{self, CopyReport};
 use crate::page_cache;
 use crate::pending;
 
@@ -107,6 +108,21 @@ struct Shelf {
 /// page uses, never a second, unpinned connection or a second API.
 struct SnapshotRead {
     answer: Arc<Mutex<Option<Result<SnapshotAnswer, String>>>>,
+}
+
+/// What one copy from the computer answered (SL-J11.7): the files the folder proves, and the
+/// library reader's refusal when the bytes landed but the phone's catalog did not index them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyAnswer {
+    /// The bytes written and the files already holding the same content.
+    pub report: CopyReport,
+    /// Why the phone's library could not read the folder, if it could not.
+    pub library_error: Option<String>,
+}
+
+/// One copy from the computer into this phone's own library in flight.
+struct Copying {
+    answer: Arc<Mutex<Option<Result<CopyAnswer, String>>>>,
 }
 
 /// How many rows one page of the desktop's library asks for. A phone grid shows about a dozen
@@ -330,6 +346,9 @@ pub struct DesktopLink {
     shelf: Option<Shelf>,
     /// The read of the desktop's whole catalogue in flight, if there is one (SL-J11.4's mirror).
     snapshot: Option<SnapshotRead>,
+    /// The copy of the computer's photographs into this phone's own library, if one is running
+    /// (SL-J11.7). One at a time: a second run would write the same names beside the first.
+    copying: Option<Copying>,
     /// The query the page held above answers. Opening the desktop again after a filter or a
     /// sort change reads the new question instead of painting rows from the old one.
     page_query: Option<(sortlens_engine::Filter, sortlens_engine::Sort)>,
@@ -407,6 +426,7 @@ impl DesktopLink {
             found: Vec::new(),
             shelf: None,
             snapshot: None,
+            copying: None,
             page: None,
             page_query: None,
             page_error: None,
@@ -950,6 +970,74 @@ impl DesktopLink {
     #[must_use]
     pub fn reading_snapshot(&self) -> bool {
         self.snapshot.is_some()
+    }
+
+    /// Copy the named photographs from the paired computer into this phone's own library
+    /// (SL-J11.7).
+    ///
+    /// The read is the same paired wire as every other call: `/original` answers each file's
+    /// bytes, [`copy::copy_all`] writes them into `dir` by content, and [`copy::ingest`] reads that
+    /// folder into the catalog at `library`. All of it runs on a worker, because a run of
+    /// originals is not a frame's work; poll [`DesktopLink::poll_copy`] for the answer.
+    ///
+    /// A copy with no token behind it starts nothing: an unpaired phone has no computer to copy
+    /// from, and the host says so rather than promising an empty run.
+    pub fn copy(&mut self, items: Vec<copy::Item>, dir: PathBuf, library: PathBuf) {
+        if self.copying.is_some() {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let answer: Arc<Mutex<Option<Result<CopyAnswer, String>>>> = Arc::new(Mutex::new(None));
+        let worker = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-copy".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    match copy::copy_all(&dir, &items, |id| client.original(id).map_err(|error| error.to_string())) {
+                        Ok(report) => {
+                            // The bytes are on this phone even when the catalog cannot read them:
+                            // the answer says both rather than throwing the copy away.
+                            let library_error = copy::ingest(&library, &dir).err();
+                            Ok(CopyAnswer { report, library_error })
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(sentence) => Err(sentence),
+            };
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.copying = Some(Copying { answer });
+    }
+
+    /// Take the copy the worker finished, if it landed this frame. Only a transport failure marks
+    /// the computer away: a library that could not read the bytes is this phone's refusal, and
+    /// the computer answered.
+    pub fn poll_copy(&mut self) -> Option<Result<CopyAnswer, String>> {
+        let read = self.copying.as_ref()?;
+        let answer = read.answer.lock().ok()?.take()?;
+        self.copying = None;
+        if answer.is_err() {
+            self.link = LinkState::Away;
+        }
+        Some(answer)
+    }
+
+    /// A copy is in flight, for the host that starts no second run over the same names.
+    #[must_use]
+    pub fn copying(&self) -> bool {
+        self.copying.is_some()
     }
 
     /// Keep an answered first page for the next launch.
@@ -4714,5 +4802,77 @@ mod tests {
         assert_eq!(calls[3].1["id"], serde_json::json!(3), "the collection");
         assert_eq!(calls[3].1["ids"], serde_json::json!([4, 7, 9]), "every held row, once each");
         assert!(calls[3].1.get("expect").is_none(), "a held membership claims no revision");
+    }
+
+    /// SL-J11.7's way back: with the computer's library open, a run of its photographs is copied
+    /// into this phone's own library over the paired wire, and the phone's catalog reads the
+    /// bytes it now holds. The route is the file's own (`/original`), never a thumbnail's edge.
+    #[test]
+    fn the_phone_copies_the_computers_photograph_into_its_own_library() {
+        use std::io::{Read as _, Write as _};
+        let fixture = Fixture::new("phone-copy-wire");
+        let photo = std::fs::read(fixture.jpeg("IMG_0100.jpg", [20, 60, 120], 64, 48)).expect("the fixture's jpeg");
+        let key = {
+            let path = fixture.root().join("key.jpg");
+            std::fs::write(&path, &photo).expect("the key's file writes");
+            sortlens_scan::content_key(&path, photo.len() as u64).expect("the key reads")
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the copy port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let answer = photo.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the copy client connects");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            assert!(head.starts_with("GET /original/1 "), "the file's own route: {head}");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(&answer).expect("the answer body");
+        });
+        let dir = fixture.root().join("From computer");
+        let library = fixture.root().join("Library");
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-copy", DEVICE);
+        link.copy(
+            vec![copy::Item {
+                id: PhotoId(1),
+                name: "IMG_0100.jpg".to_owned(),
+                key,
+            }],
+            dir.clone(),
+            library.clone(),
+        );
+        assert!(link.copying(), "the run says it is in flight");
+        let mut got = None;
+        for _ in 0..40_000 {
+            if let Some(answer) = link.poll_copy() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        server.join().expect("the fake desktop finishes");
+        let answer = got.expect("the copy answers").expect("the copy lands");
+        assert_eq!(answer.report.copied.len(), 1);
+        assert_eq!(answer.report.failed, 0);
+        assert!(
+            answer.library_error.is_none(),
+            "the phone's catalog reads the folder: {:?}",
+            answer.library_error
+        );
+        assert_eq!(std::fs::read(dir.join("IMG_0100.jpg")).expect("the file lands"), photo);
+        assert!(!link.copying(), "the answer ends the run");
+        let engine = Engine::open(&library).expect("the phone's library opens");
+        let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, 10);
+        assert_eq!(page.photos.len(), 1, "the copied photograph is the library's: {page:?}");
     }
 }

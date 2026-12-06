@@ -16,6 +16,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 sortlens-core = { workspace = true }
 sortlens-engine = { workspace = true }
+# The copy from the computer compares content by the scan's own cheap key, never a second
+# identity a copied file could disagree with (SL-J11.7).
+sortlens-scan = { workspace = true }
 # The ack's remove decision is carried out through the engine's audited delete path (SL-J05), and
 # that path names its mode in this crate's type.
 sortlens-cull = { workspace = true }

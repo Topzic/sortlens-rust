@@ -4231,8 +4231,12 @@ the on-device Files/Documents round trip remains open.
     timeline with a source badge, identity by content hash. **Part landed 2026-12-06:** the named
     prerequisite — `GET /original/<photo-id>` under the paired token's `read` scope answers the
     catalogued file's own bytes, typed from the row's extension, with the 404s a thumbnail read gives
-    and `Client::original` as its one client; the phone's copy between sources (which reads this route
-    into this phone's library and ingests it) and the opt-in merged timeline are what remain.
+    and `Client::original` as its one client. **The copy landed 2026-12-06:** the computer's run
+    offers `Copy to this phone`, `apps/sortlens-mobile/src/copy.rs` writes the bytes into `From
+    computer` beside this phone's library by content key (idempotent, no overwrite of a different
+    file, a mismatched key refused) and `ingest` reads the folder into the phone's catalog, and
+    `DesktopLink::copy` runs it on a worker over the same pinned door. The move between sources and
+    the opt-in merged timeline are what remain.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.

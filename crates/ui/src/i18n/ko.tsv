@@ -1363,3 +1363,12 @@
 	This is the computer’s library	컴퓨터의 라이브러리입니다
 	Add photos on the computer; they arrive here on the next sync.	사진은 컴퓨터에서 추가하세요. 다음 동기화 때 여기에 도착합니다.
 	Its backups are made on the computer.	백업은 컴퓨터에서 만들어집니다.
+	Copy to this phone	이 휴대폰으로 복사
+	Copying {n} photo(s) from the computer…	컴퓨터에서 사진 {n}장을 복사하는 중…
+	Copied {n} photo(s) to this phone	사진 {n}장을 이 휴대폰으로 복사했습니다
+	Those photos are already on this phone	해당 사진은 이미 이 휴대폰에 있습니다
+	Copied {copied} of {n} photo(s) to this phone	사진 {n}장 중 {copied}장을 이 휴대폰으로 복사했습니다
+	The phone could not read the copied photos: {error}	휴대폰이 복사한 사진을 읽지 못했습니다: {error}
+	The computer could not copy the photos: {error}	컴퓨터가 사진을 복사하지 못했습니다: {error}
+	A copy is already running	이미 복사가 진행 중입니다
+	Nothing to copy: the chosen photos have no readable files	복사할 것이 없습니다: 선택한 사진에 읽을 수 있는 파일이 없습니다

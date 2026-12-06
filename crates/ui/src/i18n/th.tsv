@@ -1365,3 +1365,12 @@
 	This is the computer’s library	นี่คือคลังภาพของคอมพิวเตอร์
 	Add photos on the computer; they arrive here on the next sync.	เพิ่มรูปภาพบนคอมพิวเตอร์ แล้วรูปจะมาถึงที่นี่ในการซิงก์ครั้งถัดไป
 	Its backups are made on the computer.	การสำรองข้อมูลทำบนคอมพิวเตอร์
+	Copy to this phone	คัดลอกไปยังโทรศัพท์เครื่องนี้
+	Copying {n} photo(s) from the computer…	กำลังคัดลอกรูป {n} รูปจากคอมพิวเตอร์…
+	Copied {n} photo(s) to this phone	คัดลอกรูป {n} รูปไปยังโทรศัพท์เครื่องนี้แล้ว
+	Those photos are already on this phone	รูปเหล่านั้นอยู่ในโทรศัพท์เครื่องนี้แล้ว
+	Copied {copied} of {n} photo(s) to this phone	คัดลอกได้ {copied} จาก {n} รูปไปยังโทรศัพท์เครื่องนี้
+	The phone could not read the copied photos: {error}	โทรศัพท์อ่านรูปที่คัดลอกมาไม่ได้: {error}
+	The computer could not copy the photos: {error}	คอมพิวเตอร์คัดลอกรูปไม่ได้: {error}
+	A copy is already running	กำลังคัดลอกอยู่แล้ว
+	Nothing to copy: the chosen photos have no readable files	ไม่มีอะไรให้คัดลอก: รูปที่เลือกไม่มีไฟล์ที่อ่านได้

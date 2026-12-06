@@ -647,6 +647,9 @@ impl App {
             // The share sheet is the phone's own surface; a desktop writes copies where the person
             // chooses, which is what its export rows already do.
             Action::SharePhotos(_) => self.ui.notice(i18n::tr("Sharing is the phone app's; the desktop exports copies")),
+            // A copy between sources is the phone's road: the desktop's library is the only source
+            // it reads, so there is no second library to copy a run into and no row paints it.
+            Action::CopyToPhone(_) => {}
             // The phone's Photos rows are driven by its own host; a desktop library is a set of
             // folders, so neither the paging row, the cancel row nor the reload row has anything to
             // ask for here.

@@ -6918,6 +6918,7 @@ dependencies = [
  "sortlens-cull",
  "sortlens-engine",
  "sortlens-remote",
+ "sortlens-scan",
  "sortlens-testkit",
  "sortlens-thumbs",
  "sortlens-ui",

@@ -50,6 +50,14 @@ pub fn photo_import_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Cache").join("photos")
 }
 
+/// Where the computer's photographs land when this phone copies them into its own library
+/// (SL-J11.7). A durable folder beside the library, not a cache: once copied, these files are the
+/// phone's own photographs and the catalog's rows point here.
+#[must_use]
+pub fn computer_copy_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("From computer")
+}
+
 /// The last component of a path, for a notice.
 #[must_use]
 pub fn folder_name(path: &str) -> String {

@@ -1,5 +1,48 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-eighth) — the computer's run comes home as files this phone owns
+
+- **Slice.** SL-J11.7's owner-facing half: copying selected photographs from the computer's Server
+  library into this phone's own local library. While the computer's library is the one open, the
+  phone's selection actions page now offers `Copy to this phone`, emitting `Action::CopyToPhone`
+  (a no-op on desktop in `apps/sortlens/src/main.rs`). `apps/sortlens-mobile/src/copy.rs` implements
+  the copy itself: `copy_all` fetches each row's bytes from `/original` into a staging folder inside
+  `places::computer_copy_dir` (`From computer` beside this phone's library), hashes the file with
+  `sortlens-scan`'s `content_key`, and only then claims a leaf cleaned by `safe_name` — skipping
+  `already_here` when the same key is already present, suffixing `-1`, `-2`… when a different file
+  holds the name, and refusing bytes whose key disagrees with the computer's row. `copy::ingest`
+  opens this phone's catalog and scans the folder so the copies become the phone's own rows with the
+  same keys. `DesktopLink::copy` runs on a worker over the paired pinned-TLS client and `poll_copy`
+  lands `CopyAnswer { report, library_error }` in `apps/sortlens-mobile/src/lib.rs`, posting the
+  result notice. Nine new strings gained rows in all six catalogues. SL-J11.7's row stays unticked
+  until move-between-sources and the opt-in merged timeline land.
+- **Fail-then-pass.** The five `copy::tests::*` tests (`a_second_copy_of_the_same_bytes_writes_nothing`,
+  `two_different_files_with_one_name_do_not_overwrite_each_other`,
+  `a_name_is_a_leaf_a_folder_can_hold`, `bytes_that_do_not_match_the_computers_key_are_refused`,
+  `copied_photos_land_in_the_phones_library`) were written first against stubs and failed red with
+  `not yet implemented` before `copy_all`, `safe_name` and `ingest` existed; green once implemented,
+  alongside `send::tests::the_phone_copies_the_computers_photograph_into_its_own_library` (fake
+  `/original` desktop over the paired wire) and
+  `shell::tests::the_computers_run_offers_a_copy_to_this_phone` (row shown on the Server source and
+  absent on the Phone source).
+- **Gates.** `rustfmt --edition 2024 --check` clean on the touched Rust files (`cargo fmt --all --
+  --check` clean via `ci`); `cargo clippy -p sortlens-mobile -p sortlens-ui --all-targets -- -D
+  warnings` (exit 0); `cargo test -p sortlens-mobile copy` (7 passed: 5 `copy` + 2 `secret`);
+  `cargo test -p sortlens-mobile the_phone_copies` (1 passed); `cargo test -p sortlens-ui
+  the_computers_run_offers` (1 passed); `cargo test -p sortlens-ui every_painted_literal` (1
+  passed); full `cargo xtask ci` (exit 0, including `layers`, `roots`, `assets`, `version`,
+  `attribution`, `a11y`, `docs`, `templates` and `workflows`); `cargo xtask snapshot` (5 passed,
+  every published output unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask
+  screenshots` (this Mac's renderer gap stands) and the Android half of `cargo xtask mobile` (no
+  NDK on this machine).
+- **Files.** `apps/sortlens-mobile/src/{copy,send,lib,places}.rs`, `apps/sortlens-mobile/Cargo.toml`,
+  `Cargo.lock`, `apps/sortlens/src/main.rs`, `crates/ui/src/shell.rs`,
+  `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11.7's move between sources (removing the computer's copy after the phone's ingest,
+  behind its own opt-in) and the optional merged timeline behind its own opt-in; SL-J11.3's
+  screenshot baseline (renderer gap) and SL-J11.8's Android rungs (NDK).
+
 ## 2026-12-06 (two-hundred-and-forty-seventh) — a probe names which half of the phone walk this machine can run
 
 - **Slice.** SL-J11.9's fresh-toolchain and device probe. `cargo xtask probe` reads the pin in

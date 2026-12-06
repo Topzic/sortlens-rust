@@ -357,6 +357,9 @@ pub enum Action {
     /// Hand these photos to the system's own share sheet, as the handoff's viewer overflow and
     /// selection page do. The phone's host presents it; a desktop has no sheet and says so.
     SharePhotos(Vec<PhotoId>),
+    /// Copy these rows of the computer's library into this phone's own library (SL-J11.7). The
+    /// host asks the paired wire for each file's own bytes and reads the folder into its catalog.
+    CopyToPhone(Vec<PhotoId>),
     /// Accept a suggested keyword, which the host writes through the ordinary tag op.
     AcceptSuggestion(PhotoId, String),
     /// Switch a keyword pack on or off.
@@ -4782,6 +4785,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     let mut restore = false;
     let mut add_to = None;
     let mut share = false;
+    let mut copy_to_phone = false;
     let mut delete = false;
     match step {
         PhoneSelectionPage::Actions => {
@@ -4795,6 +4799,14 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                 ui.add_space(6.0);
                 if selection_page_row(ui, t, tl!("Share")) {
                     share = true;
+                }
+                // The computer's photographs are the only ones with somewhere to come home
+                // to (SL-J11.7): this phone's own rows are already here.
+                if state.library_active == LibraryChoice::Server {
+                    ui.add_space(6.0);
+                    if selection_page_row(ui, t, tl!("Copy to this phone")) {
+                        copy_to_phone = true;
+                    }
                 }
                 ui.add_space(6.0);
                 if selection_page_row(ui, t, tl!("Add to Collection")) {
@@ -4877,6 +4889,12 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     if share {
         // The sheet is the system's, and the run stays ticked: the same frames can be shared again.
         actions.push(Action::SharePhotos(ids.clone()));
+        state.phone_selection_page = None;
+    }
+    if copy_to_phone {
+        // The run stays ticked while the copy runs: the person can send the next batch, or look
+        // at this one again once the phone says how many arrived.
+        actions.push(Action::CopyToPhone(ids.clone()));
         state.phone_selection_page = None;
     }
     if let Some(stars) = favorite {
@@ -48116,6 +48134,61 @@ mod tests {
         assert!(state.phone_selecting, "the run stays in its mode");
         assert_eq!(state.selection.len(), 2, "and keeps both frames");
         assert!(says(&closed, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&closed));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The computer's run can come home (SL-J11.7): the selection page offers the copy only while
+    /// the computer's library is the one open, and the tap names every row of the run. This
+    /// phone's own rows are already here, so their page offers no such row.
+    #[test]
+    fn the_computers_run_offers_a_copy_to_this_phone() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-copy-run");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let second = middle(&held, "IMG_0002.jpg");
+        let (_two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert_eq!(state.selection.len(), 2);
+
+        // The computer's library is the one open: its run's page carries the way back.
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&menu, "Copy to this phone"),
+            "the computer's run offers the way home: {:?}",
+            spoken_labels(&menu)
+        );
+        let (closed, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Copy to this phone"));
+        assert_eq!(
+            actions,
+            vec![Action::CopyToPhone(vec![ids[0], ids[1]])],
+            "the tap names exactly the run that came home"
+        );
+        assert_eq!(state.phone_selection_page, None, "the copy closes the page behind it");
+        assert!(state.phone_selecting, "the run stays in its mode");
+        assert_eq!(state.selection.len(), 2, "and keeps both frames");
+        assert!(says(&closed, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&closed));
+
+        // This phone's own run has no such row: its photographs are already here.
+        state.library_active = LibraryChoice::Phone;
+        state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            !says(&page, "Copy to this phone"),
+            "the phone's own run offers no copy: {:?}",
+            spoken_labels(&page)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

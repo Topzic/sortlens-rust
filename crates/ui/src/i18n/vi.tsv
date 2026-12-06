@@ -1363,3 +1363,12 @@
 	This is the computer’s library	Đây là thư viện của máy tính
 	Add photos on the computer; they arrive here on the next sync.	Thêm ảnh trên máy tính; chúng sẽ đến đây trong lần đồng bộ tiếp theo.
 	Its backups are made on the computer.	Bản sao lưu được tạo trên máy tính.
+	Copy to this phone	Sao chép sang điện thoại này
+	Copying {n} photo(s) from the computer…	Đang sao chép {n} ảnh từ máy tính…
+	Copied {n} photo(s) to this phone	Đã sao chép {n} ảnh sang điện thoại này
+	Those photos are already on this phone	Những ảnh đó đã có trên điện thoại này
+	Copied {copied} of {n} photo(s) to this phone	Đã sao chép {copied} trong {n} ảnh sang điện thoại này
+	The phone could not read the copied photos: {error}	Điện thoại không đọc được những ảnh đã sao chép: {error}
+	The computer could not copy the photos: {error}	Máy tính không thể sao chép ảnh: {error}
+	A copy is already running	Đang có một lần sao chép chạy
+	Nothing to copy: the chosen photos have no readable files	Không có gì để sao chép: những ảnh đã chọn không có tệp đọc được
