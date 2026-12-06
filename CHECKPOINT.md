@@ -13144,6 +13144,37 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   original-bytes route and owner opt-in) and SL-J11.8's Android rungs (no NDK and no JNI layer). A page still
   repeats the state's non-photograph half, bounded by collections and undo history rather than photographs.
 
+## 2026-12-06 (two-hundred-and-fourteenth) — the computer's photograph is a file on the wire
+
+- **Slice.** SL-J11.7's named prerequisite, the original-bytes route. `GET /original/<photo-id>` under
+  the paired token's `read` scope answers the catalogued file's own bytes untouched, typed by
+  `original_content_type` from the row's own extension (JPEG, PNG, GIF, WebP, TIFF, HEIC, DNG,
+  QuickTime, MP4, and `application/octet-stream` for anything else); an unknown id and a file that no
+  longer reads are the 404 a thumbnail read gives, a path that is not a number is a 400, and `/`'s route
+  list names the path. `crates/remote` gains `original_request`, `original_answer` and
+  `Client::original`, so the owner-facing half of SL-J11.7 — a copy between sources — can read the file
+  rather than the 1024 px detail tier. The body is held in memory by the existing transport: one file per
+  request, no streaming, no second protocol.
+- **Fail-then-pass.** `an_original_request_carries_the_token_and_returns_the_file` and
+  `an_unpaired_original_refuses_and_a_json_refusal_names_the_server` (crates/remote) and
+  `a_paired_device_reads_an_originals_bytes_over_the_wire` (server harness) did not compile against the
+  tree (E0599, no method `original`); green now. The harness proves byte equality with the fixture,
+  `Content-Type: image/jpeg` on the raw response, `no such photo` for id 999, and `could not be read`
+  once the file is removed; the scope test also proves a token without `read` is refused by the new
+  route. No string was added to any catalogue.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-remote -p sortlens-server
+  --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib` (82) and `cargo test
+  -p sortlens-server` (every suite green); the full `cargo xtask ci` (exit 0), `cargo xtask snapshot`
+  (five published outputs unchanged) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask
+  screenshots` — no painted frame changed and this Mac's renderer gap stands. Not run: the Android half
+  of `cargo xtask mobile`, this machine having no NDK.
+- **Files.** `apps/sortlens-server/src/api.rs`, `apps/sortlens-server/tests/client.rs`,
+  `crates/remote/src/client.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.7's owner-facing half: the phone's copy between sources, which reads `/original` into
+  this phone's library and ingests it, then the optional merged timeline behind its own opt-in. The other
+  open phases are SL-J11.3's screenshot baseline (renderer gap here) and SL-J11.8's Android rungs (no NDK
+  and no JNI layer).
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

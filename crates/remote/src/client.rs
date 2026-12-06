@@ -321,6 +321,27 @@ pub fn thumbnail_answer(response: Response) -> Result<Vec<u8>, ClientError> {
     Err(server_error(response.status, &response.json()?))
 }
 
+/// `GET /original/<id>` under the paired token's `read` scope: one photograph's own file,
+/// for a copy between sources (SL-J11.7), where a thumbnail's edge is not the bytes.
+#[must_use]
+pub fn original_request(token: &str, id: sortlens_core::PhotoId) -> Request {
+    Request {
+        method: "GET".to_string(),
+        path: format!("/original/{id}"),
+        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+        body: Vec::new(),
+    }
+}
+
+/// Interpret the answer to [`original_request`]: the file's bytes untouched, and every
+/// refusal — which the server answers in JSON, whatever the success body was — as a typed error.
+pub fn original_answer(response: Response) -> Result<Vec<u8>, ClientError> {
+    if response.status == 200 {
+        return Ok(response.body);
+    }
+    Err(server_error(response.status, &response.json()?))
+}
+
 /// A response, split the way a client needs it.
 #[derive(Debug)]
 pub struct Response {
@@ -889,6 +910,19 @@ impl<T: Transport> Client<T> {
             .clone()
             .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
         thumbnail_answer(self.send(thumbnail_request(&token, id, edge))?)
+    }
+
+    /// One photograph's own file: `GET /original/<id>` under the paired token's `read`
+    /// scope. Where [`Client::thumbnail`] carries pixels at the detail tier, this carries the
+    /// bytes a copy between sources (SL-J11.7) writes into the other library, so a photograph
+    /// the computer holds can land on this phone unchanged. A refusal names its status and the
+    /// server's own reason, exactly as the thumbnail route does.
+    pub fn original(&mut self, id: sortlens_core::PhotoId) -> Result<Vec<u8>, ClientError> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
+        original_answer(self.send(original_request(&token, id))?)
     }
 
     /// Send one photograph, and apply the keep-or-remove decision on the ack.
@@ -2227,6 +2261,51 @@ mod tests {
             "the paired token rides on the request"
         );
         assert!(body.is_empty(), "a GET carries no body");
+    }
+
+    /// An original request is `GET /original/<id>` carrying the paired token, and the
+    /// photograph's own bytes come back untouched — the route a copy between sources uses,
+    /// where `/thumb` carries pixels only at the detail tier.
+    #[test]
+    fn an_original_request_carries_the_token_and_returns_the_file() {
+        let file: Vec<u8> = b"\xff\xd8\xff\xe0jpeg-bytes".to_vec();
+        let mut client = Client::new(Scripted::with(vec![Ok(Response {
+            status: 200,
+            body: file.clone(),
+        })]));
+        client.token = Some("tok-1".to_string());
+        let got = client.original(sortlens_core::PhotoId(7)).expect("original");
+        assert_eq!(got, file, "the bytes are not re-wrapped");
+        let (method, path, headers, body) = &client.transport.requests[0];
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/original/7");
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name == "Authorization" && value == "Bearer tok-1"),
+            "the paired token rides on the request"
+        );
+        assert!(body.is_empty(), "a GET carries no body");
+    }
+
+    /// Nothing is fetched before the client is paired, and a JSON refusal is a typed error.
+    #[test]
+    fn an_unpaired_original_refuses_and_a_json_refusal_names_the_server() {
+        let mut client = Client::new(Scripted::with(Vec::new()));
+        let error = client.original(sortlens_core::PhotoId(1)).expect_err("not paired");
+        assert!(error.to_string().contains("not paired"), "the refusal says why: {error}");
+        assert!(client.transport.requests.is_empty(), "nothing reached the wire");
+
+        let mut client = Client::new(Scripted::with(vec![error_json(
+            404,
+            json!({ "ok": false, "error": "no such photo" }),
+        )]));
+        client.token = Some("t".to_string());
+        let error = client.original(sortlens_core::PhotoId(999)).expect_err("refused");
+        assert!(
+            error.to_string().contains("404") && error.to_string().contains("no such photo"),
+            "{error}"
+        );
     }
 
     /// Nothing is fetched before the client is paired, and a JSON refusal is a typed error.

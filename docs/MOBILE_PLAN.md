@@ -5156,6 +5156,37 @@ screenshot baseline (renderer gap), SL-J11.7 (an original-bytes route and owner 
 rungs (the NDK and a JNI layer); a page still repeats the state's non-photograph half, which collections and the
 undo history bound rather than the number of photographs.
 
+**Progress (2026-12-06, the computer's photograph can be read as the file it is, not only as pixels).**
+SL-J11.7's named prerequisite, the original-bytes route. A copy or move between sources needs the
+file the computer holds, and the wire had only `/thumb/<id>/<edge>`, which stops at the detail tier;
+`/upload/<id>` answers an upload's status, not its bytes. `GET /original/<photo-id>` now answers
+under the paired token's `read` scope with the catalogued file's own bytes untouched, typed from the
+row's own extension (`original_content_type`: JPEG, PNG, GIF, WebP, TIFF, HEIC, DNG, QuickTime, MP4,
+and `application/octet-stream` for anything else); an id the catalogue does not hold and a file that no
+longer reads are the same 404 a thumbnail read gives, a path that is not a number is a 400, and the
+root route's list names the new path. The body is read into memory by the existing transport — one
+file per request, no second protocol and no streaming claim. `crates/remote/src/client.rs` gains
+`original_request`, `original_answer` and `Client::original`, so the phone and the CLI read the same
+route the server serves rather than a second client. No string was added to any catalogue and no
+painted frame moved.
+Red first: `crates/remote`'s `an_original_request_carries_the_token_and_returns_the_file` and
+`an_unpaired_original_refuses_and_a_json_refusal_names_the_server` did not compile against the tree
+(E0599, no method `original` on `Client`), and the server's
+`a_paired_device_reads_an_originals_bytes_over_the_wire` did not either. Green: the wire's answer is
+byte-for-byte the fixture's file; the raw response names `Content-Type: image/jpeg`; photo 999 is
+`no such photo`; a removed file is `could not be read`; and the scope test now also proves a token
+without `read` is refused by `/original` (`Permission::Read` is the one door for both pixel routes).
+Files: `apps/sortlens-server/src/api.rs`, `apps/sortlens-server/tests/client.rs`,
+`crates/remote/src/client.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates:
+`cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-remote -p sortlens-server --all-targets
+-- -D warnings` (exit 0); `cargo test -p sortlens-remote --lib` (82), `cargo test -p sortlens-server`
+(every suite green); the full `cargo xtask ci` (exit 0), `cargo xtask snapshot` (five published
+outputs unchanged) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no
+painted frame changed and this Mac's renderer gap stands. Not run: the Android half of `cargo xtask
+mobile`, this machine having no NDK. Next: SL-J11.7's owner-facing half — the phone's copy between
+sources, which reads this route into this phone's library and ingests it — then the optional merged
+timeline behind its own opt-in. SL-J11.7's row stays unticked until that action exists.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

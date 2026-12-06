@@ -112,9 +112,10 @@ impl Server {
             ("POST", "/upload") => self.upload(request),
             ("GET", path) if path.starts_with("/upload/") => self.upload_status(request, &path["/upload/".len()..]),
             ("GET", path) if path.starts_with("/thumb/") => self.thumb(request, &path["/thumb/".len()..]),
+            ("GET", path) if path.starts_with("/original/") => self.original(request, &path["/original/".len()..]),
             ("GET", "/") => Response::json(
                 200,
-                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/revoke", "/api", "/upload", "/thumb"] }),
+                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/revoke", "/api", "/upload", "/thumb", "/original"] }),
             ),
             ("GET", _) | ("POST", _) => Response::json(404, json!({ "ok": false, "error": "no such route" })),
             _ => Response::json(405, json!({ "ok": false, "error": "method not allowed" })),
@@ -338,6 +339,32 @@ impl Server {
         Response::bytes(200, "image/png", png)
     }
 
+    /// One photograph's own file as the bytes the catalog holds: `GET /original/<photo-id>`
+    /// under the paired token's `read` scope. A thumbnail stops at the detail tier; a copy
+    /// between sources (SL-J11.7) needs the file itself, so this route sends it untouched and
+    /// names its type from the row's own extension. The body is read into memory, which is this
+    /// transport's shape: one file per request, no second protocol. A photo the catalog does not
+    /// hold, or a file that no longer reads, is the same 404 a thumbnail read gives.
+    fn original(&mut self, request: &Request, rest: &str) -> Response {
+        let device = match self.authorise(request, Permission::Read) {
+            Ok(device) => device,
+            Err(response) => return response,
+        };
+        let Ok(id_value) = rest.parse::<u64>() else {
+            return Response::json(400, json!({ "ok": false, "error": "the path is /original/<photo-id>" }));
+        };
+        let id = PhotoId(id_value);
+        let Some(photo) = self.engine.photo(id) else {
+            return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
+        };
+        let path = std::path::Path::new(&photo.root).join(&photo.rel);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        println!("remote {} original {} {} bytes", device.device, id, bytes.len());
+        Response::bytes(200, original_content_type(&photo.rel), bytes)
+    }
+
     /// The device behind a bearer token with `permission` granted, or the reply to send.
     fn authorise(&mut self, request: &Request, permission: Permission) -> Result<sortlens_remote::tokens::DeviceToken, Response> {
         let Some(token) = request.bearer() else {
@@ -353,6 +380,28 @@ impl Server {
             ));
         }
         Ok(device.clone())
+    }
+}
+
+/// The media type a catalogued file's extension names, for the original route. The row keeps
+/// the name the file had, and whoever copies it needs a type to decide what to do with it; a
+/// container this build does not know is `application/octet-stream`, never a guess.
+fn original_content_type(rel: &str) -> &'static str {
+    let extension = std::path::Path::new(rel)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("tif" | "tiff") => "image/tiff",
+        Some("heic" | "heif") => "image/heic",
+        Some("dng") => "image/x-adobe-dng",
+        Some("mov") => "video/quicktime",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
     }
 }
 

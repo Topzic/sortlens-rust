@@ -4228,7 +4228,11 @@ the on-device Files/Documents round trip remains open.
     platform answers, and `DesktopPrefs.wifi_only` carries the choice across launches and pairings while
     the host checks it again on the action.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
-    timeline with a source badge, identity by content hash.
+    timeline with a source badge, identity by content hash. **Part landed 2026-12-06:** the named
+    prerequisite — `GET /original/<photo-id>` under the paired token's `read` scope answers the
+    catalogued file's own bytes, typed from the row's extension, with the 404s a thumbnail read gives
+    and `Client::original` as its one client; the phone's copy between sources (which reads this route
+    into this phone's library and ingests it) and the opt-in merged timeline are what remain.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.

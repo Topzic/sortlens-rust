@@ -308,6 +308,9 @@ fn a_token_without_read_cannot_pull_the_snapshot() {
     // The same scope covers the thumbnails: without `read` there is no wire to the pixels either.
     let error = device.thumbnail(sortlens_core::PhotoId(1), 64).expect_err("no read scope");
     assert!(error.to_string().contains("read"), "the refusal names the missing scope: {error}");
+    // And the originals: a device that may not read the library may not take its files either.
+    let error = device.original(sortlens_core::PhotoId(1)).expect_err("no read scope");
+    assert!(error.to_string().contains("read"), "the refusal names the missing scope: {error}");
 }
 
 /// A paired device reads thumbnails over the wire: PNG bytes that decode to the photograph's
@@ -351,6 +354,51 @@ fn a_paired_device_reads_thumbnails_over_the_wire() {
     let gone = library._fixture.root().join("Photos/a.jpg");
     std::fs::remove_file(&gone).expect("the fixture is removed");
     let error = device.thumbnail(sortlens_core::PhotoId(1), 64).expect_err("file gone");
+    assert!(error.to_string().contains("could not be read"), "a missing file is named: {error}");
+}
+
+/// A paired device reads a photograph's own file over the wire, not only a thumbnail: a copy
+/// between sources (SL-J11.7) needs the bytes the computer holds, and `/thumb` stops at the
+/// detail tier. The answer is the file itself, and every refusal is the one the thumbnails give.
+#[test]
+fn a_paired_device_reads_an_originals_bytes_over_the_wire() {
+    let library = Library::build("client-originals");
+    let server = Server::spawn(&library, &["--code", "203948"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+
+    let on_disk = std::fs::read(library._fixture.root().join("Photos/a.jpg")).expect("the fixture");
+    let bytes = device.original(sortlens_core::PhotoId(1)).expect("the original");
+    assert_eq!(bytes, on_disk, "the wire carries the file's own bytes, untouched");
+
+    // The answer names the file's type from the row's own name, so whoever copies it can write
+    // it where it belongs and a browser can show it.
+    {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+        let token = device.token().expect("the device is paired").to_string();
+        let mut stream = TcpStream::connect(&server.addr).expect("the server is listening");
+        stream
+            .write_all(format!("GET /original/1 HTTP/1.1\r\nHost: sortlens\r\nAuthorization: Bearer {token}\r\n\r\n").as_bytes())
+            .expect("the request is written");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("the server answers");
+        let head = String::from_utf8_lossy(&raw);
+        let head = head.split("\r\n\r\n").next().unwrap_or_default();
+        assert!(
+            head.lines().any(|line| line.eq_ignore_ascii_case("Content-Type: image/jpeg")),
+            "the JPEG's type is named: {head}"
+        );
+    }
+
+    // A photo the catalog does not hold is a 404, not a panic.
+    let error = device.original(sortlens_core::PhotoId(999)).expect_err("unknown photo");
+    assert!(error.to_string().contains("no such photo"), "{error}");
+
+    // A photo whose file has gone is a hole the caller can name, not a 500.
+    let gone = library._fixture.root().join("Photos/a.jpg");
+    std::fs::remove_file(&gone).expect("the fixture is removed");
+    let error = device.original(sortlens_core::PhotoId(1)).expect_err("file gone");
     assert!(error.to_string().contains("could not be read"), "a missing file is named: {error}");
 }
 
