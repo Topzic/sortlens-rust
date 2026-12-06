@@ -1,5 +1,39 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-fourth) — a plain link is refused off this machine
+
+- **Slice.** SL-J11.8's plaintext-refusal rung. `crates/remote/src/client.rs`'s `Wire::new` now answers
+  a `Result`: a held fingerprint still makes pinned TLS, and a wire without one is allowed only where
+  `is_local_host` says the address is this machine (a loopback IPv4 or IPv6 literal, or `localhost`).
+  Anywhere else the refusal is `ClientError::Plaintext { host }`, whose sentence names the computer and
+  says to pin its fingerprint; no byte is written first, so a pairing code or a bearer token cannot
+  leave in the clear. `crates/remote/src/link.rs`'s loopback rule is the same predicate, so a pairing
+  link and the wire it fills cannot disagree about what "this machine" means. On the phone,
+  `apps/sortlens-mobile/src/send.rs` builds every worker's wire through one `link_wire` — pairing, the
+  connection test, the page, the snapshot, a thumbnail, a preview, an annotation, a collection and a
+  staged cull — and `crates/remote/src/send.rs`'s send run reports the refusal as its error before
+  reading a file. A person who types another computer's address without its fingerprint now hears why,
+  and the code is still theirs to spend.
+- **Fail-then-pass.** `sortlens-remote`'s `a_plain_link_off_this_machine_is_refused` was written
+  before the type answered `Result`: the tree without it is red with `E0599` (no
+  `ClientError::Plaintext`, no `is_err`/`is_ok` on `Wire`; seven errors) and green with the refusal
+  naming `192.168.1.20`, a hostname and `0.0.0.0` refused, `127.0.0.1`, `127.10.0.2`, `[::1]` and
+  `LOCALHOST` left plain, and a pinned wire still TLS. New with the rule:
+  `sortlens-mobile`'s `a_pairing_to_another_computer_without_a_fingerprint_is_refused` (the attempt
+  answers the refusal; no token, address or paired state is stored).
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-remote` and `sortlens-mobile` with
+  `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-remote` (72 passed) and
+  `cargo test -p sortlens-mobile --lib` (168 passed); `cargo xtask ci` (exit 0, `layers`, `docs`,
+  `a11y`, `templates` and `workflows` included); `cargo xtask snapshot` (5 passed, every published
+  output unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — nothing
+  paints differently and this Mac's renderer still fails 24 of the 31 recorded scenes; the Android
+  half of `cargo xtask mobile` (no NDK here).
+- **Files.** `crates/remote/src/{client,link,send}.rs`, `apps/sortlens-mobile/src/send.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`. No new interface string; the six
+  catalogues are unchanged.
+- **Next.** SL-J11.8's remaining rungs — the revocation UI, the VPN guide, Android Keystore parity or
+  an honest note, and Android's intent filter and a QR — then SL-J11.9.
+
 ## 2026-12-06 (two-hundred-and-forty-third) — a launch asks the sleeping computer again
 
 - **Slice.** SL-J11.8's reconnect and backoff. `apps/sortlens-mobile/src/mirror.rs` gains `Reconnect`,

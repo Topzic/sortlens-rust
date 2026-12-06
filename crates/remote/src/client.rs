@@ -50,6 +50,12 @@ pub enum ClientError {
         /// rustls's own account of the ended handshake.
         reason: String,
     },
+    /// The link to another machine would be plain HTTP (SL-J11.8). No fingerprint was pinned, so
+    /// nothing would prove the computer, and a pairing code or a bearer token rides every call.
+    Plaintext {
+        /// The host half of the address, without its port.
+        host: String,
+    },
 }
 
 impl fmt::Display for ClientError {
@@ -61,6 +67,10 @@ impl fmt::Display for ClientError {
             Self::Identity { pinned, seen, reason } => write!(
                 f,
                 "the server's identity is not the pinned one: pinned {pinned}, saw {seen} ({reason})"
+            ),
+            Self::Plaintext { host } => write!(
+                f,
+                "refusing an unencrypted link to \u{201c}{host}\u{201d}: pin its fingerprint, or reach it on this machine"
             ),
         }
     }
@@ -297,6 +307,24 @@ fn host_of(addr: &str) -> String {
     }
 }
 
+/// Whether `host` names this machine: a loopback literal (`127.0.0.1`, `::1`) or `localhost`.
+///
+/// This is the one address allowed to speak the plain HTTP wire (SL-J11.8). Every call on that
+/// wire carries the pairing code or the bearer token, so anywhere else the wire must be pinned
+/// TLS; a name is never taken as this machine without saying so, because a name resolves to
+/// whatever the network answers.
+#[must_use]
+pub fn is_local_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|address| address.is_loopback())
+        || host.parse::<std::net::Ipv6Addr>().is_ok_and(|address| address.is_loopback())
+}
+
+/// Whether `addr` (`host:port`) names this machine, the one address a plain wire may reach.
+fn is_local(addr: &str) -> bool {
+    is_local_host(&host_of(addr))
+}
+
 /// The native transport: a blocking TCP connection per request, over `std::net` only.
 pub struct TcpTransport {
     addr: String,
@@ -323,23 +351,31 @@ impl Transport for TcpTransport {
     }
 }
 
-/// The device's socket: plaintext, or TLS whose server must present the certificate the device
-/// pinned. The choice is made before the first byte from the pin the device holds, so a paired
-/// phone with a fingerprint has no plaintext path at all.
+/// The device's socket: plaintext on this machine, or TLS whose server must present the
+/// certificate the device pinned. The choice is made before the first byte, so a paired phone
+/// with a fingerprint has no plaintext path at all, and a link to another machine without one is
+/// refused ([\`ClientError::Plaintext\`]) rather than spoken in the clear (SL-J11.8).
 pub enum Wire {
-    /// No pin: the plain HTTP wire the loopback harness and an unpaired test use.
+    /// No pin, and this machine: the plain HTTP wire the loopback harness and a simulator use.
     Plain(TcpTransport),
     /// A pin: TLS 1.3, and a certificate that does not match it is refused mid-handshake.
     Pinned(TlsTransport),
 }
 
 impl Wire {
-    /// The wire for `addr`: TLS when `pin` is held, plaintext when it is not.
-    #[must_use]
-    pub fn new(addr: impl Into<String>, pin: Option<crate::tls::Pin>) -> Self {
+    /// The wire for `addr`: TLS when `pin` is held; plaintext when it is not and `addr` is this
+    /// machine; a refusal otherwise.
+    ///
+    /// # Errors
+    ///
+    /// A non-loopback address with no pin: every route on this wire carries the pairing code or
+    /// the bearer token, and neither may cross a network that nothing proved.
+    pub fn new(addr: impl Into<String>, pin: Option<crate::tls::Pin>) -> Result<Self, ClientError> {
+        let addr = addr.into();
         match pin {
-            Some(pin) => Self::Pinned(TlsTransport::new(addr, pin)),
-            None => Self::Plain(TcpTransport::new(addr)),
+            Some(pin) => Ok(Self::Pinned(TlsTransport::new(addr, pin))),
+            None if is_local(&addr) => Ok(Self::Plain(TcpTransport::new(addr))),
+            None => Err(ClientError::Plaintext { host: host_of(&addr) }),
         }
     }
 }
@@ -1093,7 +1129,7 @@ mod tests {
             seen.join().expect("the listener")
         }
         let pinned = first_bytes(|addr| {
-            let mut wire = Wire::new(addr, Some(Pin::of_der(b"a certificate nobody minted")));
+            let mut wire = Wire::new(addr, Some(Pin::of_der(b"a certificate nobody minted"))).expect("a pinned wire is never refused");
             assert!(
                 wire.request("GET", "/health", &[], &[]).is_err(),
                 "an unanswered handshake is a refused request"
@@ -1104,10 +1140,52 @@ mod tests {
             "the first byte is a TLS handshake record, not the ASCII of GET: {pinned:?}"
         );
         let plain = first_bytes(|addr| {
-            let mut wire = Wire::new(addr, None);
+            let mut wire = Wire::new(addr, None).expect("the loopback address is this machine");
             assert!(wire.request("GET", "/health", &[], &[]).is_err());
         });
         assert_eq!(&plain, b"GET", "without a pin the request is the plain HTTP one");
+    }
+
+    /// The LAN rule, applied where every route meets the wire: a fingerprint turns the wire into
+    /// pinned TLS, and without one only this machine may still speak the plain HTTP link. A
+    /// pairing code or a bearer token rides every request, so an address nobody pinned is refused
+    /// before a byte leaves the phone.
+    #[test]
+    fn a_plain_link_off_this_machine_is_refused() {
+        let refused = match Wire::new("192.168.1.20:52114", None) {
+            Ok(_) => panic!("a LAN address at plain HTTP is not a wire this phone speaks"),
+            Err(error) => error,
+        };
+        match &refused {
+            ClientError::Plaintext { host } => {
+                assert_eq!(host, "192.168.1.20", "the sentence names the computer");
+            }
+            other => panic!("a plain link off this machine is its own refusal: {other:?}"),
+        }
+        let sentence = refused.to_string();
+        assert!(sentence.contains("192.168.1.20"), "the sentence names the computer: {sentence}");
+        assert!(sentence.contains("fingerprint"), "it says what to do instead: {sentence}");
+        assert!(
+            Wire::new("computer.local:52114", None).is_err(),
+            "a name is not proven local either"
+        );
+        assert!(
+            Wire::new("0.0.0.0:8080", None).is_err(),
+            "the wildcard bind is no address a phone dials"
+        );
+        // This machine may still use the plain wire: the simulator and the loopback harness.
+        for local in ["127.0.0.1:52114", "127.10.0.2:8080", "[::1]:8443", "LOCALHOST:52114"] {
+            assert!(Wire::new(local, None).is_ok(), "{local} is this machine");
+        }
+        // Off this machine the same address is the LAN rule: TLS, and only the certificate the
+        // phone holds answers.
+        assert!(
+            matches!(
+                Wire::new("192.168.1.20:52114", Some(Pin::of_der(b"a certificate nobody minted"))),
+                Ok(Wire::Pinned(_))
+            ),
+            "a fingerprint puts TLS on the wire"
+        );
     }
 
     /// A desktop on a second network is reached by name, and a name this phone cannot resolve is

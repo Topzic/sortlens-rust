@@ -30,6 +30,15 @@ use crate::pending;
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
 
+/// The wire to `addr`, or the sentence a plain link off this machine earns (SL-J11.8).
+///
+/// The rule is `sortlens_remote`'s and is asked here before a worker spends a pairing code or a
+/// token: off this machine a link must be pinned TLS, so every route — the page, the snapshot, a
+/// picture, a write, a send — passes through this one door.
+fn link_wire(addr: String, pin: Option<Pin>) -> Result<Wire, String> {
+    Wire::new(addr, pin).map_err(|error| error.to_string())
+}
+
 /// Seconds since the Unix epoch, for a cache's stamp. A clock that cannot name the epoch reads
 /// zero, which the page cache treats as "no stamp" rather than as a date in 1970.
 fn unix_now() -> u64 {
@@ -434,7 +443,15 @@ impl DesktopLink {
         let code = code.to_owned();
         let install = self.install.clone();
         let spawned = std::thread::Builder::new().name("sortlens-pair".into()).spawn(move || {
-            let mut client = Client::new(Wire::new(format!("{worker_host}:{port}"), pin));
+            let mut client = match link_wire(format!("{worker_host}:{port}"), pin) {
+                Ok(wire) => Client::new(wire),
+                Err(sentence) => {
+                    if let Ok(mut slot) = worker.lock() {
+                        *slot = Some(Err(sentence));
+                    }
+                    return;
+                }
+            };
             let result = match client.pair_with_install(&code, DEVICE, &install) {
                 Ok(()) => Ok((
                     client.token().unwrap_or_default().to_owned(),
@@ -526,8 +543,10 @@ impl DesktopLink {
         let worker = answer.clone();
         let addr = format!("{host}:{port}");
         let spawned = std::thread::Builder::new().name("sortlens-check".into()).spawn(move || {
-            let mut client = Client::new(Wire::new(addr, pin));
-            let result = client.health().map(|_| ()).map_err(|error| error.to_string());
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => Client::new(wire).health().map(|_| ()).map_err(|error| error.to_string()),
+                Err(sentence) => Err(sentence),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -659,8 +678,13 @@ impl DesktopLink {
         let answer: Arc<Mutex<Option<Result<RemotePage, String>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-page".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let result = client.page_filtered(offset, limit, &asked, sort).map_err(|error| error.to_string());
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    client.page_filtered(offset, limit, &asked, sort).map_err(|error| error.to_string())
+                }
+                Err(sentence) => Err(sentence),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -775,8 +799,10 @@ impl DesktopLink {
         let answer: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-snapshot".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let result = client.snapshot().map_err(|error| error.to_string());
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => Client::paired(token, wire).snapshot().map_err(|error| error.to_string()),
+                Err(sentence) => Err(sentence),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1080,11 +1106,13 @@ impl DesktopLink {
         let answer: Answer = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-thumb".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let result = client
-                .thumbnail(id, REMOTE_THUMB_EDGE)
-                .map(|bytes| (id, bytes))
-                .map_err(|error| (id, error.to_string()));
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => Client::paired(token, wire)
+                    .thumbnail(id, REMOTE_THUMB_EDGE)
+                    .map(|bytes| (id, bytes))
+                    .map_err(|error| (id, error.to_string())),
+                Err(sentence) => Err((id, sentence)),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1141,11 +1169,13 @@ impl DesktopLink {
         let answer: Answer = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-preview".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let result = client
-                .thumbnail(id, PREVIEW_EDGE)
-                .map(|bytes| (id, bytes))
-                .map_err(|error| (id, error.to_string()));
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => Client::paired(token, wire)
+                    .thumbnail(id, PREVIEW_EDGE)
+                    .map(|bytes| (id, bytes))
+                    .map_err(|error| (id, error.to_string())),
+                Err(sentence) => Err((id, sentence)),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1251,17 +1281,22 @@ impl DesktopLink {
         let answer: Arc<Mutex<Option<Result<(), AnnotationFailure>>>> = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-collection".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            // A count of zero is the desktop already holding every row: the membership the
-            // person asked for is the one it has, so the write is stored, not refused.
-            let result = client
-                .add_to_collection(&rows, collection, None)
-                .map(|_| ())
-                .map_err(|error| match error {
-                    ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
-                    ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
-                    other => AnnotationFailure::Refused(other.to_string()),
-                });
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    // A count of zero is the desktop already holding every row: the membership the
+                    // person asked for is the one it has, so the write is stored, not refused.
+                    client
+                        .add_to_collection(&rows, collection, None)
+                        .map(|_| ())
+                        .map_err(|error| match error {
+                            ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                            ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
+                            other => AnnotationFailure::Refused(other.to_string()),
+                        })
+                }
+                Err(sentence) => Err(AnnotationFailure::Refused(sentence)),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1300,18 +1335,25 @@ impl DesktopLink {
         let answer: CullAnswer = Arc::new(Mutex::new(None));
         let worker = Arc::clone(&answer);
         let spawned = std::thread::Builder::new().name("sortlens-cull".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let params = serde_json::json!({ "ids": ids, "mode": mode });
-            let result = client.call("photo.delete", &params).map(|answer| {
-                (
-                    answer.get("applied").and_then(serde_json::Value::as_u64).unwrap_or(0),
-                    answer.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0),
-                )
-            });
-            let result = result.map_err(|error| match error {
-                ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
-                other => AnnotationFailure::Refused(other.to_string()),
-            });
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let params = serde_json::json!({ "ids": ids, "mode": mode });
+                    client
+                        .call("photo.delete", &params)
+                        .map(|answer| {
+                            (
+                                answer.get("applied").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                                answer.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                            )
+                        })
+                        .map_err(|error| match error {
+                            ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                            other => AnnotationFailure::Refused(other.to_string()),
+                        })
+                }
+                Err(sentence) => Err(AnnotationFailure::Refused(sentence)),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -1450,36 +1492,41 @@ impl DesktopLink {
         let worker = Arc::clone(&answer);
         let asked = kind.clone();
         let spawned = std::thread::Builder::new().name("sortlens-annotate".into()).spawn(move || {
-            let mut client = Client::paired(token, Wire::new(addr, pin));
-            let call = match asked {
-                AnnotationWrite::Rated(stars) => client.rate(id, stars, expect),
-                AnnotationWrite::Flagged(flag) => client.flag(id, flag, expect),
-                AnnotationWrite::Labelled(label) => client.label(id, label, expect),
-                AnnotationWrite::Keyword(tag, add) => client.keyword(id, &tag, add, expect),
-            };
-            // A count of zero is the desktop saying it changed nothing: the row it was told
-            // about is not the one it holds, so the phone must not paint a state the desktop
-            // never stored.
-            let result = call.and_then(|changed| {
-                if changed == 0 {
-                    Err(ClientError::Server {
-                        status: 200,
-                        message: i18n::tr("The desktop did not change that photograph").to_owned(),
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let call = match asked {
+                        AnnotationWrite::Rated(stars) => client.rate(id, stars, expect),
+                        AnnotationWrite::Flagged(flag) => client.flag(id, flag, expect),
+                        AnnotationWrite::Labelled(label) => client.label(id, label, expect),
+                        AnnotationWrite::Keyword(tag, add) => client.keyword(id, &tag, add, expect),
+                    };
+                    // A count of zero is the desktop saying it changed nothing: the row it was told
+                    // about is not the one it holds, so the phone must not paint a state the desktop
+                    // never stored.
+                    let result = call.and_then(|changed| {
+                        if changed == 0 {
+                            Err(ClientError::Server {
+                                status: 200,
+                                message: i18n::tr("The desktop did not change that photograph").to_owned(),
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    // A desktop that cannot be reached is not a refusal: its change is held and tried
+                    // again when it answers. A refusal — a bad scope, a row it no longer holds, an
+                    // identity this phone did not pin — is the desktop's own answer and is never queued.
+                    result.map_err(|error| match error {
+                        ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
+                        // A 409 is the desktop's optimistic-concurrency refusal: the row it holds is from a
+                        // revision this phone has left, which is a reconcile rather than a lost write.
+                        ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
+                        other => AnnotationFailure::Refused(other.to_string()),
                     })
-                } else {
-                    Ok(())
                 }
-            });
-            // A desktop that cannot be reached is not a refusal: its change is held and tried
-            // again when it answers. A refusal — a bad scope, a row it no longer holds, an
-            // identity this phone did not pin — is the desktop's own answer and is never queued.
-            let result = result.map_err(|error| match error {
-                ClientError::Connection(_) | ClientError::Address { .. } => AnnotationFailure::Held(error.to_string()),
-                // A 409 is the desktop's optimistic-concurrency refusal: the row it holds is from a
-                // revision this phone has left, which is a reconcile rather than a lost write.
-                ClientError::Server { status: 409, .. } => AnnotationFailure::Stale(error.to_string()),
-                other => AnnotationFailure::Refused(other.to_string()),
-            });
+                Err(sentence) => Err(AnnotationFailure::Refused(sentence)),
+            };
             if let Ok(mut slot) = worker.lock() {
                 *slot = Some(result);
             }
@@ -2181,6 +2228,30 @@ mod tests {
         assert!(link.surface().paired);
         assert!(!link.pairing(), "the answer ends the attempt");
         assert!(link.poll_pair().is_none(), "the answer is read once");
+    }
+
+    /// The pairing tap refuses a computer that no fingerprint pinned (SL-J11.8): the code is
+    /// not spent on a plain wire, nothing is stored, and the sentence says what to do instead.
+    /// The address is TEST-NET-1, which no local test serves, so the refusal is the wire rule's
+    /// answer rather than a connection that happened to fail.
+    #[test]
+    fn a_pairing_to_another_computer_without_a_fingerprint_is_refused() {
+        let mut link = DesktopLink::open("", 0, "", "");
+        link.pair("192.0.2.10", 52_114, "448821", None);
+        assert!(link.pairing(), "the attempt is in flight");
+        let mut answer = None;
+        for _ in 0..20_000 {
+            if let Some(result) = link.poll_pair() {
+                answer = Some(result);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let reason = answer.expect("the refusal lands").expect_err("a plain LAN pairing is refused");
+        assert!(reason.contains("unencrypted"), "the sentence says why: {reason}");
+        assert!(reason.contains("fingerprint"), "and what to do instead: {reason}");
+        assert_eq!(link.config(), ("", 0, "", ""), "no token and no address are stored");
+        assert!(!link.surface().paired, "the phone stays unpaired");
     }
 
     /// A server that pairs one client and keeps the request body, so a test can read what the

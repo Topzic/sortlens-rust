@@ -278,7 +278,16 @@ fn run(
     items: Vec<SendItem>,
 ) {
     let mut outcome = SendOutcome::default();
-    let mut client = Client::paired(token, Wire::new(addr, pin));
+    let mut client = match Wire::new(addr, pin) {
+        Ok(wire) => Client::paired(token, wire),
+        // A run that would have crossed the network in the clear is refused before its first
+        // byte: no file is read and nothing is sent (SL-J11.8).
+        Err(error) => {
+            outcome.error = Some(error.to_string());
+            finish(&shared, outcome);
+            return;
+        }
+    };
     if let Err(error) = client.health() {
         // The first look is not retried: a run started against an address that never answers
         // should say so at once, not hold the person at "Sending…" through a minute of waiting.

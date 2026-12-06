@@ -6,8 +6,6 @@
 //! short-lived (the gate issues a fresh one every ten minutes), so a link is a moment, not a saved
 //! setting: nothing here is stored.
 
-use std::net::Ipv4Addr;
-
 use crate::tls::Pin;
 
 /// The scheme a pairing link opens with.
@@ -154,9 +152,10 @@ fn reachable_host(host: &str) -> bool {
 }
 
 /// Whether the link stays on this machine, the one case where an unproven wire sends nothing
-/// across a network.
+/// across a network. One rule with the client's (`crate::client::is_local_host`), so a link and
+/// the wire it fills cannot disagree about what "this machine" means.
 fn loopback(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host.parse::<Ipv4Addr>().is_ok_and(|address| address.is_loopback())
+    crate::client::is_local_host(host)
 }
 
 #[cfg(test)]

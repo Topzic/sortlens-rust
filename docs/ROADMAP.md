@@ -4205,6 +4205,12 @@ the on-device Files/Documents round trip remains open.
     - [x] Reconnect and backoff: a launch whose snapshot read is refused asks again after five
       seconds, doubling to a minute and starting over when a read lands, so a computer that comes
       back fills the mirror without the person switching sources. Landed 2026-12-06.
+    - [x] Plaintext refusal off loopback: `Wire::new` answers a `Result`, `ClientError::Plaintext`
+      names the computer, and the plain HTTP wire is allowed only where `is_local_host` says this
+      machine; the pairing, the connection test, the page, the snapshot, a thumbnail, a preview, an
+      annotation, a collection, a staged cull and a send run all take that one door. Proven by
+      `crates/remote`'s `a_plain_link_off_this_machine_is_refused` and `sortlens-mobile`'s
+      `a_pairing_to_another_computer_without_a_fingerprint_is_refused`. Landed 2026-12-06.
   - [ ] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
 

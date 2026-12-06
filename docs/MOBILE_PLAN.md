@@ -3658,9 +3658,11 @@ the computer away and no run in this session. The Wi-Fi-only choice and per-item
 flight, `SendReport` carries them, and the send section paints the photograph's byte measure under its
 place in the queue while a metered link holds the send until Wi-Fi. The first ask reconnects too: a
 launch whose snapshot read is refused asks again at a growing wait (five seconds doubling to a minute,
-reset by a read that lands), so the computer coming back fills the mirror without a switch.
-`Both` means both configured, one active at a time (product decision 2 above: never silently merge
-identities).
+reset by a read that lands), so the computer coming back fills the mirror without a switch. Since
+2026-12-06 a plain link is refused off this machine: without a pinned fingerprint only a loopback
+address may be spoken to, and every route — pairing, the connection test, a page, a picture, a write,
+a send — passes that one door. `Both` means both configured, one active at a time (product decision 2
+above: never silently merge identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -4777,6 +4779,37 @@ pairing form from a URL and this Mac's renderer still fails 24 of the 31 scenes;
 `cargo xtask mobile` (no NDK here). Not in this rung: Android's intent filter, so Android cannot open
 the link yet; the QR and the link on the desktop's Sync & devices screen. Next: those, then revocation
 UI, a VPN guide, plaintext refusal off loopback and Android Keystore parity.
+
+**Progress (2026-12-06, a plain link is refused off this machine).** SL-J11.8's plaintext-refusal
+rung. `crates/remote/src/client.rs`'s `Wire::new` now answers a `Result`: a held fingerprint still
+makes pinned TLS, and a wire with none is allowed only where `is_local_host` says the address is this
+machine — a loopback IPv4 or IPv6 literal, or `localhost`. Anywhere else the refusal is
+`ClientError::Plaintext { host }`, whose sentence names the computer and says to pin its fingerprint;
+nothing is written to the socket first, so no pairing code and no bearer token can leave in the clear.
+`crates/remote/src/link.rs`'s loopback rule is that same predicate, so a pairing link and the wire it
+fills cannot disagree about what "this machine" means. On the phone,
+`apps/sortlens-mobile/src/send.rs` builds every worker's wire through one `link_wire` — pairing, the
+connection test, the page, the snapshot, a thumbnail, a preview, an annotation, a collection and a
+staged cull — and `crates/remote/src/send.rs`'s send run reports the refusal as its error before
+reading a file. A person who types another computer's address without its fingerprint now hears why,
+and the code is still theirs to spend.
+Fail-then-pass: `sortlens-remote`'s `a_plain_link_off_this_machine_is_refused` was written before
+the type answered `Result`; the tree without it is red with `E0599` (no `ClientError::Plaintext`, no
+`is_err`/`is_ok` on `Wire`, seven errors) and green with the refusal naming `192.168.1.20`, a name
+and `0.0.0.0` refused, `127.0.0.1`, `127.10.0.2`, `[::1]` and `LOCALHOST` still plain, and a pinned
+wire still TLS. New with the rule, and green with it: `sortlens-mobile`'s
+`a_pairing_to_another_computer_without_a_fingerprint_is_refused` (the attempt answers the refusal and
+no token, address or paired state is stored) and the remote `send` module's existing tests. Files:
+`crates/remote/src/{client,link,send}.rs`, `apps/sortlens-mobile/src/send.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; clippy on
+`sortlens-remote` and `sortlens-mobile` with `--all-targets -- -D warnings` (exit 0);
+`cargo test -p sortlens-remote` (72 passed) and `cargo test -p sortlens-mobile --lib` (168 passed);
+`cargo xtask ci`; `cargo xtask snapshot`; `cargo xtask mobile ios`. Not run:
+`cargo xtask screenshots` — nothing paints differently, and this Mac's renderer still fails 24 of the
+31 recorded scenes; the Android half of `cargo xtask mobile` (no NDK here). No new interface string,
+so the six catalogues are unchanged: the refusal travels as a `ClientError` sentence like the
+identity and connection ones. Next: SL-J11.8's remaining rungs — the revocation UI, the VPN guide,
+Android Keystore parity or an honest note, and Android's intent filter and a QR — then SL-J11.9.
 
 ## Next slice and execution rules
 
