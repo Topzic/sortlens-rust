@@ -345,6 +345,9 @@ impl App {
             appearance: appearance::Watch::new(style),
             back: back::Watch::new(),
         };
+        // What the computer's last copy says it holds badges this phone's cells before the wire
+        // is asked anything (SL-J11.6), so a launch with the computer away still shows it.
+        app.remember_mirror_held();
         // The computer’s copy can fill while this phone’s library is the one on screen (SL-J11.4).
         // The read is a worker of the link’s own, so a launch never waits on the wire.
         app.sync_mirror();
@@ -360,6 +363,25 @@ impl App {
             return;
         }
         self.link.read_snapshot();
+    }
+
+    /// Badge this phone's own cells from the computer's last copy (SL-J11.6).
+    ///
+    /// The wire's answer to "which of these do you have?" lives only in the run that asked, so a
+    /// relaunch behind a sleeping computer would otherwise badge nothing. The mirror is the
+    /// computer's own catalog, so the keys this phone shares with it are the same answer read from
+    /// disk. It answers only for this phone's open library and only while a pairing exists: the
+    /// computer's own catalog is never badged as being on the computer, and a forgotten desktop
+    /// does not keep a badge from a copy nothing pairs with.
+    fn remember_mirror_held(&mut self) {
+        if self.sources.active() != ActiveSource::Phone || !self.store.get().desktop.paired() {
+            return;
+        }
+        let keys: Vec<u64> = self.sources.engine().all_photos().iter().map(|photo| photo.key).collect();
+        let held = mirror::held_by_mirror(&self.data_dir, &keys);
+        if !held.is_empty() {
+            self.ui.remember_on_server(held);
+        }
     }
 
     /// Begin indexing the device's photographs. iOS asks PhotoKit for the library on this tap and
@@ -998,6 +1020,9 @@ impl App {
                         // a read fills it and swaps the rows when it answers. A switch to this
                         // phone's library asks for nothing.
                         self.sync_mirror();
+                        // Back on this phone's library, the last copy's answer badges its cells
+                        // (SL-J11.6) without waiting for a send to ask the wire again.
+                        self.remember_mirror_held();
                         ctx.request_repaint();
                     }
                     Err(error) => self
@@ -1558,8 +1583,10 @@ impl App {
                     let n = i18n::count(synced.photos as u64);
                     self.ui.notice(i18n::fmt("Synced {n} photo(s) from the computer", &[("n", &n)]));
                     // The write dates the copy, and the chip and Settings read that date rather than
-                    // the sentence this frame raised (SL-J11.4).
+                    // the sentence this frame raised (SL-J11.4). The fresh copy is also the newest
+                    // answer to which of this phone's files the computer holds (SL-J11.6).
                     self.ui.library_synced = mirror::synced_at(&self.data_dir);
+                    self.remember_mirror_held();
                 }
                 Err(error) => self.ui.notice(i18n::fmt(
                     "The computer’s library could not be synced: {error}",

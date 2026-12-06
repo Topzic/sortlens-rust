@@ -58,6 +58,27 @@ pub fn synced_at(data_dir: &Path) -> Option<i64> {
     i64::try_from(since.as_secs()).ok()
 }
 
+/// Which of `keys` the computer's last mirror says it holds (SL-J11.6), with no wire.
+///
+/// This is the badge's offline answer. A run's outcome lives only in the session that ran it, so
+/// a relaunch behind a sleeping computer would otherwise badge nothing the computer already has.
+/// The mirror is the computer's own catalog from the last sync, so the question is answered from
+/// disk. A phone with no copy, or one this build cannot read, answers nothing rather than claiming
+/// the computer holds everything — the same rule `held_keys` keeps for a key it never saw.
+#[must_use]
+pub fn held_by_mirror(data_dir: &Path, keys: &[u64]) -> Vec<u64> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let Ok(snapshot) = std::fs::read_to_string(snapshot_path(data_dir)) else {
+        return Vec::new();
+    };
+    let Ok(computer) = Engine::open_memory(Some(&snapshot)) else {
+        return Vec::new();
+    };
+    computer.held_keys(keys)
+}
+
 /// Replace the mirror with the computer's `snapshot`.
 ///
 /// The snapshot is opened in memory before anything on disk is touched: a torn read or a schema
@@ -158,7 +179,7 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::{last_synced, snapshot_path, synced_at, write};
+    use super::{held_by_mirror, last_synced, snapshot_path, synced_at, write};
     use crate::prefs::ActiveSource;
     use crate::sources::SourceManager;
 
@@ -326,5 +347,45 @@ mod tests {
         let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Server);
         assert_eq!(failure, None);
         assert_eq!(photo(sources.engine()).rating, 5, "the change is still the mirror's");
+    }
+
+    /// The badge's offline answer (SL-J11.6): after a relaunch with the computer asleep, the
+    /// mirror still says which of this phone's photographs the computer holds — and a key the
+    /// last sync did not carry is not claimed.
+    #[test]
+    fn the_mirror_answers_which_phone_keys_the_computer_holds() {
+        let fixture = Fixture::new("phone-mirror-held");
+        fixture.jpeg("photos/trip.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("photos/sea.jpg", [30, 70, 190], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop")).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        let keys: Vec<u64> = desktop.all_photos().iter().map(|photo| photo.key).collect();
+        assert_eq!(keys.len(), 2, "both photographs are asked about");
+        let snapshot = desktop.snapshot_json().expect("the snapshot");
+        desktop.close().expect("close");
+
+        assert!(
+            held_by_mirror(&data_dir, &keys).is_empty(),
+            "a phone with no copy yet claims nothing the computer holds"
+        );
+        write(&data_dir, &snapshot).expect("the snapshot becomes the mirror");
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            held_by_mirror(&data_dir, &keys),
+            sorted,
+            "the mirror is the computer's answer with no wire"
+        );
+        let absent = keys
+            .iter()
+            .map(|key| key.wrapping_add(1))
+            .find(|key| !keys.contains(key))
+            .expect("a key the desktop does not hold");
+        assert_eq!(
+            held_by_mirror(&data_dir, &[0, absent]),
+            Vec::<u64>::new(),
+            "0 is no identity, and a key the mirror does not carry is not held"
+        );
     }
 }

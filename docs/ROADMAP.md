@@ -4180,7 +4180,10 @@ the on-device Files/Documents round trip remains open.
     asked content keys the computer holds, a send asks once before its first byte and skips those files
     (counting them in `skipped` and never removing one, since nothing moved), and a desktop that does not
     answer the route still receives every file. The `On server` badges are drawn (2026-12-06, from the run's
-  own answer); the progress options and the offline compare remain.
+    own answer). **Also 2026-12-06:** the offline compare — `mirror::held_by_mirror` answers which of this
+    phone's keys the computer's last copy holds, and the host badges from it at launch, after a sync and on a
+    switch back to this phone, so a relaunch with the computer away still says what it holds. The progress
+    options remain.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
     timeline with a source badge, identity by content hash.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,

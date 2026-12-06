@@ -3649,9 +3649,13 @@ its own file, the computer's cells and the viewer read the wire and are kept in 
 within a byte budget, the launch after that reads the kept files back instead of asking again, and a
 tier above the route's own edge is asked and filed at the edge. The whole shell therefore reads either
 library today; the writes (rate, flag, label, tag, collection, staged cull) are phase 5. Phase 6's
-first rung landed 2026-12-06: the row a page paints carries the computer's content key, the identity an
-upload's dedupe compares; nothing is skipped yet, so a send still uploads every selected file. `Both`
-means both configured, one active at a time (product decision 2 above: never silently merge identities).
+code has landed 2026-12-06: the row a page paints carries the computer's content key, a send asks
+`library.keys` once before its first byte and skips — never removes — the files the computer already
+holds, and the grid badges those cells `On server`. The badge's offline answer is the last mirror: at
+launch, after a sync and on a switch back to this phone, the copy's keys badge this phone's cells with
+the computer away and no run in this session. The Wi-Fi-only and per-item progress options remain.
+`Both` means both configured, one active at a time (product decision 2 above: never silently merge
+identities).
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -4614,6 +4618,32 @@ Android half of `cargo xtask mobile` (no NDK on this machine).
 Next: the `On server` badge on the page rows (the row already carries the key and a run now knows which
 rows it skipped), then the Wi-Fi-only and per-item progress options, then the same compare against the
 mirror's snapshot while offline.
+
+**Progress (2026-12-06, with the computer away, its last copy still badges what it holds).** SL-J11.6's
+offline compare. `mirror::held_by_mirror` answers which of this phone's keys the computer's last snapshot
+holds with no wire: it reads `Server/Library/snapshot.json` and opens it with `Engine::open_memory` — the
+same parse `mirror::write` already proves before replacing a copy — then asks `Engine::held_keys`. A phone
+with no copy, or one this build cannot read, answers nothing rather than claiming the computer holds
+everything. `App::remember_mirror_held` asks that question at launch, after a successful sync (the fresh copy
+is the newest answer) and on a switch back to this phone's library, and only while this phone's library is
+open and a pairing exists: the computer's own catalog is never badged as being on the computer, and a
+forgotten desktop does not keep a badge from a copy nothing pairs with. A run's answer stays a union, never
+cleared by a sync, because a file sent after the last sync is still the computer's until a copy proves
+otherwise. Fail-then-pass: `sortlens-mobile`'s `the_mirror_answers_which_phone_keys_the_computer_holds` was
+red with `E0425: cannot find function held_by_mirror` and is green with both keys held after a write, `0`
+and an absent key not held, and a phone with no mirror claiming nothing. Gates: `cargo fmt --all -- --check`
+clean; `cargo clippy -p sortlens-mobile --all-targets -- -D warnings` (exit 0); `cargo test -p
+sortlens-mobile the_mirror_answers_which_phone_keys_the_computer_holds` (1 passed, 160 filtered); `cargo
+xtask ci` (exit 0, `docs`/`layers`/`a11y`/`templates`/`workflows` included); `cargo xtask snapshot`
+(exit 0, five goldens unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` —
+this slice paints no new scene and the reference set still cannot be recorded on this Mac (24 of 31 scenes
+fail here). Not run: the Android half of `cargo xtask mobile` (no NDK here). Files:
+`apps/sortlens-mobile/src/mirror.rs`, `apps/sortlens-mobile/src/lib.rs`, this section and
+`docs/ROADMAP.md`. Next: `main` at `550babb` is red on `ci (windows-latest)` (run 47628085370) —
+`shell::tests::the_ai_settings_section_gates_install_behind_consent` failed at `shell.rs:36443` ("the
+manifest's models are listed") while every other job passed — so repairing that is the next tick's slice;
+then SL-J11.6's Wi-Fi-only and per-item progress options, the last named items before SL-J11.7's Both-mode
+extras.
 
 ## Next slice and execution rules
 

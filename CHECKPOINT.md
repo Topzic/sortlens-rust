@@ -1,5 +1,30 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-fortieth) — with the computer asleep, its last copy still badges what it holds
+
+- **Slice.** SL-J11.6's offline compare. `mirror::held_by_mirror` reads the computer's last
+  snapshot and answers which of this phone's keys it holds, with no wire: `Server/Library/snapshot.json`
+  through `Engine::open_memory` (the parse `mirror::write` already runs before it replaces a copy), then
+  `Engine::held_keys`. A phone with no copy answers nothing; so does one whose copy this build cannot read.
+  `App::remember_mirror_held` asks it at launch, after a successful sync and on a switch back to this
+  phone's library, only while this phone's library is open and a pairing exists. The grid's `On server`
+  badges therefore survive a relaunch behind a sleeping computer, which the previous rung — a run's own
+  answer — could not do.
+- **Fail-then-pass.** `cargo test -p sortlens-mobile the_mirror_answers_which_phone_keys_the_computer_holds`
+  was red with three `E0425: cannot find function held_by_mirror` errors, then green (1 passed): both keys
+  held after a mirror write, `0` and an absent key not held, and a phone with no mirror claiming nothing.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile --all-targets -- -D
+  warnings` (exit 0); `cargo xtask ci` (exit 0, `xtask docs`/`layers`/`a11y`/`templates`/`workflows`
+  included); `cargo xtask snapshot` (exit 0, five goldens unchanged); `cargo xtask mobile ios` (exit 0).
+  Not run: `cargo xtask screenshots` (no paint changed; this Mac's renderer still cannot record the
+  scenes) and the Android half of `cargo xtask mobile` (no NDK on this machine).
+- **Files.** `apps/sortlens-mobile/src/mirror.rs`, `apps/sortlens-mobile/src/lib.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** `main` at `550babb` went red on `ci (windows-latest)` (run 47628085370) during this tick:
+  `shell::tests::the_ai_settings_section_gates_install_behind_consent` failed at `shell.rs:36443` ("the
+  manifest's models are listed") while every other job passed, so repairing that is the next tick's slice.
+  Then SL-J11.6's Wi-Fi-only and per-item progress options, then SL-J11.7's Both-mode extras.
+
 ## 2026-12-06 (two-hundred-and-thirty-ninth) — the badge's ninth argument made main's clippy gate red
 
 - **Slice.** CI repair, not an SL-J11 rung: `main` at `a256c44` was red (run 47626364605, both
