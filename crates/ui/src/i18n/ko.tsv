@@ -873,6 +873,9 @@
 	Forget every restore record; files on disk are untouched	모든 복원 기록을 지웁니다. 디스크의 파일은 그대로입니다
 	Files sent to the system Trash are restored from the Trash itself.	시스템 휴지통으로 보낸 파일은 휴지통에서 복원합니다.
 	Restored {n} photo(s)	사진 {n}장을 복원했습니다
+	Wi-Fi only	Wi-Fi만
+	Sends only while this phone is on Wi-Fi	이 휴대폰이 Wi-Fi에 연결되어 있을 때만 보냅니다
+	Wi-Fi only is on; this send waits until you are on Wi-Fi	Wi-Fi만 켜져 있습니다. Wi-Fi에 연결될 때까지 이 전송은 기다립니다
 	Forgot a batch of {n} file(s)	파일 {n}개로 이루어진 배치의 기록을 지웠습니다
 	Fit	전체
 	Fit all photos	모든 사진 맞추기

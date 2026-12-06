@@ -93,7 +93,11 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   on, Stop, and Send the selection.
   The keep-or-remove switch rides on every queued photograph: **Remove** sends a verified photo to the phone's
   trash through the library's audited delete path (a file the catalog no longer matches is refused, not
-  deleted) once the desktop holds the bytes; **Keep** leaves it. The desktop's Sync & devices section — the
+  deleted) once the desktop holds the bytes; **Keep** leaves it. Where the phone reports its link, a
+  **Wi-Fi only** switch holds a send at the door until the phone is on Wi-Fi: the button is disabled and
+  the section says why, and the host refuses the same run again so a frame painted before a network change
+  cannot slip through. A platform that cannot answer shows no switch rather than a rule it cannot keep.
+  The desktop's Sync & devices section — the
   server's start, live code and device rows — is not painted on a phone, whose host cannot serve, and this
   section is not painted on the desktop.
 

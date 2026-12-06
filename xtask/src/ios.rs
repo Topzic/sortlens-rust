@@ -77,6 +77,7 @@ pub const FRAMEWORKS: &[&str] = &[
     "CoreGraphics",
     "CoreText",
     "Security",
+    "Network",
     "CoreFoundation",
     "AudioToolbox",
     "UniformTypeIdentifiers",
@@ -1042,6 +1043,28 @@ mod tests {
         assert!(host.contains("UIWindowSceneDelegate"));
         assert!(host.contains("method_setImplementation"));
         assert!(host.contains("sortlens_ios_main"));
+    }
+
+    /// A Wi-Fi-only send needs the phone's own answer about its link (SL-J11.6): the host observes
+    /// the path with Network.framework, hands Rust one integer, and starts the monitor before the
+    /// event loop so the first frame already knows.
+    #[test]
+    fn the_host_reports_the_kind_of_network_the_phone_is_on() {
+        let host = include_str!("../../apps/sortlens-mobile/ios/main.m");
+        for needle in [
+            "#import <Network/Network.h>",
+            "nw_path_monitor_create()",
+            "nw_path_uses_interface_type(path, nw_interface_type_wifi)",
+            "nw_path_uses_interface_type(path, nw_interface_type_cellular)",
+            "int sortlens_mobile_network_kind(void)",
+            "SortlensStartNetworkMonitor();",
+        ] {
+            assert!(host.contains(needle), "ios/main.m is missing {needle}");
+        }
+        let start = host.find("SortlensStartNetworkMonitor();").expect("the monitor starts in the host");
+        let run = host.find("sortlens_ios_main();").expect("the event loop starts");
+        assert!(start < run, "the monitor starts before the first frame");
+        assert!(FRAMEWORKS.contains(&"Network"), "the final link carries Network.framework");
     }
 
     /// Files writes into the sandbox without a notification, so the host counts every foreground

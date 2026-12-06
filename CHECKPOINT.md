@@ -1,5 +1,41 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-second) — a large send can wait for Wi-Fi
+
+- **Slice.** SL-J11.6's Wi-Fi-only choice. `apps/sortlens-mobile/ios/main.m` observes the phone's path
+  with Network.framework and hands Rust one integer (0 no answer, 1 Wi-Fi, 2 cellular, 3 another
+  satisfied link) through `sortlens_mobile_network_kind`; the monitor starts before `sortlens_ios_main()`
+  so the first frame already knows, and `Network` joins the final link's frameworks. The new
+  `apps/sortlens-mobile/src/network.rs` decodes the integer (`Kind::from_code`, where an unknown code is
+  no answer, never Wi-Fi), `allows` refuses only a known cellular link so an unknown or wired path never
+  invents a block, and `Kind::surface` gives the shell the same answer. The send section paints
+  **Wi-Fi only** only where the platform reports a link, says "Wi-Fi only is on; this send waits until
+  you are on Wi-Fi" and disables Send on a metered one, and hands `Action::SetSendWifiOnly` to the host;
+  `DesktopPrefs.wifi_only` stores the choice, `apply` holds it before the first frame,
+  `remember_wifi_only` writes it, `save_link` carries it through a new pairing, and the host checks
+  `network::allows` again on `SendToDesktop`. Three strings, rows in all six catalogues.
+- **Fail-then-pass.** `sortlens-ui`'s `the_send_section_pairs_sends_and_forgets` was red with `E0609`
+  (no `send_wifi_only`/`send_network`), `E0433` (no `SendNetwork`) and `E0599` (no
+  `SetSendWifiOnly`), and is green with the row offered on a reported link, the metered button starting
+  nothing and saying why, the same tap sending on Wi-Fi, and the checkbox handing off the choice while an
+  unknown link paints no row; `sortlens-mobile`'s `the_wifi_only_choice_is_remembered_and_applied` and
+  `only_a_mobile_link_holds_a_wifi_only_send`, and `xtask`'s
+  `the_host_reports_the_kind_of_network_the_phone_is_on`, cover the round trip, the decode and the host's
+  monitor.
+- **Gates.** `cargo fmt --all -- --check` clean; clippy on `sortlens-ui`, `sortlens-mobile`,
+  `sortlens` and `xtask` with `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib`
+  (426 passed) and `cargo test -p sortlens-mobile --lib` (163 passed); `cargo xtask ci` (exit 0,
+  including `layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every
+  published output unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` —
+  no recorded scene opens the phone's send section and this Mac's renderer still fails 24 of the 31
+  recorded scenes; the Android half of `cargo xtask mobile` (no NDK here), where the host reports
+  `Unknown` and the row is honestly hidden until an Android observer exists.
+- **Files.** `apps/sortlens-mobile/src/network.rs`, `apps/sortlens-mobile/ios/main.m`,
+  `apps/sortlens-mobile/src/{lib,prefs,secret,send}.rs`, `apps/sortlens/src/main.rs`,
+  `crates/ui/src/{shell,lib}.rs`, the six catalogues, `xtask/src/ios.rs`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `docs/UX.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.7's Both-mode extras (owner opt-in), then SL-J11.8's connectivity hardening.
+
 ## 2026-12-06 (two-hundred-and-forty-first) — the run's bar moves by the bytes the computer has
 
 - **Slice.** SL-J11.6's per-item progress. `Client::upload_with_progress` reports how many of one file's

@@ -622,6 +622,7 @@ impl App {
             Action::SendPair { .. }
             | Action::SendTest { .. }
             | Action::SendForget
+            | Action::SetSendWifiOnly(_)
             | Action::SendDiscover
             | Action::SendToDesktop(..)
             | Action::SendBrowse

@@ -743,6 +743,9 @@
 	No photo has a location yet	لا توجد صورة تحمل موقعًا بعد
 	A camera records where it was in the file's EXIF. Photos taken with location services off, or stripped by another tool, do not have one.	تسجّل الكاميرا مكان التقاطها في بيانات EXIF الخاصة بالملف. الصور الملتقطة مع إيقاف خدمات الموقع، أو التي حُذفت بياناتها بأداة أخرى، لا تحمل موقعًا.
 	zoom {zoom}	تكبير {zoom}
+	Wi-Fi only	واي فاي فقط
+	Sends only while this phone is on Wi-Fi	يرسل فقط عندما يكون هذا الهاتف على شبكة Wi-Fi
+	Wi-Fi only is on; this send waits until you are on Wi-Fi	واي فاي فقط قيد التشغيل؛ سينتظر هذا الإرسال حتى تتصل بشبكة Wi-Fi
 	{located} photo(s) with a location · {pins} pin(s) · drag to pan, scroll to zoom	{located} صورة بموقع · {pins} دبوس · اسحب للتحريك، ومرّر للتكبير
 	No places.txt — pins show their coordinates	لا يوجد places.txt — تعرض الدبابيس إحداثياتها
 	Named from places.txt · {named} place(s) · pins within {km} km borrow a name	الأسماء من places.txt · {named} مكان · الدبابيس ضمن {km} كم تستعير اسمًا

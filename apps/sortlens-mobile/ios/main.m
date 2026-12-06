@@ -13,6 +13,7 @@
 // to winit 0.31, whose Window::safe_area and scene support replace it.
 
 #import <UIKit/UIKit.h>
+#import <Network/Network.h>
 #import <objc/runtime.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -174,6 +175,39 @@ void sortlens_mobile_system_back(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
 void sortlens_mobile_keyboard_inset(double points);
+
+// The phone's link (SL-J11.6): a Wi-Fi-only send needs the device's own answer about the network
+// it is on, which only Network.framework has — an address cannot tell Wi-Fi from a mobile hotspot.
+// Rust reads one integer: 0 no answer, 1 Wi-Fi, 2 cellular, 3 another satisfied link.
+static _Atomic int sortlens_network_kind;
+
+static void SortlensStartNetworkMonitor(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        nw_path_monitor_t monitor = nw_path_monitor_create();
+        nw_path_monitor_set_queue(monitor, dispatch_queue_create("app.sortlens.network", DISPATCH_QUEUE_SERIAL));
+        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+            int kind = 0;
+            if (nw_path_get_status(path) == nw_path_status_satisfied) {
+                if (nw_path_uses_interface_type(path, nw_interface_type_wifi)) {
+                    kind = 1;
+                } else if (nw_path_uses_interface_type(path, nw_interface_type_cellular)) {
+                    kind = 2;
+                } else {
+                    kind = 3;
+                }
+            }
+            atomic_store(&sortlens_network_kind, kind);
+        });
+        // The monitor is never cancelled: it answers for the whole life of the process, and the
+        // first update lands on its own queue after this returns.
+        nw_path_monitor_start(monitor);
+    });
+}
+
+int sortlens_mobile_network_kind(void) {
+    return atomic_load(&sortlens_network_kind);
+}
 
 // The scene delegate counts each foreground activation here. Rust cannot learn that the Files app
 // changed the app's Documents folder, and a backgrounded app may not run a frame while it is away,
@@ -401,6 +435,9 @@ int main(int argc, char *argv[]) {
     // The appearance reader, for the same reason: the first frame asks for the phone's style, and
     // a registration after it would leave that frame with no answer.
     sortlens_mobile_register_appearance(SortlensSystemStyle);
+    // The link observer starts before the event loop, so the first frame that could offer a send
+    // already knows whether the phone is on Wi-Fi (SL-J11.6).
+    SortlensStartNetworkMonitor();
     sortlens_ios_main();
     return 0;
 }

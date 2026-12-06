@@ -205,6 +205,10 @@ pub struct DesktopPrefs {
     /// change still pins the desktop and a new file keeps the fingerprint nowhere on disk.
     #[serde(default)]
     pub tls: String,
+    /// Send only while this phone is on Wi-Fi (SL-J11.6). Off in a file from before the choice,
+    /// which is what such a phone already did; the switch belongs to the person, not a sync.
+    #[serde(default)]
+    pub wifi_only: bool,
 }
 
 impl DesktopPrefs {
@@ -346,6 +350,9 @@ impl PhonePrefs {
             ActiveSource::Phone => LibraryChoice::Phone,
             ActiveSource::Server => LibraryChoice::Server,
         };
+        // The Wi-Fi-only choice (SL-J11.6) is the send section's rule and is applied before the
+        // first frame, so a launch on a mobile link refuses a run without waiting for a tap.
+        ui.send_wifi_only = self.desktop.wifi_only;
     }
 }
 
@@ -379,6 +386,18 @@ pub(crate) fn migrate_sources(store: &mut SettingsStore<PhonePrefs>) -> bool {
 /// writes only after the catalog opened, so a refused switch leaves the old answer on disk.
 ///
 /// Returns whether the document changed.
+/// Write down the Wi-Fi-only choice the send section made (SL-J11.6).
+///
+/// Returns whether the document changed. The switch is the person's alone — no sync, source swap
+/// or launch writes it — so a launch that cannot reach the computer leaves the rule as chosen.
+pub(crate) fn remember_wifi_only(store: &mut SettingsStore<PhonePrefs>, on: bool) -> bool {
+    if store.get().desktop.wifi_only == on {
+        return false;
+    }
+    store.update(|prefs| prefs.desktop.wifi_only = on);
+    true
+}
+
 pub(crate) fn remember_sources(store: &mut SettingsStore<PhonePrefs>, mode: LibrarySource, active: ActiveSource) -> bool {
     if store.get().library_source() == mode && store.get().active_source() == active {
         return false;
@@ -987,6 +1006,7 @@ mod tests {
                 token: String::new(),
                 device: "Sortlens phone".into(),
                 tls: String::new(),
+                wifi_only: false,
             },
             sources: Sources::default(),
             install: install.clone(),
@@ -1020,5 +1040,32 @@ mod tests {
         assert!(shell.recent_searches.is_empty(), "a relaunch opens on the empty Recents page");
         assert_eq!(shell.sort, Sort::Natural, "and on the default order");
         assert!(shell.phone_columns.is_none(), "with the grid at the width's own count");
+    }
+
+    /// Wi-Fi only is a choice the phone keeps (SL-J11.6): the section's switch writes it, and a
+    /// launch applies it before the first frame, so no send starts unaware of the rule.
+    #[test]
+    fn the_wifi_only_choice_is_remembered_and_applied() {
+        let fixture = Fixture::new("phone-settings-wifi-only");
+        assert!(!PhonePrefs::default().desktop.wifi_only, "a fresh phone sends on any link");
+        let prefs = PhonePrefs {
+            desktop: DesktopPrefs {
+                wifi_only: true,
+                ..DesktopPrefs::default()
+            },
+            ..PhonePrefs::default()
+        };
+        let store = round_trip(&fixture, &prefs);
+        assert!(store.get().desktop.wifi_only, "the switch survives the file");
+        assert!(applied(&store).send_wifi_only, "and the shell holds it before the first frame");
+
+        let (mut store, _) = open(fixture.root());
+        assert!(!remember_wifi_only(&mut store, true), "the choice already in the file is no write");
+        assert!(remember_wifi_only(&mut store, false), "turning it off is");
+        store.flush().expect("the settings file is writable");
+        let (reopened, report) = open(fixture.root());
+        assert!(!report.has_problems(), "the file this build wrote reads back cleanly");
+        assert!(!reopened.get().desktop.wifi_only, "the new answer is the stored one");
+        assert!(!applied(&reopened).send_wifi_only, "and a relaunch sends on any link again");
     }
 }

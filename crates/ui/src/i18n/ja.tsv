@@ -807,6 +807,9 @@
 	Measure sharpness	シャープさを測定
 	Decode each photo and measure how much fine detail it has	各写真をデコードし、細部の量を測定します
 	{n} photo(s) have no current score	{n} 枚の写真に現在のスコアがありません
+	Wi-Fi only	Wi-Fi のみ
+	Sends only while this phone is on Wi-Fi	この電話が Wi-Fi に接続している間だけ送信します
+	Wi-Fi only is on; this send waits until you are on Wi-Fi	Wi-Fi のみが有効です。Wi-Fi に接続するまでこの送信は待機します
 	Nothing measured yet. Sharpness ranks the frames in this library; it is not a verdict on any of them.	まだ計測していません。シャープさはこのライブラリ内のフレームを順位づけるもので、どれかへの判定ではありません。
 	Nothing recorded yet	まだ記録がありません
 	Softest {percent}% · scores {low} to {high}	最も柔らかい {percent}% · スコア {low}〜{high}

@@ -4171,12 +4171,12 @@ the on-device Files/Documents round trip remains open.
     the confirmation naming the count and the computer's Trash, and says the computer's applied count back;
     the computer's `library.deleted` receipt records the batch, and a moved batch comes back through
     `library.restoreBatch`.
-  - [ ] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
+  - [x] SL-J11.6 Cloud upload: dedupe on `Photo.key` (the page row learns to carry it), resumable upload,
     per-item progress, Wi-Fi-only, keep-or-remove after upload and `On server` badges. **Part landed
     2026-12-06:** `RemotePhoto` and `RemoteRow` carry the computer's `Photo.key` (with `#[serde(default)]`,
     so a page cache written before the field still opens), which is the identity the dedupe compares; the
-    send path still uploads every selected file, so the check itself, the progress options and the badges
-    remain. **Also 2026-12-06:** the check itself — `library.keys` under the read scope answers the subset of
+    send path still uploaded every selected file then, so the check itself, the progress options and the
+    badges still had to land. **Also 2026-12-06:** the check itself — `library.keys` under the read scope answers the subset of
     asked content keys the computer holds, a send asks once before its first byte and skips those files
     (counting them in `skipped` and never removing one, since nothing moved), and a desktop that does not
     answer the route still receives every file. The `On server` badges are drawn (2026-12-06, from the run's
@@ -4185,7 +4185,11 @@ the on-device Files/Documents round trip remains open.
     switch back to this phone, so a relaunch with the computer away still says what it holds. **Also
     2026-12-06:** per-item byte progress — `Client::upload_with_progress` reports each acknowledged chunk,
     the queue publishes `sent`/`size` for the photograph in flight, and the send section paints the bar.
-    The Wi-Fi-only choice remains.
+    **Also 2026-12-06:** the Wi-Fi-only choice — the iOS host observes the link with Network.framework
+    and hands Rust one integer (`apps/sortlens-mobile/src/network.rs`), `allows` refuses only a known
+    cellular start so an unknown link never invents a block, Settings paints the row only where the
+    platform answers, and `DesktopPrefs.wifi_only` carries the choice across launches and pairings while
+    the host checks it again on the action.
   - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
     timeline with a source badge, identity by content hash.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,

@@ -17,6 +17,7 @@ pub mod entry;
 pub mod keyboard;
 pub mod launch;
 pub mod mirror;
+pub mod network;
 pub mod page_cache;
 pub mod pending;
 pub mod photos;
@@ -958,6 +959,33 @@ impl App {
         self.ui.library_active = LibraryChoice::Phone;
     }
 
+    /// Start a send the section asked for, unless the Wi-Fi-only choice forbids one on this link
+    /// (SL-J11.6). The button already refuses a metered link; this is the second door, for a frame
+    /// painted a moment before the phone changed networks.
+    fn send_to_desktop(&mut self, ids: Vec<sortlens_core::PhotoId>, remove: bool) {
+        if !network::allows(self.ui.send_wifi_only, network::kind()) {
+            self.ui.notice(i18n::tr("Wi-Fi only is on; this send waits until you are on Wi-Fi"));
+            return;
+        }
+        let items = send::items_for(&ids, self.sources.engine(), remove);
+        if items.is_empty() {
+            self.ui
+                .notice(i18n::tr("Nothing to send: the chosen photos have no readable files"));
+        } else {
+            let n = i18n::count(items.len() as u64);
+            self.ui.notice(i18n::fmt("Sending {n} photo(s) to the desktop…", &[("n", &n)]));
+            self.link.send(items);
+        }
+    }
+
+    /// The Wi-Fi-only switch moved (SL-J11.6): hold the answer in the frame's state and write it to
+    /// the settings file, so the next launch holds the rule before it paints a frame.
+    fn set_send_wifi_only(&mut self, on: bool) {
+        self.ui.send_wifi_only = on;
+        prefs::remember_wifi_only(&mut self.store, on);
+        let _ = self.store.flush();
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // Every appearance or order choice is written to the document before it is shown, so the
         // next launch opens the way this one ended: the OS may end the process at any moment, and
@@ -1164,17 +1192,8 @@ impl App {
                 self.ui.settings_open = false;
                 self.ui.notice(i18n::tr("Cleared this phone’s caches and saved choices"));
             }
-            Action::SendToDesktop(ids, remove) => {
-                let items = send::items_for(&ids, self.sources.engine(), remove);
-                if items.is_empty() {
-                    self.ui
-                        .notice(i18n::tr("Nothing to send: the chosen photos have no readable files"));
-                } else {
-                    let n = i18n::count(items.len() as u64);
-                    self.ui.notice(i18n::fmt("Sending {n} photo(s) to the desktop…", &[("n", &n)]));
-                    self.link.send(items);
-                }
-            }
+            Action::SendToDesktop(ids, remove) => self.send_to_desktop(ids, remove),
+            Action::SetSendWifiOnly(on) => self.set_send_wifi_only(on),
             Action::SendCancel => {
                 self.link.cancel();
                 self.ui.notice(i18n::tr("Stopping the send…"));
@@ -1537,6 +1556,9 @@ impl App {
         let host = host.to_owned();
         let token = token.to_owned();
         let device = device.to_owned();
+        // A pairing changes which computer this phone sends to, not whether it may spend a mobile
+        // allowance doing it (SL-J11.6): the person's Wi-Fi-only choice rides through a save.
+        let wifi_only = self.store.get().desktop.wifi_only;
         secret::remember(&self.data_dir, &mut self.store, &token);
         let fingerprint = self.link.pin().map(|pin| pin.to_string());
         secret::remember_pin(&self.data_dir, fingerprint.as_deref());
@@ -1547,6 +1569,7 @@ impl App {
                 token: String::new(),
                 device,
                 tls: String::new(),
+                wifi_only,
             };
         });
     }
@@ -1690,6 +1713,9 @@ impl App {
             ctx.request_repaint();
         }
         self.ui.send = self.link.surface();
+        // The link the platform reports (SL-J11.6), read every frame so the send section's Wi-Fi
+        // rule follows a phone that walks off its network rather than a launch's first answer.
+        self.ui.send_network = network::kind().surface();
         if self.link.writing_annotation() || self.link.writing_collection() || self.link.staging_cull() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }

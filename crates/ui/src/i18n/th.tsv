@@ -601,6 +601,9 @@
 	Copy Report	คัดลอกรายงาน
 	Double-press bindings are not read here; record a single chord	ที่นี่ไม่รองรับการผูกกดสองครั้ง บันทึกเป็นคีย์ผสมเดียว
 	craft-keymap set	ชุด craft-keymap
+	Wi-Fi only	เฉพาะ Wi-Fi
+	Sends only while this phone is on Wi-Fi	ส่งเฉพาะเมื่อโทรศัพท์นี้อยู่ใน Wi-Fi
+	Wi-Fi only is on; this send waits until you are on Wi-Fi	เปิดใช้เฉพาะ Wi-Fi อยู่ การส่งนี้จะรอจนกว่าคุณจะอยู่ใน Wi-Fi
 	Shortcuts saved	บันทึกแป้นลัดแล้ว
 	Imported shortcut set “{name}”	นำเข้าชุดแป้นลัด “{name}” แล้ว
 	Could not import the set: {error}	นำเข้าชุดไม่ได้: {error}

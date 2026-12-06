@@ -4672,6 +4672,40 @@ NDK here). Files: `crates/remote/src/{client,send}.rs`, `crates/ui/src/shell.rs`
 `apps/sortlens-mobile/src/send.rs`, this section, `docs/ROADMAP.md` and `docs/UX.md`. Next: SL-J11.6's
 Wi-Fi-only choice, the last named item before SL-J11.7's Both-mode extras.
 
+**Progress (2026-12-06, a large send can wait for Wi-Fi).** SL-J11.6's last named item, the Wi-Fi-only
+choice. `apps/sortlens-mobile/ios/main.m` now observes the phone's path with Network.framework
+(`nw_path_monitor_create`, one update handler) and hands Rust one integer — 0 no answer, 1 Wi-Fi,
+2 cellular, 3 another satisfied link — through `sortlens_mobile_network_kind`; the monitor starts before
+`sortlens_ios_main()` so the first frame already knows, and `Network` joins the final link's frameworks.
+`apps/sortlens-mobile/src/network.rs`'s `Kind` decodes that integer (`from_code`, where a code this
+build does not know is no answer, never Wi-Fi), `allows` refuses only a known cellular link so an unknown
+or wired path never invents a block, and `Kind::surface` gives the shell the same answer. `SendNetwork`
+joins the send section's state: the section paints **Wi-Fi only** only where the platform reports a link,
+paints "Wi-Fi only is on; this send waits until you are on Wi-Fi" and disables Send on a metered one, and
+hands `Action::SetSendWifiOnly` to the host. `DesktopPrefs.wifi_only` stores the choice, `apply` holds
+it before the first frame, `remember_wifi_only` writes it, `save_link` carries it through a new pairing
+rather than resetting it, and the host checks `network::allows` again on `SendToDesktop` so a frame
+painted before the phone changed networks starts nothing. Three strings, rows in all six catalogues.
+Fail-then-pass: `sortlens-ui`'s `the_send_section_pairs_sends_and_forgets` was red with `E0609` (no
+`send_wifi_only`/`send_network`), `E0433` (no `SendNetwork`) and `E0599` (no `SetSendWifiOnly`),
+and is green with the row offered on a reported link, the metered button starting nothing and saying why,
+the same tap sending on Wi-Fi, and the checkbox handing off the choice while an unknown link paints no
+row; `sortlens-mobile`'s `the_wifi_only_choice_is_remembered_and_applied` and
+`only_a_mobile_link_holds_a_wifi_only_send`, and `xtask`'s
+`the_host_reports_the_kind_of_network_the_phone_is_on`, cover the round trip, the decode and the host's
+monitor. Gates: `cargo fmt --all -- --check` clean; clippy on `sortlens-ui`, `sortlens-mobile`,
+`sortlens` and `xtask` with `--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-ui --lib`
+(426 passed) and `cargo test -p sortlens-mobile --lib` (163 passed); `cargo xtask ci` (exit 0, including
+`layers`, `docs`, `a11y` and `workflows`); `cargo xtask snapshot` (5 passed, every published output
+unchanged); `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screenshots` — no recorded scene
+opens the phone's send section and this Mac's renderer still fails 24 of the 31 recorded scenes; the
+Android half of `cargo xtask mobile` (no NDK here), where the host reports `Unknown` and the row is
+honestly hidden until an Android observer exists. Files: `apps/sortlens-mobile/src/network.rs`,
+`apps/sortlens-mobile/ios/main.m`, `apps/sortlens-mobile/src/{lib,prefs,secret,send}.rs`,
+`apps/sortlens/src/main.rs`, `crates/ui/src/{shell,lib}.rs`, the six catalogues, `xtask/src/ios.rs`,
+this section, `docs/ROADMAP.md`, `docs/UX.md`. Next: SL-J11.7's Both-mode extras (owner opt-in) are the
+last phase before SL-J11.8's connectivity hardening.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

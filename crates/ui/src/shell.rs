@@ -321,6 +321,9 @@ pub enum Action {
         mode: LibraryChoice,
         active: LibraryChoice,
     },
+    /// The Wi-Fi-only choice moved in Settings' send section (SL-J11.6): the host stores it and
+    /// refuses a run it would start on a mobile link.
+    SetSendWifiOnly(bool),
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
@@ -574,6 +577,39 @@ pub struct SendSurface {
     /// paired phone offers it from `More`; the browse screen paints it and nothing else did (M8's
     /// remote library, the screen after the page that reads into rows).
     pub remote: Option<RemoteBrowse>,
+}
+
+/// The kind of network the phone is on, for the send section's Wi-Fi-only choice (SL-J11.6).
+///
+/// The host asks the platform once per frame and hands the answer here; the shell never guesses.
+/// `Unknown` is a platform that cannot say — this desktop, and Android until it reports the link —
+/// where no row is painted rather than a switch that would claim a rule it cannot keep. `Other` is
+/// a wired link or a hotspot that the platform does not call cellular, so it is not metered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SendNetwork {
+    /// The platform has not said which link is in use.
+    #[default]
+    Unknown,
+    /// Wi-Fi, the link a large send is allowed to use when the choice is on.
+    Wifi,
+    /// A mobile data link: the one the choice exists to keep a run off.
+    Cellular,
+    /// A link that is neither Wi-Fi nor cellular, such as the simulator's wired path.
+    Other,
+}
+
+impl SendNetwork {
+    /// Whether this link is the metered one the Wi-Fi-only choice refuses.
+    #[must_use]
+    pub const fn metered(self) -> bool {
+        matches!(self, Self::Cellular)
+    }
+
+    /// Whether the platform answered at all, so the section knows whether to offer the row.
+    #[must_use]
+    pub const fn reports(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
 }
 
 /// One photograph in the paired desktop's library, as the wire lists it: what a cell prints and
@@ -1955,6 +1991,12 @@ pub struct UiState {
     pub send_fingerprint: String,
     /// The keep-or-remove toggle (SL-J05) the send section's checkbox holds between frames.
     pub send_remove: bool,
+    /// The Wi-Fi-only choice (SL-J11.6), fed from the host's stored setting and written back when
+    /// the checkbox moves. Off by default: a phone that has never chosen sends on any link.
+    pub send_wifi_only: bool,
+    /// The link the host's platform reported, so the section offers the Wi-Fi-only row only where
+    /// the phone can keep the rule it describes (SL-J11.6).
+    pub send_network: SendNetwork,
 }
 
 impl UiState {
@@ -2160,6 +2202,8 @@ impl UiState {
             send_code: String::new(),
             send_fingerprint: String::new(),
             send_remove: false,
+            send_wifi_only: false,
+            send_network: SendNetwork::Unknown,
             sharpness_percentile: sharpness::DEFAULT_PERCENTILE,
             sharpness_review: None,
             places_zoom: places::DEFAULT_ZOOM,
@@ -21566,7 +21610,18 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
     } else {
         crate::i18n::fmt("Send the selection ({count})", &[("count", &crate::i18n::count(chosen as u64))])
     };
-    let enabled = send.paired && chosen > 0 && !send.sending;
+    // The Wi-Fi-only choice (SL-J11.6) holds a run at the door: the section says why it is waiting
+    // and the same tap that would send on Wi-Fi starts nothing here. The host repeats the rule on
+    // the action, so a frame painted a moment before the link changed cannot slip a run through.
+    let waits_for_wifi = state.send_wifi_only && state.send_network.metered();
+    if waits_for_wifi {
+        ui.label(
+            RichText::new(tl!("Wi-Fi only is on; this send waits until you are on Wi-Fi"))
+                .size(10.5)
+                .color(t.text_faint),
+        );
+    }
+    let enabled = send.paired && chosen > 0 && !send.sending && !waits_for_wifi;
     let send_button = ui.add_enabled(enabled, Button::new(RichText::new(label).size(12.0)));
     let send_button = if !send.paired {
         send_button.on_hover_text(tl!("Pair with the desktop first"))
@@ -21574,6 +21629,8 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
         send_button.on_hover_text(tl!("Choose photographs to send first"))
     } else if send.sending {
         send_button.on_hover_text(tl!("A run is already in flight; stop it before queuing another"))
+    } else if waits_for_wifi {
+        send_button.on_hover_text(tl!("Wi-Fi only is on; this send waits until you are on Wi-Fi"))
     } else {
         send_button.on_hover_text(tl!("Sends over the resumable upload, one photograph at a time"))
     };
@@ -21588,6 +21645,16 @@ fn send_section(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<
         .size(10.5)
             .color(t.text_faint),
     );
+    // Only where the platform answers: a row on a host that cannot report the link would promise
+    // a rule nothing enforces (SL-J11.6).
+    if state.send_network.reports()
+        && ui
+            .checkbox(&mut state.send_wifi_only, tl!("Wi-Fi only"))
+            .on_hover_text(tl!("Sends only while this phone is on Wi-Fi"))
+            .changed()
+    {
+        actions.push(Action::SetSendWifiOnly(state.send_wifi_only));
+    }
     ui.add_space(8.0);
 }
 
@@ -35925,6 +35992,73 @@ mod tests {
         state.send.waiting = None;
     }
 
+    /// The Wi-Fi-only choice a phone keeps (SL-J11.6): a reported mobile link says why the send
+    /// waits, and the button starts nothing; on Wi-Fi the same tap sends. The checkbox hands the
+    /// host the choice, and a platform that cannot report its link is offered no row at all.
+    fn a_wifi_only_send_waits_for_wifi(
+        state: &mut UiState,
+        actions: &std::cell::RefCell<Vec<Action>>,
+        frame: &dyn Fn(&mut UiState) -> egui::FullOutput,
+        tap: &dyn Fn(&mut UiState, egui::Pos2),
+    ) {
+        state.send.last = None;
+        state.send = SendSurface {
+            paired: true,
+            host: "192.168.1.10".into(),
+            port: 52_114,
+            ..SendSurface::default()
+        };
+        state.selection.select_many(&[PhotoId(1), PhotoId(2)]);
+        state.send_network = SendNetwork::Cellular;
+        state.send_wifi_only = true;
+        let output = frame(state);
+        assert!(
+            painted_at(&output.shapes, "Wi-Fi only").is_some(),
+            "a platform that reports the link offers the choice"
+        );
+        assert!(
+            painted_at(&output.shapes, "Wi-Fi only is on; this send waits until you are on Wi-Fi").is_some(),
+            "a metered link says why the send is waiting"
+        );
+        actions.borrow_mut().clear();
+        let at = painted_at(&output.shapes, "Send the selection (2)").expect("the Send button is painted");
+        tap(state, at.center());
+        assert!(
+            !actions.borrow().iter().any(|a| matches!(a, Action::SendToDesktop(..))),
+            "a metered link starts no run"
+        );
+
+        // Back on Wi-Fi the note goes and the same tap sends; the checkbox hands the host the
+        // choice so the next launch holds the rule before any frame.
+        state.send_network = SendNetwork::Wifi;
+        let output = frame(state);
+        assert!(
+            painted_at(&output.shapes, "Wi-Fi only is on; this send waits until you are on Wi-Fi").is_none(),
+            "on Wi-Fi the wait is over"
+        );
+        actions.borrow_mut().clear();
+        let at = painted_at(&output.shapes, "Send the selection (2)").expect("the Send button is painted");
+        tap(state, at.center());
+        assert!(
+            actions.borrow().iter().any(|a| matches!(a, Action::SendToDesktop(..))),
+            "back on Wi-Fi the run starts"
+        );
+        actions.borrow_mut().clear();
+        let at = painted_at(&output.shapes, "Wi-Fi only").expect("the choice is painted");
+        tap(state, at.center());
+        assert!(
+            actions.borrow().iter().any(|a| matches!(a, Action::SetSendWifiOnly(false))),
+            "the checkbox hands the host the choice"
+        );
+        assert!(!state.send_wifi_only, "and the shell holds the new answer");
+        state.send_network = SendNetwork::Unknown;
+        let output = frame(state);
+        assert!(
+            painted_at(&output.shapes, "Wi-Fi only").is_none(),
+            "a platform that cannot report the link offers no rule it cannot keep"
+        );
+    }
+
     /// Where a painted string sits, so a test can put the pointer on it.
     fn painted_at(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<Rect> {
         fn walk(shape: &egui::Shape, needle: &str, found: &mut Option<Rect>) {
@@ -42982,8 +43116,16 @@ mod tests {
             text_rect(&output, "Sent 4 photos").is_some(),
             "the finished run's own sentence is painted"
         );
-    }
 
+        // Wi-Fi only (SL-J11.6): the option is offered where the platform reports the link, and a
+        // metered link starts no run until the phone is back on Wi-Fi.
+        a_wifi_only_send_waits_for_wifi(
+            &mut state,
+            &actions_cell,
+            &|state: &mut UiState| frame(state, egui::RawInput::default()),
+            &|state: &mut UiState, at: egui::Pos2| tap(state, at),
+        );
+    }
     /// Every word a widget paints is a catalogue row or a named exception (SL-L07).
     ///
     /// The row's earlier slices route one family at a time and the catalogue audit in `i18n.rs`

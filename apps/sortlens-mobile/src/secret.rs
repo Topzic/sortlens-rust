@@ -339,6 +339,7 @@ mod tests {
                 token: TOKEN.into(),
                 device: "phone".into(),
                 tls: String::new(),
+                wifi_only: false,
             };
         });
         store.flush().expect("the settings file is writable");
@@ -367,6 +368,7 @@ mod tests {
                 token: TOKEN.into(),
                 device: "phone".into(),
                 tls: PIN.into(),
+                wifi_only: false,
             };
         });
         store.flush().expect("the settings file is writable");
@@ -394,6 +396,7 @@ mod tests {
                 token: TOKEN.into(),
                 device: "phone".into(),
                 tls: String::new(),
+                wifi_only: false,
             };
         });
         store.flush().expect("the settings file is writable");
@@ -420,6 +423,7 @@ mod tests {
                 token: TOKEN.into(),
                 device: "phone".into(),
                 tls: PIN.into(),
+                wifi_only: false,
             };
         });
         store.flush().expect("the settings file is writable");

@@ -867,6 +867,9 @@
 	Nothing has been deleted yet.	Chưa có gì bị xóa.
 	Applying a cull batch lists it here so you can put it back.	Áp dụng một lô tuyển chọn sẽ liệt kê nó ở đây để bạn có thể đưa trở lại.
 	Forget	Quên bản ghi
+	Wi-Fi only	Chỉ Wi-Fi
+	Sends only while this phone is on Wi-Fi	Chỉ gửi khi điện thoại này dùng Wi-Fi
+	Wi-Fi only is on; this send waits until you are on Wi-Fi	Đang bật chỉ Wi-Fi; lần gửi này chờ đến khi bạn dùng Wi-Fi
 	Drop the restore record; the files stay where they are	Chỉ bỏ bản ghi khôi phục; các tệp vẫn ở nguyên chỗ.
 	Restore	Khôi phục
 	Empty bin…	Làm trống thùng…

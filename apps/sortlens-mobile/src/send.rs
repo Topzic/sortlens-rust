@@ -2265,6 +2265,7 @@ mod tests {
                 token: "tok-1".into(),
                 device: "Ian's phone".into(),
                 tls: String::new(),
+                wifi_only: false,
             };
         });
         store.flush().expect("the settings file is writable");
