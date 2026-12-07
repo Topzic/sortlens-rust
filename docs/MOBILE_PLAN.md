@@ -3638,7 +3638,8 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
+**Status:** every phase of this loop is built and ticked, `SL-J11.6`–`SL-J11.9` through
+`SL-J11.8`'s Android Keystore bridge. Phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
 2026-12-04, phase 2's model, settings and host manager are done — the shell opens the catalog the
 active source names at launch, and a swap opens the target before adopting it without writing the
 catalog it leaves — and phase 3 is complete (2026-12-07): first run asks where the photos are,
@@ -5614,9 +5615,36 @@ clippy -p xtask --all-targets -- -D warnings` exit 0; `cargo test -p xtask the_s
 record, on another loop's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`,
 102 passed against 1 failed), and its docs step also reads that loop's untracked
 `docs/SL-J12_MEDIA_PERF.md`. No `SL-J11.x` row moves: SL-J11.8 stays open for the Keystore bridge.
-**Next:**
-SL-J11.8's Android Keystore bridge, still without a device to verify it; the sources loop's other
-phases are done.
+**Progress (2026-12-07, Android seals its pairing away behind the AndroidKeyStore).** SL-J11.8's last
+rung, the Android Keystore bridge the honest note in `docs/REMOTE.md` was waiting on. It is a Rust
+vault, not a Java one: `apps/sortlens-mobile/src/sealed.rs` is `SealedVault<S: Sealer>` — one small
+JSON map sealed whole into `secrets.sealed` (`0600`, beside the catalogue) as
+`v1:<iv hex>:<ciphertext hex>` — and `KeystoreSealer` is the one `Sealer`: it reaches
+`java.security.KeyStore` (`AndroidKeyStore`, the key under `sortlens.secrets.v1`, AES-256-GCM, no
+padding, no user-auth prompt) and `javax.crypto.Cipher` through the `jni` 0.22 that
+`android-activity` already links, so there is one VM singleton and no new `unsafe` door in this
+crate; every call answers `None` where no VM runs or the framework raises, and the raised exception
+is cleared before the thread is used again. Three rules make it safe to ship without a device: the
+document is versioned and refused rather than guessed at when it is another version or damaged; the
+plaintext file an earlier build wrote is still read, and the first read of a key seals it and then
+deletes the plaintext copy, so an upgrade does not strand a pairing; and a key store that refuses
+the seal leaves the secret in that owner-only file instead of losing it, which is the one case
+`docs/REMOTE.md` still names. `secret::open` returns the sealed vault on Android and the Keychain
+on iOS; `write_private` is the crate's one owner-only writer. Files:
+`apps/sortlens-mobile/src/{sealed,secret,lib}.rs`, `apps/sortlens-mobile/Cargo.toml` (and its lock
+row), `docs/REMOTE.md`, `README.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`, this note; no string, so no
+catalogue row. Fail-then-pass: `cargo test -p sortlens-mobile sealed` was red on the first draft
+(`E0432` unresolved `jni` with no dependency, then `E0277` on `cast_local` of a returned
+`JObject`) before `JByteArray::cast_local` and the upcasting `From` impls made the six pass.
+Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile --all-targets --
+-D warnings` exit 0; `cargo test -p sortlens-mobile sealed` 6 passed; `cargo xtask snapshot` and
+`cargo xtask docs` recorded in `CHECKPOINT.md`; `cargo xtask ci` stopped on another loop's
+uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`, 102 passed, 1 failed),
+none of it in this commit. Not run: `cargo xtask mobile` — this Mac has no Android NDK, so the
+framework calls themselves (key generation, `Cipher` init, GCM) stay **unverified on a device**, and
+`cargo xtask screenshots` (no scene configures a secret). Nothing reads the picture, so no screenshot
+scene can prove it. **Next:** SL-J11.8 is ticked; the sources loop's phases are done except the
+device walk that would exercise the Keystore on real hardware.
 
 ## Next slice and execution rules
 

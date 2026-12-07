@@ -27,6 +27,7 @@ pub mod photos_cache;
 pub mod photos_page;
 pub mod places;
 pub mod prefs;
+pub mod sealed;
 pub mod secret;
 pub mod send;
 pub mod share;

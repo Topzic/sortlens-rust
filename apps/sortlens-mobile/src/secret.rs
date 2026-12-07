@@ -4,9 +4,9 @@
 //! AuthContext.tsx`: `TOKEN_KEY = 'sortlens_auth_token'`, written on login and deleted on logout
 //! and on a 401), which is the iOS Keychain and, on Android, its Keystore-backed store. This
 //! phone build used to write the same secret into the settings document, where any reader of the
-//! app's container could take it. The token now lives behind [`Vault`]: the Keychain on iOS, and a
-//! 0600 file beside the catalogue on a host whose bridge has not landed yet (Android's Keystore
-//! bridge is its own M8 slice).
+//! app's container could take it. The token now lives behind [`Vault`]: the Keychain on iOS, an
+//! AndroidKeyStore-sealed document on Android ([`crate::sealed`]), and a 0600 file beside the
+//! catalogue only where a seal is refused or on a host with no key store at all.
 //!
 //! The address and the device name are not secrets; they stay in `config.toml`. The token is read
 //! by the link that sends, and [`adopt`] moves a token an older build left in the file and clears
@@ -50,7 +50,17 @@ pub fn open(_data_dir: &Path) -> Box<dyn Vault> {
     {
         Box::new(Keychain)
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        // The token and the pinned fingerprint are one sealed document under a hardware-backed
+        // key; the old 0600 file is still read and drained for a pairing the previous build made.
+        Box::new(crate::sealed::SealedVault::new(
+            _data_dir.join(crate::sealed::SEALED_FILE),
+            crate::sealed::KeystoreSealer,
+            FileVault::new(_data_dir.join(VAULT_FILE)),
+        ))
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         Box::new(FileVault::new(_data_dir.join(VAULT_FILE)))
     }
@@ -126,7 +136,7 @@ fn scrub_rollback(store: &SettingsStore<PhonePrefs>) -> bool {
 /// Both writers here (the vault's fallback file and the settings rollback copy) hold material that
 /// must not be readable by anyone else, so the temporary is created `0600` on Unix and renamed
 /// over the target, which leaves neither a half-written file nor a looser one.
-fn write_private(path: &Path, bytes: &[u8]) -> bool {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };

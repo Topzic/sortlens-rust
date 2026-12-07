@@ -37,8 +37,13 @@ serde = { workspace = true }
 # The one-file backup format (`backup`) is the catalog crate's, so the phone writes the archive
 # the desktop's `Engine::export_backup` writes rather than a second format of its own.
 sortlens-catalog = { workspace = true }
-# The paired token's fallback vault is one small JSON map (`secret`); the real store is the Keychain.
+# The paired token's fallback vault is one small JSON map (`secret`); the real store is the Keychain
+# on iOS and a Keystore-sealed document on Android.
 serde_json = { workspace = true }
+# Android's Keystore is reached through the framework's own Java classes (SL-J11.8); this is the
+# same jni version android-activity links, so there is one VM singleton rather than two. On a host
+# with no VM the sealer answers nothing and the vault keeps its owner-only file.
+jni = "0.22"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # VoiceOver: eframe's `accesskit` feature builds the AccessKit adapter for the window, and its iOS

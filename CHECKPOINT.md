@@ -1,5 +1,32 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fifty-eighth) — Android seals the pairing behind the AndroidKeyStore
+
+- **Slice.** SL-J11.8's last rung, the Android Keystore bridge: the paired bearer token and the
+  pinned certificate no longer sit in the clear in `secrets.json`. `apps/sortlens-mobile/src/sealed.rs`
+  seals them together into one `0600` document beside the catalogue (`secrets.sealed`) under an
+  AES-256-GCM key the AndroidKeyStore makes and never hands out. It is a Rust vault, not a Java one:
+  `SealedVault<S: Sealer>` and `KeystoreSealer` reach `java.security.KeyStore` and
+  `javax.crypto.Cipher` through the `jni` 0.22 `android-activity` already links, so one VM singleton and
+  no new `unsafe` door. The document is versioned (`v1:<iv>:<ciphertext>`) and refused rather than
+  guessed at; the old plaintext file is still read and drained key by key, so an upgrade keeps its
+  pairing; and a key store that refuses the work leaves the secret in that owner-only file instead of
+  losing it. `secret::open` returns the sealed vault on Android, the Keychain on iOS.
+- **Fail-then-pass.** `cargo test -p sortlens-mobile sealed` was red on the first draft (`E0432`
+  unresolved `jni`, then `E0277` casting a returned `JObject` to `JByteArray`) and green after
+  `JByteArray::cast_local` and the `From` upcasts: six tests — round trip with no plaintext on disk,
+  migration, a refused seal, forgetting both copies, a foreign-version or damaged envelope, and
+  `the_keystore_sealer_answers_nothing_where_no_jvm_runs`.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile --all-targets -- -D
+  warnings` exit 0; `cargo test -p sortlens-mobile sealed` 6 passed; `cargo xtask snapshot` 5 passed;
+  `cargo xtask docs` 1 problem, the other loop's untracked `docs/SL-J12_MEDIA_PERF.md`. `cargo xtask
+  ci` stopped on the working tree's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a
+  _launch`, 102 passed, 1 failed), another loop's file and not in this commit; every other step passed,
+  `cargo test --workspace -- --skip ios::tests::a_stopped_app_is_not_a_launch` included (exit 0). Not
+  run: `cargo xtask
+  mobile` (no Android NDK), so the framework calls stay unverified on a device.
+- **Next.** The sources loop's phases are all ticked; only an on-device walk would exercise the
+  Keystore on real hardware.
 ## 2026-12-07 (two-hundred-and-fifty-seventh) — main's phone frame is repainted by the run that failed on it
 
 - **Slice.** `a71456d` put the amber filter button in the canvas header; the committed

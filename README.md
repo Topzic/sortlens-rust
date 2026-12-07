@@ -172,9 +172,11 @@ thumbnails, the shipped coastline and the tile-folder map have already shipped.
   and every phase the contract names is built: onboarding's source question, Settings' switch and
   the chip, the mirror's sync and reads, the wire's writes and staged cull, the upload's dedupe,
   and the merged timeline behind the owner's opt-in (`Open both libraries` lists both libraries once
-  by content key, with the badge of the one each row is shown from). Still open: Android's Keystore
-  bridge, which waits on an Android host project this tree generates but has no device here to
-  verify — the token stays in a `0600` file there, as `docs/REMOTE.md` says.
+  by content key, with the badge of the one each row is shown from). Android now seals the token
+  and the pinned fingerprint under an AndroidKeyStore key into a `0600` document rather than the
+  plaintext file (an older build's file is drained on first read, and a key store that refuses the
+  work falls back to it); the framework calls still need an Android device, which this tree has
+  none of, as `docs/REMOTE.md` says.
 - **`craft-ipc`.** Declared and unused. Nothing in the app consumes it yet.
 - **Scale benches.** 100k scroll time, RSS and GPU frame time are listed in `docs/PERF.md` as
   unmeasured on this machine.

@@ -4331,8 +4331,20 @@ the on-device Files/Documents round trip remains open.
       `xtask`'s `the_manifest_filters_the_pairing_link_scheme`, `the_launcher_starts_the_native_task
       _and_the_trampoline_is_no_launcher_entry` and `the_java_the_manifest_names_calls_the_rust_door`.
       Landed 2026-12-07.
-    - [ ] Still open in this row: Android's Keystore bridge (the honest note above stands until that
-      host project exists; the manifest this rung generates is what it will be built into).
+    - [x] Android's Keystore bridge **landed 2026-12-07:** `apps/sortlens-mobile/src/sealed.rs`
+      seals the token and the pinned fingerprint into one `v1:<iv>:<ciphertext>` document
+      (`secrets.sealed`, owner-only) under an AES-256-GCM key the AndroidKeyStore makes and never
+      hands out — `java.security.KeyStore`/`javax.crypto.Cipher` are called through the `jni`
+      version `android-activity` already links, so there is one Java VM and no new unsafe door.
+      The old plaintext file is still read and drained key by key, and a key store that refuses
+      the work leaves the pairing in that file instead of losing it. Proven by
+      `a_sealed_vault_round_trips_and_stores_no_plaintext`,
+      `a_token_the_old_file_holds_moves_into_the_sealed_copy_on_its_first_read`,
+      `a_refused_seal_keeps_the_pairing_in_the_private_file`,
+      `forgetting_removes_the_key_from_both_copies`,
+      `an_envelope_from_another_version_or_a_damaged_one_is_refused` and
+      `the_keystore_sealer_answers_nothing_where_no_jvm_runs`. The framework calls themselves are
+      still **unverified on a device**: this machine has no NDK and no Android device.
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a

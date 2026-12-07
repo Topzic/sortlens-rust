@@ -127,9 +127,13 @@ mirror and the pairing.
 
 - No public access, no port-forwarding and no public relay. The server is for your own network,
   and the port must never be forwarded from a router to the Internet.
-- Android keeps its token in a `0600` file beside its catalogue rather than in the Android
-  Keystore. That parity is owed (M8 in `docs/MOBILE_PLAN.md`); until it lands, treat the phone
-  as holding a bearer token in its private app storage.
+- Android keeps its token and the pinned fingerprint sealed together into one `0600` document
+  beside its catalogue (`secrets.sealed`), under an AES-256-GCM key the AndroidKeyStore makes and
+  never hands out; the plaintext file an earlier build wrote is read once and drained. Where a
+  phone's key store refuses to make the key it keeps its token in a `0600` file beside its
+  catalogue instead of losing the pairing, and only then is the token readable by anything that
+  can read the app's storage. The framework calls are not yet exercised on a device (this
+  project has no Android device).
 - Both libraries configured does not mean one merged timeline by default; each keeps its own
   identity and cache, one is active at a time, and the merged view is an owner opt-in.
 

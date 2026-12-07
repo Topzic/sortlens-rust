@@ -6911,6 +6911,7 @@ dependencies = [
  "craft-settings",
  "eframe",
  "egui",
+ "jni",
  "serde",
  "serde_json",
  "sortlens-catalog",
