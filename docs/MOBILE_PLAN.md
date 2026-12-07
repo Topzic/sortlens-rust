@@ -3641,10 +3641,9 @@ this doc and `docs/ROADMAP.md`.
 **Status:** phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
 2026-12-04, phase 2's model, settings and host manager are done — the shell opens the catalog the
 active source names at launch, and a swap opens the target before adopting it without writing the
-catalog it leaves — and phase 3's code is complete: first run asks where the photos are, Settings and
-the chip switch, and the connect flow pairs. Phase 3 is not ticked because its screenshot baseline
-still has no frame from this Mac (the gap was this Mac's `⌘` against frames painted on Linux's
-keyboard; the harness now pins the reference platform, and 26 of 31 scenes match here). Phase 4's read path landed
+catalog it leaves — and phase 3 is complete (2026-12-07): first run asks where the photos are,
+Settings and the chip switch, and the connect flow pairs; its last named item, the question's own
+frame in both committed sets, landed. Phase 4's read path landed
 2026-12-05: a launch or a switch fills `Server/Library` from the paired snapshot, the copy is dated by
 its own file, the computer's cells and the viewer read the wire and are kept in `Server/Cache/thumbs`
 within a byte budget, the launch after that reads the kept files back instead of asking again, and a
@@ -5307,6 +5306,39 @@ Files: `crates/ui/src/{fonts,keymap,shell}.rs`, `crates/ui/tests/screenshots.rs`
 `docs/ROADMAP.md` and `CHECKPOINT.md`.
 Next: paint the first-run question's own scene into both committed sets (a red CI run hands over the
 `lavapipe` frame), then tick SL-J11.3; the row's code is complete.
+
+**Progress (2026-12-07, the first run's question is a frame).** SL-J11.3's last named item, the first-run
+question's own baseline. `the_source_question_paints_a_first_run_in_both_themes` paints it at 390×780 in
+both committed themes: the question stands the shell down, so the frame is one page — the three setups,
+the computer's closed row with `Connect your computer`, and `Set up later`. Red first, exactly as the
+harness reports a scene that has no frame yet (`phone-source-question-charcoal: Missing snapshot`, and
+the same for paper), green once the baselines exist.
+The `lavapipe` set cannot be painted on this Mac, and `ci.yml` paints that set only on a pull request or
+a push to `main`, which is why this scene waited: a branch gets no paint, and a push to `main` with one
+set is red on the other. This tick adds `.github/workflows/screenshot-set.yml` — the same screenshots
+job on `workflow_dispatch`, the same runner, packages and set — whose artifact is adopted with `cargo
+xtask screenshots --adopt .ci-shots`. Its first dispatch uploaded the frames it had *matched* and none of
+the ones it had painted, because a scene's frame is written beside its baseline at the top of
+`lavapipe/` and the glob named only the nested folder; it now names both, and the frames of both themes
+arrived. The second dispatch's artifact unpacked each frame beside its AppleDouble twin (`._name.png`),
+and the adopt copied those too, so `adopted_baseline` now skips any name that starts with a dot — a test
+holds it. With that, the scene lands in both sets in one commit and the next one added here does not have
+to wait for a red `main` to be painted.
+Files: `crates/ui/tests/screenshots.rs`, the four frames under `crates/ui/tests/snapshots/` and
+`lavapipe/`, `.github/workflows/screenshot-set.yml`, `xtask/src/main.rs`, `Cargo.lock` (the `deny`
+gate's advisory `RUSTSEC-2026-0649` wants `serde_json >= 1.0.157`; the lock moves 1.0.154 → 1.0.157,
+no manifest changes), `docs/ROADMAP.md`, `CHECKPOINT.md` and this section.
+Gates: `cargo fmt --all -- --check` clean; `cargo xtask layers`, `cargo xtask workflows` and `cargo xtask
+snapshot` (five published outputs unchanged) ok; the scene's own test green under `--all-features`, as
+is `every_scene_is_painted_in_both_committed_sets`; `cargo-deny check` green (advisories, bans,
+licenses, sources) with the bumped lock — `xtask deny` here cannot load its own advisory database,
+because every checkout on this exFAT volume unpacks AppleDouble twins the parser rejects, so the gate
+ran against a clean `CARGO_HOME` instead. `cargo test -p xtask` (the two adopt tests among them) green.
+Not run: `cargo xtask mobile` (no phone crate changed) and the Android target (no NDK). `cargo xtask
+screenshots` and `cargo xtask ci` are red here on the co-working slice's uncommitted paint and tests
+(`phone-*`, `settings-*`, `places-*` and three `shell::tests`), not on this row. **Next:** SL-J11.7's
+merged timeline behind its own opt-in, the phase list's last open item; SL-J11.8's Android rungs stay
+blocked (no NDK and no Android project in this tree).
 
 ## Next slice and execution rules
 

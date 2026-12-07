@@ -4096,7 +4096,7 @@ the on-device Files/Documents round trip remains open.
     a swap opens the target before adopting it and never writes the catalog it leaves, a refused open
     changes nothing, and the host routes every shell read and write through it; six tests, red then
     green. The switcher is SL-J11.3 and the mirror driver SL-J11.4.
-  - [ ] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
+  - [x] SL-J11.3 Onboarding and switcher: where-are-your-photos on first run with `Set up later` falling
     back to Phone, the connect flow (discover, fingerprint, code, test, done), Settings → Library source
     and a source chip with connection state; all six catalogues, safe areas, one accessible element per
     control, screenshots, desktop layout unchanged. **Part landed 2026-12-04:** the phone's Settings opens
@@ -4124,7 +4124,11 @@ the on-device Files/Documents round trip remains open.
     were painted on CI's Linux keyboard and this Mac spelled its own `⌘K`, so the keymap now pins the
     reference platform and the harness's installed stack (not the build's) decides the glyphs — 26 of 31
     scenes match here where 6 did. The missing piece is the first-run question's own frame in both
-    committed sets. Next: SL-J11.9's verification sweep.
+    committed sets. **Landed 2026-12-07:** `the_source_question_paints_a_first_run_in_both_themes`
+    paints the question at 390x780 in both committed themes and both sets hold the frame, painted through
+    the new `.github/workflows/screenshot-set.yml` (`workflow_dispatch` runs `ci.yml`'s screenshots job
+    and hands the `lavapipe` frames back for `--adopt`), so a scene enters both sets in one commit. The
+    row is complete; next is SL-J11.7's merged timeline behind its own opt-in.
   - [x] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
     **Part landed 2026-12-05:** the trigger and driver — a launch, a switch to the computer's source and

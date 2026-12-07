@@ -13301,6 +13301,43 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   open phases are SL-J11.3's screenshot baseline (renderer gap here) and SL-J11.8's Android rungs (no NDK
   and no JNI layer).
 
+## 2026-12-07 (two-hundred-and-fiftieth) — the first run's question is a frame, and a set can be painted on demand
+
+- **Slice.** SL-J11.3's last named item: the first-run source question had tests and no baseline.
+  `the_source_question_paints_a_first_run_in_both_themes` paints it at 390×780 in both committed themes;
+  the question stands the shell down, so the frame is one page on the empty window every build starts
+  with — the three setups, the computer's closed row with `Connect your computer`, and `Set up later`.
+  The second half is why it waited: the `lavapipe` set is painted only by CI's software Vulkan, and
+  `ci.yml` paints it on a pull request or a push to `main`, so a scene added here reached CI with one set
+  and failed on the other. `.github/workflows/screenshot-set.yml` is that screenshots job on
+  `workflow_dispatch` — same runner, packages and set — and uploads the frames it painted, so
+  `cargo xtask screenshots --adopt .ci-shots` copies them in and a scene lands in both sets in one
+  commit with the trunk never red between them. That workflow took two rungs of its own: its first
+  upload glob named only the nested folder and handed over 49 baselines that had *matched* while both
+  painted frames went unuploaded, and the second artifact unpacked each frame beside its AppleDouble
+  twin (`._name.png`), which `--adopt` then copied, so `adopted_baseline` now skips a name that starts
+  with a dot. The `deny` gate's advisory `RUSTSEC-2026-0649` (RawValue from a Map skips JSON
+  validation) moved the lock's `serde_json` 1.0.154 → 1.0.157; no manifest changed.
+- **Fail-then-pass.** Red first: the scene was added before its baselines and the run failed with
+  `phone-source-question-charcoal: Missing snapshot` and the same for paper (2 of 2 scenes did not
+  match); CI's own dispatch said the same at `e65e5ec` before its frames arrived. Green once the
+  reference frames and then the adopted `lavapipe` frames existed: the scene's test passes under
+  `--all-features` and the harness's `every_scene_is_painted_in_both_committed_sets` compares 51 frames
+  of each set. The dot rule's own case (`._x.new.png` is no paint) fails without it.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo xtask layers`, `cargo xtask workflows` and `cargo
+  xtask snapshot` (five published outputs unchanged) ok; `cargo test -p xtask` green; `cargo-deny check`
+  green (advisories, bans, licenses, sources) — run against a clean `CARGO_HOME`, because `xtask deny`
+  cannot load its database on this exFAT volume, where every checkout unpacks AppleDouble twins the
+  parser rejects. Red and reported: `cargo xtask screenshots` here (5 scenes of the co-working slice's
+  uncommitted paint — `a_phone_sidebar_takes_the_screen`, `a_phone_window_opens_on_the_grid`,
+  `a_short_window_scrolls_the_settings_dialog_in_both_themes`, `places_*`, `settings-sync-*`) and
+  `cargo xtask ci` (three `shell::tests` of that same uncommitted `crates/ui/src/shell.rs`), neither of
+  them this row. Not run: `cargo xtask mobile` (no phone crate changed) and the Android target (no NDK).
+- **Files.** `crates/ui/tests/screenshots.rs`, `crates/ui/tests/snapshots/phone-source-question-*.png`,
+  the same two frames under `lavapipe/`, `.github/workflows/screenshot-set.yml`, `xtask/src/main.rs`,
+  `Cargo.lock`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.7's merged timeline behind its own opt-in, the phase list's last open item; SL-J11.8's
+  Android rungs stay blocked (no NDK and no Android project in this tree).
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
