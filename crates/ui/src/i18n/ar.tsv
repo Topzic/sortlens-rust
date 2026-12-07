@@ -1340,9 +1340,7 @@
 	Set up later	الإعداد لاحقًا
 	{library} · {state}	{library} · {state}
 	{source} · {state}	{source} · {state}
-	not paired	غير مقترن
 	not checked yet	لم يُفحص بعد
-	reachable	يمكن الوصول إليه
 	away	غير متاح
 	away · trying again in {n} s	غير متاح · إعادة المحاولة بعد {n} ثانية
 	The computer is away; trying again in {n} s	الحاسوب غير متاح؛ ستُعاد المحاولة بعد {n} ثانية

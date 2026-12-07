@@ -4942,6 +4942,8 @@ impl PhoneTab {
             Self::View(view) => view_word(view),
             Self::Albums => tl!("Albums"),
             Self::Search => tl!("Search"),
+            // A fifth column leaves room for one short word each, so the bar keeps the words it has
+            // always used for the two libraries rather than the Settings rows' longer pair.
             Self::Source(LibraryChoice::Phone) => tl!("This phone"),
             Self::Source(LibraryChoice::Server | LibraryChoice::Both) => tl!("Desktop"),
         }
@@ -8872,9 +8874,15 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 keyboard(ui, state, engine, actions);
                 return;
             }
-            // No source chip rides above the title (SL-J11.3): the canvas is the grid, and which
-            // library it reads is switched from the phone's bottom bar, whose tab names the other
-            // library (`phone_bar`). Settings names the open library and dates its copy.
+            // The source chip rides above the title (SL-J11.3): a phone reading a computer names which
+            // library is open, and what the phone last knew about reaching it, before it names the view.
+            // It sits on a line of its own — the title's row is already measured to the point where the
+            // count steps aside — and it is a phone's only chip, so every desktop width paints nothing.
+            let chip_up = on_phone(state) && state.library_source.reads_server();
+            library_source_chip(ui, state, t, actions);
+            if chip_up {
+                ui.add_space(4.0);
+            }
             // The view's name and the row of controls share one line, and the controls decide how much
             // room the name has. Laid out as a plain `horizontal`, the right block is handed whatever the
             // left block left over — and when that number ran small the right-to-left row was laid out
@@ -22140,18 +22148,46 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
     }
 }
 
-/// The word for what this launch last learned about the paired computer, for the chip that names
-/// the computer beside the phone's own library: an unpaired phone has no computer to report on, a
-/// paired one has not been asked yet, and the rest say exactly what [`LinkState`] says.
-// Painting the chip from these words is the next slice: no frame calls them yet, and a label
-// nobody paints is the gap SL-J11.4's own entry records, not a second one.
-#[cfg_attr(not(test), allow(dead_code))]
-fn link_state_word(link: LinkState) -> String {
-    match link {
-        LinkState::Unpaired => tl!("not paired").to_owned(),
-        LinkState::Paired => tl!("not checked yet").to_owned(),
-        LinkState::Reachable => tl!("reachable").to_owned(),
-        LinkState::Away => tl!("away").to_owned(),
+/// The phone's source chip (SL-J11.3/SL-J11.4/SL-J11.8): the canvas header names the library that is
+/// open and, when it is the computer's, the last thing the phone learned about reaching it.
+///
+/// Its words are [`source_chip_label`]'s, so the chip, Settings and the tests cannot drift: a
+/// pairing with no answer this launch says `not checked yet`, a refused read says when the next
+/// ask is, and an answer dates the copy. With both libraries configured the chip is the switch to
+/// the other one — the bottom bar carries the same switch ([`phone_bar`]), and both emit one
+/// action rather than moving the library themselves. With only the computer configured it opens
+/// Settings' Library source section, where the setup can change. The phone's own library alone
+/// paints nothing, and every desktop width paints nothing, so no existing layout moves.
+fn library_source_chip(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    if !on_phone(state) || !state.library_source.reads_server() {
+        return;
+    }
+    let active = state.library_source.opened(state.library_active);
+    let label = source_chip_label(active, state.send.link, state.library_synced, state.library_retry);
+    // Both is the only setup with somewhere to switch to; one source's chip is the way to the
+    // Settings section that holds the setup, where a second library is chosen.
+    let other = match active {
+        LibraryChoice::Server => LibraryChoice::Phone,
+        LibraryChoice::Phone | LibraryChoice::Both => LibraryChoice::Server,
+    };
+    let switch = state.library_source == LibraryChoice::Both;
+    let action = if switch {
+        crate::i18n::fmt("Switch to {library}", &[("library", other.word())])
+    } else {
+        tl!("Open Settings").to_owned()
+    };
+    let name = crate::i18n::fmt("Library source: {label}. {action}", &[("label", &label), ("action", &action)]);
+    let response = chip(ui, t, Some(crate::icons::Icon::Library), &label, false);
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, &name, false);
+    if response.on_hover_text(action.as_str()).clicked() {
+        if switch {
+            actions.push(Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: other,
+            });
+        } else {
+            state.settings_open = true;
+        }
     }
 }
 
@@ -22159,18 +22195,22 @@ fn link_state_word(link: LinkState) -> String {
 /// now — a computer that is away, with its next ask when one is scheduled, outranks the copy's age,
 /// because that warning is about this moment. The date is the host's reading of the mirror's own
 /// file, and `None` is a phone that has never synced, which says so rather than inventing a date.
-#[cfg_attr(not(test), allow(dead_code))]
 fn source_chip_label(source: LibraryChoice, link: LinkState, synced: Option<i64>, retry: Option<std::time::Duration>) -> String {
-    let state = match (source, link) {
-        (LibraryChoice::Server, LinkState::Away) => retry.map_or_else(
+    // This phone's own library is not a link: an answer about the computer is an answer about the
+    // *other* library, so a chip naming the phone stops at its name rather than wearing a state
+    // that belongs to something else.
+    if source == LibraryChoice::Phone {
+        return source.word().to_owned();
+    }
+    let state = match link {
+        LinkState::Away => retry.map_or_else(
             || tl!("away").to_owned(),
             |wait| crate::i18n::fmt("away · trying again in {n} s", &[("n", &crate::i18n::count(retry_seconds(wait)))]),
         ),
-        (LibraryChoice::Server, _) => synced.map_or_else(
+        _ => synced.map_or_else(
             || tl!("not checked yet").to_owned(),
             |at| crate::i18n::fmt("synced {age}", &[("age", &age_label(at))]),
         ),
-        _ => link_state_word(link),
     };
     crate::i18n::fmt("{source} · {state}", &[("source", source.word()), ("state", &state)])
 }
@@ -28457,7 +28497,10 @@ mod tests {
             .center();
         let (page, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, entry);
 
-        for word in ["Library", "For You", "Albums", "Desktop"] {
+        // The bar stays up over the desktop's page, and the page is the way in: it opens from
+        // `More` as it always has (a phone paired to a computer switches libraries in Settings and
+        // through the canvas chip), so its row stays behind `More` rather than becoming a column.
+        for word in ["Library", "For You", "Search", "More"] {
             assert!(
                 word_rects(&page, word).iter().any(|rect| rect.center().y >= bar_top),
                 "the desktop's rows are a source of the bar, so its {word:?} tab stays up beside them"
@@ -40591,7 +40634,125 @@ mod tests {
         // reads at the precision someone would say it out loud.
         let synced = source_chip_label(LibraryChoice::Server, LinkState::Reachable, Some(now - 180), None);
         assert_eq!(synced, "My computer · synced 3 min ago");
+
+        // The phone's own library is not a link, so a stale answer about the computer never becomes
+        // a state this phone claims to be in.
+        assert_eq!(
+            source_chip_label(
+                LibraryChoice::Phone,
+                LinkState::Away,
+                Some(now - 180),
+                Some(std::time::Duration::from_secs(9))
+            ),
+            "This phone"
+        );
     }
+
+    /// SL-J11.4's open gap, painted: the canvas header carries the source chip that `source_chip_label`
+    /// words. A phone set to `Both` names the library it is reading and switches to the other; a
+    /// phone whose only library is the computer says how old the copy is, how long until it asks again
+    /// when it is away, and opens Settings, where the setup can change; the phone's own library alone
+    /// paints no chip, and a desktop window never does.
+    #[test]
+    fn the_phones_canvas_header_paints_the_source_chip_and_switches_the_library() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-chip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut actions: Vec<Action> = Vec::new();
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        let phone = vec2(390.0, 780.0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.send.paired = true;
+        state.send.link = LinkState::Reachable;
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+
+        // Both configured, reading this phone: one chip, naming the phone, and the tap opens the
+        // computer without changing the mode.
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "This phone");
+        assert_eq!(chip.len(), 1, "one source chip names the open library: {chip:?}");
+        assert!(
+            chip[0].center().y < phone.y - PHONE_TAB_H,
+            "the chip belongs to the canvas header, above the bar: {chip:?}"
+        );
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Server,
+            }),
+            "the chip holds the switch: {actions:?}"
+        );
+
+        // Reading the computer while it is away: the chip says so and when the next ask is, and the
+        // same tap comes back to this phone.
+        actions.clear();
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Away;
+        state.library_synced = Some(now - 180);
+        state.library_retry = Some(std::time::Duration::from_secs(9));
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "My computer · away · trying again in 9 s");
+        assert_eq!(chip.len(), 1, "the chip names the computer, its state and its next ask: {chip:?}");
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Phone,
+            }),
+            "the same chip switches back: {actions:?}"
+        );
+
+        // The computer answering dates its copy while both libraries are configured.
+        actions.clear();
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Reachable;
+        state.library_retry = None;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "My computer · synced 3 min ago");
+        assert_eq!(chip.len(), 1, "the chip dates the copy it reads: {chip:?}");
+
+        // One configured source is no switch: the chip opens the Settings section that holds the
+        // setup, where the second library is chosen.
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        let chip = word_rects(&painted, "My computer · synced 3 min ago");
+        assert_eq!(chip.len(), 1, "a single computer source keeps its chip: {chip:?}");
+        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(state.settings_open, "the one-source chip opens Settings");
+        assert!(actions.is_empty(), "nothing changed the library by itself: {actions:?}");
+        state.settings_open = false;
+
+        // This phone alone is not a choice to show, and a desktop window has no second library.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            word_rects(&painted, "This phone").is_empty(),
+            "a phone-only setup paints no source chip"
+        );
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Server;
+        state.send.link = LinkState::Reachable;
+        state.safe_bottom = 0.0;
+        let desktop = paint_shell(&ctx, vec2(1280.0, 800.0), &mut state, &mut engine, &mut thumbs, &mut actions);
+        assert!(
+            word_rects(&desktop, "My computer · synced 3 min ago").is_empty(),
+            "a desktop window paints no source chip"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// SL-J11.4's last-synced line in Settings: the note under the source rows dates the computer's
     /// copy once the phone has one, and keeps the sentence about an empty copy until then. The date is
     /// the host's reading of the mirror's own file, so Settings never claims a sync the phone has not

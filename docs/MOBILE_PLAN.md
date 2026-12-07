@@ -5516,6 +5516,34 @@ the_source_` (4 passed); `cargo test -p sortlens-mobile --lib` (206 passed); `ca
 xtask snapshot` recorded there. Not run: `cargo xtask screenshots` (no committed scene paints the chip) and
 `cargo xtask mobile` (this Mac has no Android NDK). **Next:** paint the header chip its label describes,
 then SL-J11.8's Android intent filter and Keystore bridge, still blocked on an Android host project.
+**Progress (2026-12-07, the canvas header paints the chip its label describes).** SL-J11.4's open gap,
+closed. The source chip existed until the previous tick's shell read-back deleted it along with its call
+site; this tick paints it again, driven by the label the reconnect work built. `library_source_chip` sits on
+a line of its own above the canvas title and only on a phone (`on_phone`: narrow and a reported bottom
+inset) whose mode reads the computer (`reads_server`), so a phone-only setup and every desktop width paint
+nothing and no existing frame moves. Its words are `source_chip_label`'s: `My computer · synced 3 min ago`
+once the mirror has been written, `My computer · away · trying again in 9 s` while a refused read waits,
+`not checked yet` before the first sync, and `This phone` alone while `Both` reads the phone's own library —
+the phone is not a link, so a state word there was the computer's answer about a *different* library (the
+first painted frame said `This phone · reachable`, found by the probe and pinned in
+`the_source_chip_dates_the_computers_copy`). With `Both` the chip is the switch to the other library — one
+`SetLibrarySource { mode: Both, active: other }`, the same action the bottom bar's source tab emits, so the
+frame never moves a library itself — and with only the computer configured it opens Settings' Library source
+section. It is one accessible `Button` whose name is `Library source: {label}. {action}`. `link_state_word`
+and the two rows only it used (`reachable`, `not paired`) are gone: no frame can say them any more, and a
+catalogue row nothing paints is a claim about the interface that is not true. No string is new, so the six
+catalogues lose two rows each and gain none. Fail-then-pass:
+`shell::tests::the_phones_canvas_header_paints_the_source_chip_and_switches_the_library` was red with the
+call site removed (`one source chip names the open library: []`) and is green after it; the phone-label
+assertion in `the_source_chip_dates_the_computers_copy` was red on `This phone · away` before the label
+learned that the phone's own library has no state. Files: `crates/ui/src/shell.rs`, the six
+`crates/ui/src/i18n/*.tsv` catalogues (two dead rows removed each), this section and `docs/ROADMAP.md`.
+Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings`;
+`cargo test -p sortlens-ui source_chip` (3 passed, red then green); `cargo xtask ci` and `cargo xtask
+snapshot`. Not run: `cargo xtask screenshots` (no committed scene configures the computer's library, so no
+scene paints the chip; this Mac's renderer gap also stands) and `cargo xtask mobile` (no phone-facing crate
+changed, and this Mac has no Android NDK). **Next:** SL-J11.8's Android intent filter and Keystore bridge,
+still blocked on an Android host project; the sources loop's other phases are done.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

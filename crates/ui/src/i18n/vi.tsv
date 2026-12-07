@@ -1339,9 +1339,7 @@
 	Set up later	Thiết lập sau
 	{library} · {state}	{library} · {state}
 	{source} · {state}	{source} · {state}
-	not paired	chưa ghép nối
 	not checked yet	chưa kiểm tra
-	reachable	có phản hồi
 	away	không phản hồi
 	away · trying again in {n} s	không phản hồi · thử lại sau {n} giây
 	The computer is away; trying again in {n} s	Máy tính không phản hồi; sẽ thử lại sau {n} giây

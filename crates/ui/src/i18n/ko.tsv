@@ -1339,9 +1339,7 @@
 	Set up later	나중에 설정
 	{library} · {state}	{library} · {state}
 	{source} · {state}	{source} · {state}
-	not paired	페어링 안 됨
 	not checked yet	아직 확인 안 됨
-	reachable	응답 있음
 	away	응답 없음
 	away · trying again in {n} s	응답 없음 · {n}초 후 다시 시도
 	The computer is away; trying again in {n} s	컴퓨터가 응답하지 않습니다. {n}초 후 다시 시도합니다

@@ -13542,6 +13542,43 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11.7's surface and source badge wait on the owner's opt-in; SL-J11.8's Android intent filter
   and Keystore bridge wait on an Android host project and an NDK.
 
+## 2026-12-07 (two-hundred-and-fifty-sixth) — the canvas header paints the source chip
+
+- **Slice.** SL-J11.4's open gap, closed. The read-back of the reconnect tick found that `library_source_chip`
+  was not merely unpainted: the previous commit's shell rewrite had deleted it with its call site, so the
+  canvas header had lost the chip SL-J11.3 shipped. This tick paints it again from the label the reconnect
+  work built: `library_source_chip` sits on a line of its own above the canvas title, and only `on_phone` in a
+  mode that `reads_server`, so a phone-only setup and every desktop width paint nothing. Its words are
+  `source_chip_label`'s (`My computer · synced 3 min ago`, `away · trying again in {n} s`, `not checked yet`,
+  and `This phone` alone rather than wearing the computer's answer). In `Both` it is the switch — one
+  `SetLibrarySource { mode: Both, active: other }`, the same action the bottom bar's source tab emits — and
+  with one source it opens Settings' Library source section. One accessible `Button` named
+  `Library source: {label}. {action}`. `link_state_word` and the two rows only it used (`reachable`,
+  `not paired`) are retired: no frame can say them, and a catalogue row nothing paints is a claim that is
+  not true. No string is new.
+- **Fail-then-pass.** `shell::tests::the_phones_canvas_header_paints_the_source_chip_and_switches_the_library`
+  was red (`one source chip names the open library: []`, exit 101) with the paint removed and is green with it
+  (1 passed). Its first painted run found `This phone · reachable` — the computer's state word on the phone's
+  own library — so the label now stops at the phone's name, pinned in
+  `the_source_chip_dates_the_computers_copy`.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings`
+  exit 0; `cargo test -p sortlens-ui --lib` 443 passed; `cargo xtask snapshot` 5 passed. `cargo xtask ci`
+  ran with **HEAD's own `xtask/src/ios.rs`** in place of another loop's uncommitted edit to it (that edit
+  renames `BUNDLE_ID` and fails its own `ios::tests::a_stopped_app_is_not_a_launch` here six runs in a row,
+  twice alone, so it is that loop's to fix; its file was restored byte for byte afterwards and never staged):
+  every suite green and its only problem is the untracked `docs/SL-J12_MEDIA_PERF.md` — the docs step's "is
+  not mentioned anywhere in README.md" another loop left — so `ci` exited 1 on that one step, as in the
+  previous entry; `layers`, `roots`, `assets`, `version`, `attribution` and `a11y` are ok. Not run:
+  `cargo xtask screenshots` (no committed scene configures the computer's library, so no scene paints the
+  chip, and this Mac's renderer gap stands) and `cargo xtask mobile` (no phone-facing crate changed; no
+  Android NDK here anyway).
+- **Files.** `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11.8's Android intent filter and Keystore bridge, still blocked on an Android host project;
+  the sources loop's other phases are done.
+
 ## 2026-12-07 (two-hundred-and-fifty-fifth) — the merged timeline gets its opt-in, its page and its source badge
 
 - **Slice.** SL-J11.7's last piece: the merged timeline now has the owner's opt-in and a page. Settings'

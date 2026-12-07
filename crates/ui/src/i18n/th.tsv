@@ -1341,9 +1341,7 @@
 	Set up later	ตั้งค่าภายหลัง
 	{library} · {state}	{library} · {state}
 	{source} · {state}	{source} · {state}
-	not paired	ยังไม่ได้จับคู่
 	not checked yet	ยังไม่ได้ตรวจสอบ
-	reachable	เข้าถึงได้
 	away	เข้าถึงไม่ได้
 	away · trying again in {n} s	เข้าถึงไม่ได้ · จะลองใหม่ใน {n} วินาที
 	The computer is away; trying again in {n} s	คอมพิวเตอร์เข้าถึงไม่ได้ จะลองใหม่ใน {n} วินาที

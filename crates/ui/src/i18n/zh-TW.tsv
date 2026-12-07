@@ -1339,9 +1339,7 @@
 	Set up later	稍後設定
 	{library} · {state}	{library} · {state}
 	{source} · {state}	{source} · {state}
-	not paired	尚未配對
 	not checked yet	尚未檢查
-	reachable	有回應
 	away	沒有回應
 	away · trying again in {n} s	沒有回應 · {n} 秒後重試
 	The computer is away; trying again in {n} s	電腦沒有回應；將在 {n} 秒後重試

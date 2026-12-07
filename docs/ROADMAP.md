@@ -4161,6 +4161,14 @@ the on-device Files/Documents round trip remains open.
     too, so the folder never keeps a smaller picture under a larger name. One test, red then green; no new string.
     The read path is complete for the wire as it exists: a delta needs a change feed the server does not have,
     so the launch, switch and refresh snapshot is the sync.
+    **Also 2026-12-07:** the chip the row names — `library_source_chip` paints `source_chip_label`'s words on a
+    phone's canvas header above the title: `My computer · synced 3 min ago`, `away · trying again in {n} s` while
+    a refused read waits, `not checked yet` before the first sync, and `This phone` alone while `Both` reads the
+    phone's own library (the phone is not a link, so no state word). In `Both` it switches to the other library
+    through the same action the bottom bar's source tab emits, and with one source it opens Settings' Library
+    source section; a phone-only setup and every desktop width paint nothing. Red then green:
+    `the_phones_canvas_header_paints_the_source_chip_and_switches_the_library`; no new string, and the two rows
+    only the retired `link_state_word` used (`reachable`, `not paired`) are gone from all six catalogues.
     **Also 2026-12-06:** the refresh clock — `mirror::Refresh` schedules the next snapshot read five minutes
     after one lands, `poll_link` starts it when it is due while the reconnect has nothing pending, and a source
     that stops reading the computer clears it, so a phone left open on the computer's library shows the
@@ -4276,8 +4284,8 @@ the on-device Files/Documents round trip remains open.
       back fills the mirror without the person switching sources. Landed 2026-12-06. The states
       landed 2026-12-07: the host hands the wait to the shell every frame, `source_chip_label`
       words it as `away · trying again in {n} s`, and Settings says the sentence above the copy's
-      age, so the growing wait is visible rather than kept privately — the header chip that would
-      paint the label is still SL-J11.4's open gap.
+      age, so the growing wait is visible rather than kept privately. The canvas header paints the
+      label since 2026-12-07 (`library_source_chip`), so the wait is on screen as well as in Settings.
     - [x] Revocation UI: `POST /revoke` removes exactly the bearer's own token from the store — the
       API's one route outside the allow-list, because it asks for no library command — the phone's
       Send section offers `Revoke on the desktop` beside Forget, and the host forgets the pairing only
