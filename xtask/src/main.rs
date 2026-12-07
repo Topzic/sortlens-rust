@@ -887,7 +887,9 @@ fn adopt_frames(root: &Path, dir: &Path, set: &str) -> Result<usize, String> {
 /// name minus `.new`, and anything that is not a frame (`.diff.png`, a notes file) is not adopted.
 fn adopted_baseline(root: &Path, set: &str, painted: &Path) -> Option<PathBuf> {
     let name = painted.file_name()?.to_str()?.strip_suffix(".new.png")?;
-    if name.is_empty() {
+    // `.DS_Store`, `._name.png` and the like are a filesystem's luggage, not a paint: a name that
+    // starts with a dot is never a scene, and `gh run download` unpacks whatever the archiver wrote.
+    if name.is_empty() || name.starts_with('.') {
         return None;
     }
     Some(root.join(set).join(format!("{name}.png")))
@@ -1670,6 +1672,11 @@ mod tests {
             adopted_baseline(root, "lavapipe", Path::new(".ci-shots/lavapipe/x.png")),
             None,
             "a committed baseline is not a hand-over"
+        );
+        assert_eq!(
+            adopted_baseline(root, "lavapipe", Path::new(".ci-shots/._x.new.png")),
+            None,
+            "an archiver's metadata file is not a paint"
         );
     }
 
