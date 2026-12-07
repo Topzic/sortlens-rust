@@ -1412,3 +1412,13 @@
 	Download cancelled	Đã huỷ tải xuống
 	Share cancelled	Đã huỷ chia sẻ
 	Stopping the download…	Đang dừng tải xuống…
+	Both libraries	Cả hai thư viện
+	Show both libraries together	Hiện cả hai thư viện cùng lúc
+	Lists every photograph once, naming the library it comes from.	Liệt kê mỗi ảnh một lần, kèm thư viện mà ảnh đến từ đó.
+	Open both libraries	Mở cả hai thư viện
+	{n} photographs · {both} in both libraries	{n} ảnh · {both} ảnh có ở cả hai thư viện
+	Neither library has a photograph to show yet.	Chưa thư viện nào có ảnh để hiển thị.
+	The other library could not be read: {error}	Không đọc được thư viện kia: {error}
+	Read both libraries again	Đọc lại cả hai thư viện
+	{name}, {library}	{name}, {library}
+	That photograph is no longer in the library	Ảnh đó không còn trong thư viện nữa

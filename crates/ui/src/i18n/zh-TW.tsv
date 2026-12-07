@@ -1412,3 +1412,13 @@
 	Download cancelled	已取消下載
 	Share cancelled	已取消分享
 	Stopping the download…	正在停止下載…
+	Both libraries	兩個圖庫
+	Show both libraries together	同時顯示兩個圖庫
+	Lists every photograph once, naming the library it comes from.	每張照片只列出一次，並標明來自哪個圖庫。
+	Open both libraries	開啟兩個圖庫
+	{n} photographs · {both} in both libraries	{n} 張照片 · 其中 {both} 張在兩個圖庫中
+	Neither library has a photograph to show yet.	兩個圖庫都還沒有可顯示的照片。
+	The other library could not be read: {error}	無法讀取另一個圖庫：{error}
+	Read both libraries again	重新讀取兩個圖庫
+	{name}, {library}	{name}，{library}
+	That photograph is no longer in the library	那張照片已不在圖庫中

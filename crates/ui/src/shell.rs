@@ -324,6 +324,15 @@ pub enum Action {
     /// The Wi-Fi-only choice moved in Settings' send section (SL-J11.6): the host stores it and
     /// refuses a run it would start on a mobile link.
     SetSendWifiOnly(bool),
+    /// The merged timeline's opt-in moved in Settings' library-source section (SL-J11.7): the host
+    /// records it and closes the page when it is switched off.
+    SetMergedTimeline(bool),
+    /// Open the merged timeline (SL-J11.7): the host reads the library the shell is not reading and
+    /// hands the page its rows.
+    OpenMergedLibrary,
+    /// Show a merged row (SL-J11.7): the host moves the shell to the library the row is shown from
+    /// when it is reading the other one, then asks the shell to open the photograph.
+    OpenMergedRow(u64),
     /// The model-downloader consent was switched on or off, and should be persisted.
     SetModelConsent(bool),
     /// The update-check consent was switched on or off, and should be persisted (SL-I10).
@@ -1638,6 +1647,41 @@ impl LibraryChoice {
     }
 }
 
+/// One row of the merged timeline (SL-J11.7), as the host read it from both libraries.
+///
+/// The key is the scan's identity for a photograph's bytes, so the same photograph in both
+/// libraries is one row; the name and hint are the copy the row is shown from, and the two counts
+/// are how many copies each library holds under the key. The shell paints these and asks for
+/// nothing beyond them: opening the second catalog is the host's work, not a frame's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRow {
+    /// The content key the row was merged under.
+    pub key: u64,
+    /// The name of the copy the row is shown from.
+    pub name: String,
+    /// Its 8×8 preview hint, when the library that holds it has one.
+    pub hint: Option<String>,
+    /// How many copies this phone's library holds under the key.
+    pub in_phone: usize,
+    /// How many copies the computer's library holds under the key.
+    pub in_server: usize,
+}
+
+impl MergeRow {
+    /// The mode word for where the row's photograph is shown from: its own library's, or `Both`
+    /// when both hold a copy.
+    #[must_use]
+    pub const fn shown_from(&self) -> LibraryChoice {
+        if self.in_phone > 0 && self.in_server > 0 {
+            LibraryChoice::Both
+        } else if self.in_phone > 0 {
+            LibraryChoice::Phone
+        } else {
+            LibraryChoice::Server
+        }
+    }
+}
+
 /// Everything the shell remembers between frames.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -1673,6 +1717,23 @@ pub struct UiState {
     /// `None` is a phone that has never synced: the chip keeps `not checked yet` and Settings keeps
     /// the sentence about a copy that is empty until it is.
     pub library_synced: Option<i64>,
+    /// Whether the owner opted into the merged timeline (SL-J11.7), mirrored from settings.
+    ///
+    /// The host records the choice; the shell only paints its consequences, and the answer is
+    /// withheld unless Both is configured, so a page whose other library the choice no longer
+    /// reads cannot be opened from a stale flag.
+    pub merge_enabled: bool,
+    /// Whether the merged page is up (SL-J11.7).
+    pub merge_open: bool,
+    /// The rows the page paints, read by the host when it opened: every photograph once, with the
+    /// name and hint of the copy it is shown from. The shell never opens the second catalog itself.
+    pub merge_rows: Vec<MergeRow>,
+    /// Why the other library could not be read (SL-J11.7), for the page to say rather than paint an
+    /// empty list and let the person think both libraries are.
+    pub merge_error: Option<String>,
+    /// A photograph the host asked the shell to show (SL-J11.7), because it just moved the library
+    /// under the shell and cannot select in the next frame itself.
+    pub pending_open: Option<PhotoId>,
     /// The content keys the paired computer last reported holding (SL-J11.6).
     ///
     /// A send run learns this both ways: the files the desktop's library already had, and the
@@ -2281,6 +2342,11 @@ impl UiState {
             library_asked: true,
             connect_open: false,
             library_synced: None,
+            merge_enabled: false,
+            merge_open: false,
+            merge_rows: Vec::new(),
+            merge_error: None,
+            pending_open: None,
             on_server: std::collections::BTreeSet::new(),
             density: Density::default(),
             grid_mode: GridMode::default(),
@@ -2907,6 +2973,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         state.phone_places = false;
         state.phone_places_scope = None;
         state.phone_stats = false;
+        state.merge_open = false;
         state.phone_shelf = false;
         state.phone_remote_photo = None;
         state.phone_selection_page = None;
@@ -2978,6 +3045,16 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
         }
     }
     command_palette(ui, state, &t, engine, &mut actions);
+    // The host can move the library under the shell but cannot select in it (SL-J11.7): a merged
+    // row names the library it is shown from, and the host switches there before asking. Consumed
+    // before the viewer is decided, so the first frame after the move is the photograph rather
+    // than the grid the library was opened on.
+    if let Some(id) = state.pending_open.take()
+        && engine.photo(id).is_some()
+    {
+        state.selection.replace(id);
+        open_detail(state);
+    }
     // A phone looking at a photograph drops the shell: decision 6 in docs/MOBILE_PLAN.md, and what the
     // old app's viewer did. The title strip, the tab bar, the docks and the far-edge rail are all ways
     // back to a library that is not the subject here, and each one costs the picture room. A narrow
@@ -3284,6 +3361,11 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     if state.settings_open {
         settings_dialog(ui, state, t, engine, actions);
     }
+    // The merged timeline (SL-J11.7) covers the Settings section that opts into it, so it paints
+    // after it: a back closes the list and finds the section where the person left it.
+    if state.merge_open {
+        phone_merge_page(ui, state, t, thumbs, actions);
+    }
     if state.about_open {
         about_dialog(ui, state, t, engine);
     }
@@ -3369,6 +3451,7 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || state.phone_albums
         || state.phone_places
         || state.phone_stats
+        || state.merge_open
         || state.phone_selection_page.is_some()
         || state.phone_album_page.is_some()
         || state.tag_edit.is_some()
@@ -3517,6 +3600,12 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
     }
     if state.phone_stats {
         state.phone_stats = false;
+        return true;
+    }
+    // The merged timeline is opened from Settings and covers it; a back leaves the list before
+    // the settings that opened it.
+    if state.merge_open {
+        state.merge_open = false;
         return true;
     }
     if state.settings_open {
@@ -19787,6 +19876,107 @@ fn phone_shelf_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut 
         });
 }
 
+/// The merged timeline (SL-J11.7): both libraries listed once, each row naming the library it is
+/// shown from.
+///
+/// The owner's opt-in is Settings' row; this page is what it opens. The host reads both catalogs
+/// when it opens the page — the shell never opens a second library itself — so painting is a read
+/// of the rows it was handed, and a tap is a request to the host rather than an engine call. A
+/// row's picture is the 8×8 hint its own library carries, the same first paint a grid cell gets,
+/// so the list is photographs even before either library has decoded a thumbnail.
+fn phone_merge_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, thumbs: &mut Thumbnails, actions: &mut Vec<Action>) {
+    if !state.narrow || !state.merge_open {
+        return;
+    }
+    let rows = state.merge_rows.clone();
+    let error = state.merge_error.clone();
+    let total = rows.len();
+    let in_both = rows.iter().filter(|row| row.in_phone > 0 && row.in_server > 0).count();
+    let mut open = state.merge_open;
+    dialog_page(ui, t, tl!("Both libraries"), "phone_merge", &mut open, |ui| {
+        let counts = crate::i18n::fmt(
+            "{n} photographs · {both} in both libraries",
+            &[
+                ("n", &crate::i18n::count(total as u64)),
+                ("both", &crate::i18n::count(in_both as u64)),
+            ],
+        );
+        ui.label(RichText::new(counts).size(11.0).color(t.text_muted));
+        if let Some(error) = &error {
+            let sentence = crate::i18n::fmt("The other library could not be read: {error}", &[("error", error)]);
+            let line = ui.label(RichText::new(&sentence).size(12.0).color(t.reject));
+            crate::a11y::announce(ui, &line, &sentence);
+        }
+        if total == 0 && error.is_none() {
+            hint(ui, t, tl!("Neither library has a photograph to show yet."));
+        }
+        ui.add_space(4.0);
+        let refresh = ui.add(Button::new(RichText::new(tl!("Read both libraries again")).size(12.0)));
+        crate::a11y::label_widget(ui, &refresh, egui::Role::Button, tl!("Read both libraries again"), false);
+        if refresh.clicked() {
+            actions.push(Action::OpenMergedLibrary);
+        }
+        ui.add_space(6.0);
+        for row in &rows {
+            if let Some(hint) = row.hint.as_deref() {
+                thumbs.register_hint(row.key, hint);
+            }
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 8.0, t.hover);
+            }
+            let picture = Rect::from_min_size(pos2(rect.left() + 4.0, rect.center().y - 20.0), Vec2::splat(40.0));
+            match thumbs.hint_texture(ui.ctx(), row.key, None) {
+                Some(texture) => {
+                    ui.painter().image(
+                        texture.id(),
+                        picture,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                None => {
+                    ui.painter().rect_filled(picture, 6.0, t.thumb_bg);
+                }
+            }
+            crate::a11y::label_widget(
+                ui,
+                &response,
+                egui::Role::Button,
+                &crate::i18n::fmt("{name}, {library}", &[("name", &row.name), ("library", row.shown_from().word())]),
+                false,
+            );
+            ui.painter().text(
+                pos2(picture.right() + 10.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                &row.name,
+                t.font(13.0),
+                t.text,
+            );
+            // The badge is the row's answer to "which library am I looking at": both when both
+            // hold a copy, the one that holds it otherwise.
+            let badge = row.shown_from().word();
+            let galley = ui.painter().layout_no_wrap(badge.to_owned(), t.font(10.5), t.text_muted);
+            let badge_rect = Rect::from_center_size(
+                pos2(rect.right() - 12.0 - galley.size().x * 0.5, rect.center().y),
+                vec2(galley.size().x + 16.0, 20.0),
+            );
+            ui.painter().rect_filled(badge_rect, 10.0, t.card);
+            ui.painter().galley(
+                pos2(
+                    badge_rect.center().x - galley.size().x * 0.5,
+                    badge_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                t.text_muted,
+            );
+            if response.clicked() {
+                actions.push(Action::OpenMergedRow(row.key));
+            }
+        }
+    });
+    state.merge_open = open;
+}
 /// The desktop's rows as the shelf lays them out: the phone's own column ladder in the square
 /// layout, and the justified packing in the layout the grid defaults to. A plan is computed
 /// from the rows' shapes and the width, so the shelf is the grid's sibling rather than a second
@@ -21844,6 +22034,22 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
                     mode: LibraryChoice::Both,
                     active: choice,
                 });
+            }
+        }
+        // The merged timeline is Both's own extra (SL-J11.7): off until the owner asks, because
+        // listing both libraries once is a choice about which answer a row gives, not a default
+        // that a pairing or a sync makes on the person's behalf.
+        ui.add_space(4.0);
+        let mut on = state.merge_enabled;
+        if ui.checkbox(&mut on, tl!("Show both libraries together")).clicked() {
+            actions.push(Action::SetMergedTimeline(on));
+        }
+        info_note(ui, t, tl!("Lists every photograph once, naming the library it comes from."));
+        if on {
+            let door = ui.add(Button::new(RichText::new(tl!("Open both libraries")).size(12.0)));
+            crate::a11y::label_widget(ui, &door, egui::Role::Button, tl!("Open both libraries"), false);
+            if door.clicked() {
+                actions.push(Action::OpenMergedLibrary);
             }
         }
     }
@@ -39686,6 +39892,194 @@ mod tests {
             "an unpaired phone reads only its own library, so the row asks for nothing"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The merged timeline's page (SL-J11.7): the owner opts in from Settings' library-source
+    /// section, and the page names every photograph once with the library it is shown from. A tap
+    /// asks the host to open that library on that row; the shell never reads a second catalog
+    /// itself, which is why the rows arrive with the page.
+    #[test]
+    fn the_merged_page_names_the_library_of_every_photograph_once() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.narrow = true;
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+        state.merge_enabled = true;
+        state.merge_open = true;
+        state.merge_rows = vec![
+            MergeRow {
+                key: 7,
+                name: "copy.jpg".to_owned(),
+                hint: None,
+                in_phone: 1,
+                in_server: 1,
+            },
+            MergeRow {
+                key: 9,
+                name: "away.jpg".to_owned(),
+                hint: None,
+                in_phone: 0,
+                in_server: 1,
+            },
+        ];
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let mut thumbs_cell = Thumbnails::new(dir.join("thumbs"));
+        let mut frame = |state: &mut UiState, mut input: egui::RawInput| {
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0)));
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    phone_merge_page(ui, state, &tokens, &mut thumbs_cell, &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let press = |at: egui::Pos2, pressed: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0))),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        let mut at = |state: &mut UiState, word: &str| {
+            for _ in 0..4 {
+                let _ = frame(state, egui::RawInput::default());
+            }
+            let output = frame(state, egui::RawInput::default());
+            let found = word_rects(&output, word);
+            assert_eq!(found.len(), 1, "{word:?} is painted once: {found:?}");
+            found[0]
+        };
+
+        let heading = at(&mut state, "Both libraries");
+        assert!(heading.width() > 0.0, "the page is headed by what it lists");
+        // Every photograph once, and the two heads say how many rows and how many shared.
+        let _counts = at(&mut state, "2 photographs · 1 in both libraries");
+        // The row says where its picture is shown from: the shared one is "Both", the computer's
+        // alone is its own library's word.
+        let _both = at(&mut state, "Both");
+        let computer = at(&mut state, "My computer");
+        assert!(computer.width() > 0.0, "the computer's row names the computer");
+        let shared = at(&mut state, "copy.jpg");
+        let _ = frame(&mut state, press(shared.center(), true));
+        let _ = frame(&mut state, press(shared.center(), false));
+        assert!(
+            actions_cell.borrow().contains(&Action::OpenMergedRow(7)),
+            "the row asks the host to open its library on it: {:?}",
+            actions_cell.borrow()
+        );
+
+        // The opt-in is Settings' row in Both and nowhere else: a phone reading one library has
+        // nothing to merge, and the page paints nothing unless it was asked for.
+        state.merge_open = false;
+        let _ = frame(&mut state, egui::RawInput::default());
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Both libraries")),
+            "a closed page paints nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The merged timeline's opt-in (SL-J11.7) sits under the source choice, appears only in Both
+    /// — a phone reading one library alone has nothing to merge — and is off until the person asks.
+    /// Its switch and the page's door are the host's to act on.
+    #[test]
+    fn the_merged_timeline_is_an_opt_in_beside_the_source_choice() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-merge-opt-in-{}", std::process::id()));
+        let engine_cell = std::cell::RefCell::new(Engine::open(&dir).expect("open"));
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Silver, 0.0);
+        state.settings_open = true;
+        state.narrow = true;
+        state.send.paired = true;
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+        let actions_cell = std::cell::RefCell::new(Vec::<Action>::new());
+        let frame = |state: &mut UiState, mut input: egui::RawInput| {
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0)));
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_page(ui, state, &tokens, &mut engine_cell.borrow_mut(), &mut actions_cell.borrow_mut());
+                });
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let press = |at: egui::Pos2, pressed: bool| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(402.0, 780.0))),
+            events: vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..egui::RawInput::default()
+        };
+        let at = |state: &mut UiState, word: &str| {
+            for _ in 0..4 {
+                let _ = frame(state, egui::RawInput::default());
+            }
+            let output = frame(state, egui::RawInput::default());
+            let found = word_rects(&output, word);
+            assert_eq!(found.len(), 1, "{word:?} is painted once: {found:?}");
+            found[0]
+        };
+
+        let row = at(&mut state, "Show both libraries together");
+        assert!(row.width() > 0.0, "Both offers the opt-in");
+        let _ = frame(&mut state, press(row.center(), true));
+        let _ = frame(&mut state, press(row.center(), false));
+        assert!(
+            actions_cell.borrow().contains(&Action::SetMergedTimeline(true)),
+            "the switch asks the host to record the opt-in: {:?}",
+            actions_cell.borrow()
+        );
+        assert!(
+            !actions_cell
+                .borrow()
+                .iter()
+                .any(|action| matches!(action, Action::OpenMergedLibrary)),
+            "offering the row is not opening the page"
+        );
+
+        // Switched on, the section offers the page's door.
+        actions_cell.borrow_mut().clear();
+        state.merge_enabled = true;
+        let door = at(&mut state, "Open both libraries");
+        let _ = frame(&mut state, press(door.center(), true));
+        let _ = frame(&mut state, press(door.center(), false));
+        assert!(
+            actions_cell.borrow().contains(&Action::OpenMergedLibrary),
+            "the door asks the host to read both libraries: {:?}",
+            actions_cell.borrow()
+        );
+
+        // One library alone has nothing to merge, so neither the row nor its door is painted.
+        state.library_source = LibraryChoice::Phone;
+        let _ = frame(&mut state, egui::RawInput::default());
+        let output = frame(&mut state, egui::RawInput::default());
+        assert!(
+            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text() == "Show both libraries together")),
+            "a phone reading one library alone is offered no merge"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

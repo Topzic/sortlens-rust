@@ -4234,7 +4234,7 @@ the on-device Files/Documents round trip remains open.
     cellular start so an unknown link never invents a block, Settings paints the row only where the
     platform answers, and `DesktopPrefs.wifi_only` carries the choice across launches and pairings while
     the host checks it again on the action.
-  - [ ] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
+  - [x] SL-J11.7 Both-mode extras (owner opt-in): copy or move between sources, and the optional merged
     timeline with a source badge, identity by content hash. **Part landed 2026-12-06:** the named
     prerequisite — `GET /original/<photo-id>` under the paired token's `read` scope answers the
     catalogued file's own bytes, typed from the row's extension, with the 404s a thumbnail read gives
@@ -4252,6 +4252,15 @@ the on-device Files/Documents round trip remains open.
     which libraries hold it and which library's own `PhotoId` opens it, a photograph in both shown
     once from this phone's own copy. It is a pure read of two engines and no surface opens it, so
     the owner's opt-in — the screen that shows the list and its source badge — remains.
+    **The surface landed 2026-12-07:** Settings' library-source section offers `Show both libraries
+    together` only in Both and off until the owner asks; `PhonePrefs.sources.merged` records it and
+    `merged_timeline()` reads it through the same Both answer, so a mode that reads one library
+    alone paints no merge. `Open both libraries` asks the host, `SourceManager::merged_cards`
+    opens the catalog the shell is not reading for that one read and drops it again, and the page
+    lists every photograph once with its 8×8 hint, its name, and a `This phone` / `My computer` /
+    `Both` badge. A row taps through: the host switches the shell through the shared
+    `switch_library` when needed, finds the photograph by content key, and the shell opens it in
+    the viewer.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.

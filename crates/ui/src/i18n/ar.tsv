@@ -1413,3 +1413,13 @@
 	Download cancelled	أُلغي التنزيل
 	Share cancelled	أُلغيت المشاركة
 	Stopping the download…	جارٍ إيقاف التنزيل…
+	Both libraries	المكتبتان
+	Show both libraries together	اعرض المكتبتين معًا
+	Lists every photograph once, naming the library it comes from.	يسرد كل صورة مرة واحدة، مع ذكر المكتبة التي جاءت منها.
+	Open both libraries	افتح المكتبتين
+	{n} photographs · {both} in both libraries	{n} صورة · {both} في المكتبتين
+	Neither library has a photograph to show yet.	لا تحتوي أي من المكتبتين على صورة لعرضها بعد.
+	The other library could not be read: {error}	تعذّرت قراءة المكتبة الأخرى: {error}
+	Read both libraries again	اقرأ المكتبتين مرة أخرى
+	{name}, {library}	{name}، {library}
+	That photograph is no longer in the library	لم تعد تلك الصورة موجودة في المكتبة

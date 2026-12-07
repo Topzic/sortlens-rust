@@ -13509,6 +13509,48 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11.7's surface and source badge wait on the owner's opt-in; SL-J11.8's Android intent filter
   and Keystore bridge wait on an Android host project and an NDK.
 
+## 2026-12-07 (two-hundred-and-fifty-fifth) — the merged timeline gets its opt-in, its page and its source badge
+
+- **Slice.** SL-J11.7's last piece: the merged timeline now has the owner's opt-in and a page. Settings'
+  library-source section paints `Show both libraries together` only in Both and off by default; the row
+  writes `PhonePrefs.sources.merged`, and `PhonePrefs::merged_timeline()` reads that answer through the
+  same Both choice, so a mode that reads one library alone paints no merge and the recorded choice waits
+  for Both to return. `Open both libraries` asks the host; `SourceManager::merged_cards` opens the catalog
+  the shell is *not* reading for the length of one call and drops it again, so the open library keeps its
+  cursors and held edits, and a folder that cannot be read becomes a sentence on the page. The page lists
+  every photograph once by content key with the 8×8 hint of the copy it is shown from, its name, and a
+  `This phone` / `My computer` / `Both` badge. A row taps through: the host moves the shell to the owning
+  library through the `switch_library` Settings now shares when the shell is reading the other one, finds
+  the photograph by content key, and `pending_open` has the shell select it and open the viewer next frame.
+  The nine new page keys and the host's one notice went into all six catalogues.
+- **Fail-then-pass.** `sources::tests::the_merged_cards_carry_the_name_and_library_a_row_is_shown_from`
+  (`E0599` no `merged_cards`) and `prefs::tests::the_merged_timeline_is_an_opt_in_that_only_both_can_use`
+  (`E0425` no `remember_merged`) did not compile against the previous tree and pass now;
+  `shell::tests::the_merged_page_names_the_library_of_every_photograph_once` and
+  `shell::tests::the_merged_timeline_is_an_opt_in_beside_the_source_choice` failed on the missing fields,
+  actions and page and pass now.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui -p sortlens-mobile
+  --all-targets -- -D warnings` exit 0; `cargo test -p sortlens-mobile the_merged` 3 passed; `cargo test -p
+  sortlens-ui the_merged` 2 passed; `catalogs_load_and_routed_keys_have_rows` and
+  `every_painted_literal_in_the_shell_and_the_host_comes_from_the_catalogues` pass, and the mobile host's
+  `the_hosts_words_have_a_row_in_every_catalogue` caught the one notice an earlier run left out before it
+  was added. `cargo xtask ci` ran every suite green (the mobile suite 205 passed) and its only problem is
+  the untracked `docs/SL-J12_MEDIA_PERF.md` another loop left — the docs step's "is not mentioned anywhere
+  in README.md" — as in the previous entries; `xtask layers`, `roots`, `assets`, `version`, `attribution`
+  and `a11y` are ok. `cargo xtask snapshot` 5 passed. `cargo xtask screenshots` (the UI change) was red on
+  the reference set in four scenes at first; `a_phone_sidebar_takes_the_screen` passes when run alone, and
+  `settings_sync_paints_in_both_themes`, `a_short_window_scrolls_the_settings_dialog_in_both_themes` and
+  `places_paints_in_both_themes` fail identically with HEAD's own `shell.rs` restored into the tree, so the
+  drift is this Mac's reference set (CI's `screenshots` job is green on HEAD, run 47811636170) and no
+  baseline was adopted. Not run: `cargo xtask mobile` (no Android NDK or Xcode project on this machine).
+- **Files.** `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/sources.rs`,
+  `apps/sortlens-mobile/src/lib.rs`, `apps/sortlens/src/main.rs` (the desktop's exhaustive action match
+  ignores the phone-only three), `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11's only remaining row is SL-J11.8's Android intent filter and Keystore bridge, still
+  blocked on an Android host project and an NDK; the sources loop's other phases are done.
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

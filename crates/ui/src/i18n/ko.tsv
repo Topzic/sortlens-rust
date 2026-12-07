@@ -1412,3 +1412,13 @@
 	Download cancelled	다운로드가 취소되었습니다
 	Share cancelled	공유가 취소되었습니다
 	Stopping the download…	다운로드 중지 중…
+	Both libraries	두 라이브러리
+	Show both libraries together	두 라이브러리 함께 표시
+	Lists every photograph once, naming the library it comes from.	모든 사진을 한 번씩 표시하고 어느 라이브러리의 사진인지 알려 줍니다.
+	Open both libraries	두 라이브러리 열기
+	{n} photographs · {both} in both libraries	사진 {n}장 · {both}장은 두 라이브러리에 있음
+	Neither library has a photograph to show yet.	아직 표시할 사진이 어느 라이브러리에도 없습니다.
+	The other library could not be read: {error}	다른 라이브러리를 읽지 못했습니다: {error}
+	Read both libraries again	두 라이브러리 다시 읽기
+	{name}, {library}	{name}, {library}
+	That photograph is no longer in the library	그 사진은 더 이상 라이브러리에 없습니다

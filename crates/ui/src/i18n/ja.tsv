@@ -1413,3 +1413,13 @@
 	Download cancelled	ダウンロードをキャンセルしました
 	Share cancelled	共有をキャンセルしました
 	Stopping the download…	ダウンロードを停止中…
+	Both libraries	両方のライブラリ
+	Show both libraries together	両方のライブラリをまとめて表示
+	Lists every photograph once, naming the library it comes from.	すべての写真を一度ずつ表示し、どのライブラリの写真かを示します。
+	Open both libraries	両方のライブラリを開く
+	{n} photographs · {both} in both libraries	{n} 枚の写真 · {both} 枚は両方にあります
+	Neither library has a photograph to show yet.	まだ表示できる写真がどちらのライブラリにもありません。
+	The other library could not be read: {error}	もう一方のライブラリを読み込めませんでした: {error}
+	Read both libraries again	両方のライブラリを読み直す
+	{name}, {library}	{name}、{library}
+	That photograph is no longer in the library	その写真はライブラリにありません

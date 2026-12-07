@@ -236,6 +236,11 @@ pub struct Sources {
     pub library: String,
     /// Which of the configured libraries the shell reads: `phone` or `server`.
     pub active: String,
+    /// Whether the owner opted into the merged timeline (SL-J11.7): Both's two libraries listed
+    /// once, each row naming the library it is shown from. Off in a file from before the choice —
+    /// a merge is the owner's decision, never a default.
+    #[serde(default)]
+    pub merged: bool,
 }
 
 impl Settings for PhonePrefs {
@@ -286,6 +291,16 @@ impl PhonePrefs {
     #[must_use]
     pub fn follows_system(&self) -> bool {
         self.appearance.theme == appearance::FOLLOW_PHONE
+    }
+
+    /// Whether the owner opted into the merged timeline (SL-J11.7).
+    ///
+    /// The answer belongs to Both: a phone reading one library alone has nothing to merge, and a
+    /// file that moved to one library keeps the choice for when Both comes back rather than
+    /// painting a page whose other library the choice no longer reads.
+    #[must_use]
+    pub fn merged_timeline(&self) -> bool {
+        self.sources.merged && self.library_source() == LibrarySource::Both
     }
 
     /// The libraries this phone is set up to read: the choice the file holds, or — in a file that
@@ -353,6 +368,9 @@ impl PhonePrefs {
         // The Wi-Fi-only choice (SL-J11.6) is the send section's rule and is applied before the
         // first frame, so a launch on a mobile link refuses a run without waiting for a tap.
         ui.send_wifi_only = self.desktop.wifi_only;
+        // The merged timeline (SL-J11.7) is read through the same Both answer, so a file whose
+        // choice moved to one library stops painting a merge the choice no longer means.
+        ui.merge_enabled = self.merged_timeline();
     }
 }
 
@@ -395,6 +413,20 @@ pub(crate) fn remember_wifi_only(store: &mut SettingsStore<PhonePrefs>, on: bool
         return false;
     }
     store.update(|prefs| prefs.desktop.wifi_only = on);
+    true
+}
+
+/// Write down the merged-timeline opt-in (SL-J11.7).
+///
+/// The switch is the person's alone — no sync, source swap or launch writes it — so a phone that
+/// moves to one library and comes back to Both finds its answer where it left it.
+///
+/// Returns whether the document changed.
+pub(crate) fn remember_merged(store: &mut SettingsStore<PhonePrefs>, on: bool) -> bool {
+    if store.get().sources.merged == on {
+        return false;
+    }
+    store.update(|prefs| prefs.sources.merged = on);
     true
 }
 
@@ -1067,5 +1099,38 @@ mod tests {
         assert!(!report.has_problems(), "the file this build wrote reads back cleanly");
         assert!(!reopened.get().desktop.wifi_only, "the new answer is the stored one");
         assert!(!applied(&reopened).send_wifi_only, "and a relaunch sends on any link again");
+    }
+
+    /// The merged timeline is the owner's opt-in (SL-J11.7): off in a file from before the choice,
+    /// written only by the row that asks for it, and applied before the first frame. It belongs to
+    /// Both — a phone reading one library alone has nothing to merge.
+    #[test]
+    fn the_merged_timeline_is_an_opt_in_that_only_both_can_use() {
+        let fixture = Fixture::new("phone-settings-merged");
+        let (mut store, _) = open(fixture.root());
+        assert!(!store.get().merged_timeline(), "a fresh phone lists no merged timeline");
+        assert!(!applied(&store).merge_enabled, "and the shell opens without it");
+
+        store.update(|prefs| {
+            prefs.desktop.host = "192.0.2.10".to_owned();
+            prefs.desktop.port = 52_114;
+            prefs.sources.library = "both".to_owned();
+        });
+        assert!(!store.get().merged_timeline(), "a paired phone still opts in explicitly");
+        assert!(remember_merged(&mut store, true), "the row's switch is a write");
+        store.flush().expect("the settings file is writable");
+        let (reopened, _) = open(fixture.root());
+        assert!(reopened.get().merged_timeline(), "the opt-in survives a launch");
+        assert!(applied(&reopened).merge_enabled, "and reaches the shell before its first frame");
+
+        // The switch belongs to Both: a mode that reads one library alone paints no merge, even
+        // though the file still remembers the owner's answer for when Both comes back.
+        store.update(|prefs| prefs.sources.library = "phone".to_owned());
+        assert!(!store.get().merged_timeline(), "one library alone has nothing to merge");
+        assert!(!applied(&store).merge_enabled);
+        store.update(|prefs| prefs.sources.library = "both".to_owned());
+        assert!(store.get().merged_timeline(), "the answer is kept for Both's return");
+        assert!(!remember_merged(&mut store, true), "the choice already in the file is no write");
+        assert!(remember_merged(&mut store, false), "turning it off is");
     }
 }

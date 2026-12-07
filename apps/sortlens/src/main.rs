@@ -291,6 +291,9 @@ impl App {
             // A desktop reads only the library its window opened: the library-source choice is
             // the phone's (SL-J11.3), and no desktop surface paints the rows that send it.
             Action::SetLibrarySource { .. } => {}
+            // The merged timeline is Both's opt-in on the phone (SL-J11.7): a desktop window reads
+            // the one library it opened, paints no source rows, and has no second catalog to list.
+            Action::SetMergedTimeline(..) | Action::OpenMergedLibrary | Action::OpenMergedRow(..) => {}
             // A desktop's library is the one it opened: a collection write aimed at the computer's
             // mirror is the phone's route (SL-J11.5), and no desktop surface sends it.
             Action::AddToCollectionRemote(..) => {}

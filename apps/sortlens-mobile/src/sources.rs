@@ -183,6 +183,30 @@ impl SourceManager {
         self.active = ActiveSource::Phone;
         self.library = catalog_dir(&self.data_dir, ActiveSource::Phone);
     }
+
+    /// Both libraries as the merged page paints them (SL-J11.7).
+    ///
+    /// The page is the one surface that needs the library the shell is *not* reading. It is
+    /// opened for this read and dropped after it, so the open catalog, its cursors and its held
+    /// edits stay exactly where the shell left them; the other library is never written, and a
+    /// folder this app cannot open is a sentence rather than an empty page.
+    ///
+    /// # Errors
+    /// The other library's folder is not a catalog this build can open.
+    pub fn merged_cards(&self) -> Result<Vec<sortlens_ui::shell::MergeRow>, String> {
+        let other = match self.active {
+            ActiveSource::Phone => ActiveSource::Server,
+            ActiveSource::Server => ActiveSource::Phone,
+        };
+        let folder = catalog_dir(&self.data_dir, other);
+        let other_engine = Engine::open(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        let (phone, server) = match self.active {
+            ActiveSource::Phone => (&self.engine, &other_engine),
+            ActiveSource::Server => (&other_engine, &self.engine),
+        };
+        let timeline = MergedTimeline::of(phone, server);
+        Ok(timeline.cards(phone, server))
+    }
 }
 
 /// The merged timeline's one row: one photograph, found in one or both libraries.
@@ -323,6 +347,34 @@ impl MergedTimeline {
     #[must_use]
     pub fn at(&self, source: ActiveSource, key: u64) -> Option<PhotoId> {
         self.ids.get(&key)?.iter().find(|(_, from)| *from == source).map(|(id, _)| *id)
+    }
+
+    /// The rows as the merged page paints them (SL-J11.7): the name and 8×8 hint of the copy the
+    /// row is shown from, so the list paints a photograph rather than a content key.
+    ///
+    /// A row whose shown copy the engine no longer answers is left out rather than painted by its
+    /// key: the timeline and the engine were read at different moments, and the page is a list of
+    /// photographs, not of numbers.
+    #[must_use]
+    pub fn cards(&self, phone: &Engine, server: &Engine) -> Vec<sortlens_ui::shell::MergeRow> {
+        let mut cards = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let shown = row.shown_from();
+            let (Some(id), engine) = (self.at(shown, row.key), if shown == ActiveSource::Phone { phone } else { server }) else {
+                continue;
+            };
+            let Some(photo) = engine.photo(id) else {
+                continue;
+            };
+            cards.push(sortlens_ui::shell::MergeRow {
+                key: row.key,
+                name: photo.name.clone(),
+                hint: photo.hint.clone(),
+                in_phone: row.in_phone,
+                in_server: row.in_server,
+            });
+        }
+        cards
     }
 }
 
@@ -868,6 +920,52 @@ mod tests {
             timeline.len(),
             3,
             "the other three photographs are three rows, each in the library that holds it"
+        );
+    }
+
+    /// SL-J11.7's list: each merged row carries the name and the 8×8 hint of the library it is
+    /// shown from, so the page paints a photograph rather than a key. The other library is read
+    /// from its folder — the page opens both catalogs without moving the one the shell reads.
+    #[test]
+    fn the_merged_cards_carry_the_name_and_library_a_row_is_shown_from() {
+        let fixture = Fixture::new("phone-source-merge-cards");
+        fixture.jpeg("phone/copy.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("desktop/original.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("phone/only-phone.jpg", [30, 190, 70], 48, 48);
+        fixture.jpeg("desktop/only-computer.jpg", [30, 70, 190], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let mut desktop = Engine::open(fixture.root().join("desktop-library")).expect("the computer's library");
+        scan(&mut desktop, &fixture.root().join("desktop"));
+        let snapshot = desktop.snapshot_json().expect("snapshot");
+        desktop.close().expect("close");
+        crate::mirror::write(&data_dir, &snapshot).expect("the mirror lands");
+        let phone_dir = crate::backup::open_library(&data_dir);
+        let mut phone = Engine::open(&phone_dir).expect("the phone's library");
+        scan(&mut phone, &fixture.root().join("phone"));
+        phone.close().expect("close");
+        drop(phone);
+
+        let (sources, failure) = SourceManager::open(&data_dir, ActiveSource::Phone);
+        assert_eq!(failure, None);
+        let cards = sources.merged_cards().expect("both libraries open");
+        assert_eq!(cards.len(), 3, "two libraries and one shared photograph are three rows");
+        let shared = cards
+            .iter()
+            .find(|card| card.in_phone == 1 && card.in_server == 1)
+            .expect("the copy and its original are one row");
+        assert_eq!(
+            shared.name, "copy.jpg",
+            "the phone's own copy names the row, because it is the one shown"
+        );
+        let computer = cards
+            .iter()
+            .find(|card| card.in_phone == 0 && card.in_server == 1)
+            .expect("the computer's own photograph is a row");
+        assert_eq!(computer.name, "only-computer.jpg", "the row is named by the library that holds it");
+        assert_eq!(
+            sources.active(),
+            ActiveSource::Phone,
+            "reading the other library for the page does not move the shell"
         );
     }
 }

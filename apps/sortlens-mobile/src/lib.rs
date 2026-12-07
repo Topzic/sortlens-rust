@@ -1235,6 +1235,120 @@ impl App {
         let _ = self.store.flush();
     }
 
+    /// Open the library a source choice names and record the choice only once it opened
+    /// (SL-J11.3). Settings' rows, the source chip and a merged row (SL-J11.7) all come through
+    /// here, so the mode, the active source and the open catalog cannot answer differently.
+    ///
+    /// Returns whether the catalog in hand changed.
+    fn switch_library(&mut self, ctx: &egui::Context, mode: LibraryChoice, active: LibraryChoice) -> bool {
+        // The mode is a choice, not a connection: the catalog it names is opened first and the
+        // choice written only once it opened, so a folder this app cannot read leaves the file's
+        // answer and the engine in hand where they were.
+        let (stored, open) = match mode {
+            LibraryChoice::Phone => (LibrarySource::Phone, ActiveSource::Phone),
+            LibraryChoice::Server => (LibrarySource::Server, ActiveSource::Server),
+            LibraryChoice::Both => (
+                LibrarySource::Both,
+                match active {
+                    LibraryChoice::Server => ActiveSource::Server,
+                    LibraryChoice::Phone | LibraryChoice::Both => ActiveSource::Phone,
+                },
+            ),
+        };
+        match sources::choose_source(&mut self.sources, &mut self.store, stored, open) {
+            Ok(report) => {
+                self.ui.library_asked = true;
+                self.ui.library_source = mode;
+                self.ui.library_active = match report.to {
+                    ActiveSource::Phone => LibraryChoice::Phone,
+                    ActiveSource::Server => LibraryChoice::Server,
+                };
+                self.ui.notice(match report.to {
+                    ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
+                    ActiveSource::Server => i18n::tr("Reading the computer’s library"),
+                });
+                // The library this phone is leaving keeps no textures (SL-J11.4): its folder
+                // survives, so a return to it is a file read, but the memory its pictures held
+                // goes back to the phone.
+                self.forget_textures(&report);
+                // The mirror the switch opened may be empty or older than the computer; a read
+                // fills it and swaps the rows when it answers. A switch to this phone's library
+                // asks for nothing.
+                self.sync_mirror();
+                // Back on this phone's library, the last copy's answer badges its cells (SL-J11.6)
+                // without waiting for a send to ask the wire again.
+                self.remember_mirror_held();
+                // Switching onto the computer's library pre-registers every 8×8 hint in the
+                // mirror so cells paint immediately before remote thumbnails arrive.
+                self.register_mirror_hints();
+                ctx.request_repaint();
+                true
+            }
+            Err(error) => {
+                self.ui
+                    .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)]));
+                false
+            }
+        }
+    }
+
+    /// The merged timeline's door (SL-J11.7): read the library the shell is not reading and hand
+    /// the page its rows.
+    ///
+    /// The read opens the other catalog for the length of one call and drops it again, so the
+    /// library on screen keeps its cursors and held edits; a folder that cannot be read is the
+    /// page's sentence rather than an empty list that would read as two empty libraries.
+    fn open_merged_library(&mut self) {
+        if !self.store.get().merged_timeline() {
+            return;
+        }
+        match self.sources.merged_cards() {
+            Ok(cards) => {
+                self.ui.merge_rows = cards;
+                self.ui.merge_error = None;
+            }
+            Err(error) => {
+                self.ui.merge_rows.clear();
+                self.ui.merge_error = Some(error);
+            }
+        }
+        // The page covers Settings, where its door is; a back returns to that section rather than
+        // to a second heading over the same rows.
+        self.ui.settings_open = false;
+        self.ui.merge_open = true;
+    }
+
+    /// Show a merged row (SL-J11.7): the library it is shown from is opened first when the shell
+    /// is reading the other one, and the photograph is then asked for by its content key.
+    fn open_merged_row(&mut self, ctx: &egui::Context, key: u64) {
+        let Some(card) = self.ui.merge_rows.iter().find(|row| row.key == key).cloned() else {
+            return;
+        };
+        // The row names the copy that is shown: this phone's when it holds one, the computer's
+        // otherwise.
+        let target = if card.in_phone > 0 {
+            ActiveSource::Phone
+        } else {
+            ActiveSource::Server
+        };
+        if self.sources.active() != target {
+            let active = match target {
+                ActiveSource::Phone => LibraryChoice::Phone,
+                ActiveSource::Server => LibraryChoice::Server,
+            };
+            if !self.switch_library(ctx, LibraryChoice::Both, active) {
+                return;
+            }
+        }
+        let Some(photo) = self.sources.engine().all_photos().into_iter().find(|photo| photo.key == key) else {
+            self.ui.merge_open = false;
+            self.ui.notice(i18n::tr("That photograph is no longer in the library"));
+            return;
+        };
+        self.ui.pending_open = Some(photo.id);
+        self.ui.merge_open = false;
+    }
+
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         // The computer's library takes none of this phone's own library actions (SL-J11.3).
         if let Some(sentence) = phone_only_refusal(self.sources.active(), &action) {
@@ -1268,52 +1382,7 @@ impl App {
                 }
             }
             Action::SetLibrarySource { mode, active } => {
-                // The mode is a choice, not a connection: the catalog it names is opened first and
-                // the choice written only once it opened, so a folder this app cannot read leaves
-                // the file's answer and the engine in hand where they were (SL-J11.3).
-                let (stored, open) = match mode {
-                    LibraryChoice::Phone => (LibrarySource::Phone, ActiveSource::Phone),
-                    LibraryChoice::Server => (LibrarySource::Server, ActiveSource::Server),
-                    LibraryChoice::Both => (
-                        LibrarySource::Both,
-                        match active {
-                            LibraryChoice::Server => ActiveSource::Server,
-                            LibraryChoice::Phone | LibraryChoice::Both => ActiveSource::Phone,
-                        },
-                    ),
-                };
-                match sources::choose_source(&mut self.sources, &mut self.store, stored, open) {
-                    Ok(report) => {
-                        self.ui.library_asked = true;
-                        self.ui.library_source = mode;
-                        self.ui.library_active = match report.to {
-                            ActiveSource::Phone => LibraryChoice::Phone,
-                            ActiveSource::Server => LibraryChoice::Server,
-                        };
-                        self.ui.notice(match report.to {
-                            ActiveSource::Phone => i18n::tr("Reading this phone’s library"),
-                            ActiveSource::Server => i18n::tr("Reading the computer’s library"),
-                        });
-                        // The library this phone is leaving keeps no textures (SL-J11.4): its
-                        // folder survives, so a return to it is a file read, but the memory its
-                        // pictures held goes back to the phone.
-                        self.forget_textures(&report);
-                        // The mirror the switch opened may be empty or older than the computer;
-                        // a read fills it and swaps the rows when it answers. A switch to this
-                        // phone's library asks for nothing.
-                        self.sync_mirror();
-                        // Back on this phone's library, the last copy's answer badges its cells
-                        // (SL-J11.6) without waiting for a send to ask the wire again.
-                        self.remember_mirror_held();
-                        // Switching onto the computer's library pre-registers every 8×8 hint in
-                        // the mirror so cells paint immediately before remote thumbnails arrive.
-                        self.register_mirror_hints();
-                        ctx.request_repaint();
-                    }
-                    Err(error) => self
-                        .ui
-                        .notice(i18n::fmt("The library could not be opened: {error}", &[("error", &error)])),
-                }
+                self.switch_library(ctx, mode, active);
             }
             Action::SetDensity(density) => {
                 // The density the person just chose is the answer again, so a pinch's column count
@@ -1477,6 +1546,20 @@ impl App {
             }
             Action::SendToDesktop(ids, remove) => self.send_to_desktop(ids, remove),
             Action::SetSendWifiOnly(on) => self.set_send_wifi_only(on),
+            Action::SetMergedTimeline(on) => {
+                // The switch is the person's alone (SL-J11.7): recorded here, and switched off
+                // closes the page it opened rather than leaving a list the opt-in no longer
+                // covers on the glass behind Settings.
+                if prefs::remember_merged(&mut self.store, on) {
+                    let _ = self.store.flush();
+                }
+                self.ui.merge_enabled = self.store.get().merged_timeline();
+                if !on {
+                    self.ui.merge_open = false;
+                }
+            }
+            Action::OpenMergedLibrary => self.open_merged_library(),
+            Action::OpenMergedRow(key) => self.open_merged_row(ctx, key),
             Action::SendCancel => {
                 self.link.cancel();
                 self.ui.notice(i18n::tr("Stopping the send…"));

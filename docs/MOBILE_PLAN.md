@@ -5453,6 +5453,36 @@ xtask screenshots` (nothing paints) and `cargo xtask mobile` (no phone-capable c
 this tick — the mobile change is library code with no surface). **Next:** SL-J11.7's surface and badge still
 wait on the owner's opt-in; SL-J11.8's Android rungs still wait on a host project and an NDK.
 
+**Progress (2026-12-07, SL-J11.7's merged timeline has its opt-in and its page).** The merge is no longer a
+read with no surface. Settings' library-source section offers `Show both libraries together` only in Both,
+off until the owner asks, and writes `PhonePrefs.sources.merged` through its own switch —
+`merged_timeline()` reads that answer through the same Both choice, so a file that later moves to one
+library keeps the opt-in for Both's return and paints nothing meanwhile. `Open both libraries` asks the
+host; `SourceManager::merged_cards` opens the catalog the shell is *not* reading for the length of one call
+and drops it again, so the open library keeps its cursors and held edits, and a folder that cannot be read is
+the page's sentence rather than an empty list. The page lists every photograph once, ordered by content key,
+with the 8×8 hint of the copy it is shown from (registered straight from the row, so the list paints before
+any decode), its name, and a badge that is `Both` when both libraries hold a copy and the owning library's
+word otherwise. A row taps through: the host moves the shell to that library through the same
+`switch_library` Settings uses when it is reading the other one, finds the photograph by content key, and
+`pending_open` has the shell select it and open the viewer on the next frame. Fail-then-pass:
+`sources::tests::the_merged_cards_carry_the_name_and_library_a_row_is_shown_from` (`E0599` no
+`merged_cards`) and `prefs::tests::the_merged_timeline_is_an_opt_in_that_only_both_can_use` (`E0425` no
+`remember_merged`) did not compile against the previous tree and pass now;
+`shell::tests::the_merged_page_names_the_library_of_every_photograph_once` and
+`shell::tests::the_merged_timeline_is_an_opt_in_beside_the_source_choice` failed on the missing fields and
+actions and pass now. Files: `apps/sortlens-mobile/src/prefs.rs`, `apps/sortlens-mobile/src/sources.rs`,
+`apps/sortlens-mobile/src/lib.rs`, `crates/ui/src/shell.rs`, the six `crates/ui/src/i18n/*.tsv`
+catalogues, this section and `docs/ROADMAP.md`. Gates: `cargo clippy -p sortlens-ui -p sortlens-mobile
+--all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-mobile the_merged` (3 passed);
+`cargo test -p sortlens-ui the_merged` (2 passed); the catalogue tests (`catalogs_load_and_routed_keys_have_rows`,
+`every_painted_literal_in_the_shell_and_the_host_comes_from_the_catalogues`) pass with the nine new keys in
+all six files. `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask screenshots` are recorded in
+`CHECKPOINT.md`; the page is phone-only and no screenshot scene paints it, so no baseline moved. Not run:
+`cargo xtask mobile` (this Mac has no Android NDK or Xcode project). **Next:** SL-J11's remaining work is
+SL-J11.8's Android intent filter and Keystore bridge, still blocked on an Android host project; the sources
+loop's other phases are done.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

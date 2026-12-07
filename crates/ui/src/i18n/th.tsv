@@ -1414,3 +1414,13 @@
 	Download cancelled	ยกเลิกการดาวน์โหลดแล้ว
 	Share cancelled	ยกเลิกการแชร์แล้ว
 	Stopping the download…	กำลังหยุดการดาวน์โหลด…
+	Both libraries	ทั้งสองไลบรารี
+	Show both libraries together	แสดงทั้งสองไลบรารีรวมกัน
+	Lists every photograph once, naming the library it comes from.	แสดงทุกภาพครั้งเดียว พร้อมระบุว่าเป็นภาพจากไลบรารีใด
+	Open both libraries	เปิดทั้งสองไลบรารี
+	{n} photographs · {both} in both libraries	{n} ภาพ · {both} ภาพอยู่ในทั้งสองไลบรารี
+	Neither library has a photograph to show yet.	ยังไม่มีภาพให้แสดงในไลบรารีใดเลย
+	The other library could not be read: {error}	อ่านไลบรารีอีกแห่งไม่ได้: {error}
+	Read both libraries again	อ่านทั้งสองไลบรารีอีกครั้ง
+	{name}, {library}	{name}, {library}
+	That photograph is no longer in the library	ภาพนั้นไม่อยู่ในไลบรารีแล้ว
