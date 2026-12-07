@@ -1029,6 +1029,31 @@ fn a_phone_sidebar_takes_the_screen() {
     assert_every_scene_matched();
 }
 
+/// The first-run question, before the shell has a library the person chose (SL-J11.3).
+///
+/// The phase's code was proved by tests; this is the frame a person actually meets. At 390 points the
+/// question stands the shell down rather than floating over a grid nobody chose, so the baseline is one
+/// page on the empty window every build starts with: the three setups, the computer's closed row with
+/// the door to pairing, and `Set up later` — the fallback every build before the choice gave.
+#[test]
+fn the_source_question_paints_a_first_run_in_both_themes() {
+    let mut library = library();
+    for kind in THEMES {
+        let mut scene = new_scene(kind, library.take(), &library.cache());
+        // A first launch: the host has not asked, so the question is the screen. The folder is left
+        // unset like the Welcome scene, because a first run has no library open to scope.
+        scene.state.library_asked = false;
+        library.keep(shoot_at(
+            kind,
+            scene,
+            &format!("phone-source-question-{}", kind_id(kind)),
+            egui::vec2(390.0, 780.0),
+        ));
+    }
+
+    assert_every_scene_matched();
+}
+
 /// A canvas squeezed by both docks: the header keeps its name whole and its controls, and gives up the rest.
 ///
 /// 3B.6 (e) was reported at 900 points with both docks open, where the header's left block was handed the
