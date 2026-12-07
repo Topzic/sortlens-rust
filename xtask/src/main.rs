@@ -1291,6 +1291,9 @@ fn docs() -> Result<(), String> {
     problems.extend(retired_library_claims(&mobile_plan, &architecture));
     // SL-J11.8's honest note for the token store: the guide states the limit and the plan records it.
     problems.extend(android_token_store(&remote, std::slice::from_ref(&mobile_plan)));
+    // SL-J11.9's open list: the status paragraph calls SL-J11 a buildable row that stays open, and
+    // the list a reader scrolls to has to say what is left of it.
+    problems.extend(readme_open_list_names_sources(&readme));
 
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
@@ -1379,6 +1382,32 @@ fn retired_library_claims(plan: &str, architecture: &str) -> Vec<String> {
         );
     }
     problems
+}
+
+/// The README's open list has to name the rows that are still open (SL-J11.9).
+///
+/// The status paragraph at the top of `README.md` names **SL-J10** and **SL-J11** as the two
+/// buildable rows that stay open, and `docs/ROADMAP.md` confirms both are unticked. The
+/// "What is still open" list further down is where a reader goes to find out what is left, and it
+/// described the phone app but said nothing about the source feature — so the paragraph promised a
+/// row the list never explained. This checks the one fact that has one right answer: both open rows
+/// are named *inside that section*, not merely somewhere in the file.
+///
+/// A section ends at the next heading of the same or higher rank, so the "Deliberately absent"
+/// paragraph that follows is not the open list and does not count. The rows are read as their
+/// `(code)` label, which is how both are written, so a rewording of the prose is not a failure.
+fn readme_open_list_names_sources(readme: &str) -> Vec<String> {
+    let heading = "### What is still open";
+    let Some(start) = readme.find(heading) else {
+        return vec!["README.md has no \"What is still open\" section, where the open rows are listed".to_string()];
+    };
+    let body = &readme[start + heading.len()..];
+    let section = body.find("\n### ").or_else(|| body.find("\n## ")).map_or(body, |end| &body[..end]);
+    ["SL-J10", "SL-J11"]
+        .into_iter()
+        .filter(|row| !section.contains(row))
+        .map(|row| format!("README.md's \"What is still open\" does not name {row}, a row docs/ROADMAP.md leaves open"))
+        .collect()
 }
 
 /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
@@ -1664,6 +1693,25 @@ mod tests {
         let missing = retired_library_claims("- `apps/sortlens-mobile/src/lib.rs` nothing about sources", "- Phones.");
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("reads either library"), "{missing:?}");
+    }
+
+    /// SL-J11.9's sweep: the README's open list has to name what is left of the source feature, so
+    /// the status paragraph cannot claim a buildable row that the list below never describes.
+    #[test]
+    fn the_sweep_reports_an_open_list_that_forgets_the_sources_row() {
+        let open = "### What is still open\n\n- **Scale benches.** unmeasured.\n\nWork that needs something.";
+        let problems = readme_open_list_names_sources(open);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("SL-J10"), "{problems:?}");
+        assert!(problems[1].contains("SL-J11"), "{problems:?}");
+
+        let kept = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** Still open: the merged timeline, behind an opt-in.\n\nWork that needs something.";
+        assert!(readme_open_list_names_sources(kept).is_empty(), "the recorded remainder passes");
+        // A mention above the open list is not the list: the status paragraph names SL-J11 already.
+        let elsewhere = "**SL-J11** makes the source a choice.\n\n### What is still open\n\n- **Phone app (SL-J10).**\n";
+        let above = readme_open_list_names_sources(elsewhere);
+        assert_eq!(above.len(), 1, "a mention above the list is not the list: {above:?}");
+        assert!(above[0].contains("SL-J11"), "{above:?}");
     }
 
     /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).

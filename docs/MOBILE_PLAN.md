@@ -5395,6 +5395,33 @@ Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-ta
 late ROADMAP milestone rows, the README status paragraph and the stale-phrase search against the whole
 tree — then SL-J11.7's merged timeline whenever the owner opts in.
 
+**Progress (2026-12-07, the README's open list names what is left of the library source).** SL-J11's
+remaining work is two genuinely blocked rows and one honest gap the sweep kept finding by hand. The stale
+phrases are clean (a search over `*.md` for `no cloud`, `No account, no cloud`, `phone does not yet
+expose a remote library` finds only the contract, this section's own phase text and dated notes quoting
+the retired wording — no live claim). The two blocked rows are SL-J11.7's merged timeline, behind the
+owner's explicit opt-in, and SL-J11.8's Android intent filter and Keystore bridge, which need an Android
+host project this tree does not have (there is no `apps/sortlens-mobile/android`, and `android_main` has
+no intent plumbing today). What was actually wrong was the README: its status paragraph calls **SL-J11**
+one of the two buildable rows that stay open, and the "What is still open" list a reader scrolls to
+described the phone app but never mentioned the source feature, so the open row had no explanation
+anywhere a reader would look. `xtask`'s `readme_open_list_names_sources` now requires the list to name
+both open rows (read as their `(code)` label, in that section only — a mention above the heading does not
+count), and `cargo xtask docs` fails when one is dropped. The README entry names the merged timeline as the
+owner's opt-in and Android's two rungs as blocked on a host project, and points at `docs/REMOTE.md` for the
+token limit instead of restating a promise. Fail-then-pass:
+`the_sweep_reports_an_open_list_that_forgets_the_sources_row` did not compile against the previous tree
+(`E0425 cannot find function readme_open_list_names_sources`) and passes now; `cargo xtask docs` was red on
+this root `README.md's "What is still open" does not name SL-J11` and is clean for it after the edit.
+Files: `xtask/src/main.rs`, `README.md`, this section and `docs/ROADMAP.md`. Gates: `cargo fmt --all
+-- --check` clean; `cargo clippy -p xtask --all-targets -- -D warnings` (exit 0); `cargo test -p xtask
+--bin xtask` (98 passed). `cargo xtask ci` and `cargo xtask snapshot` recorded in `CHECKPOINT.md` with
+the numbers they printed; `cargo xtask docs`'s one remaining problem is another loop's untracked
+`docs/SL-J12_MEDIA_PERF.md`, not this slice. Not run: `cargo xtask screenshots` (nothing paints) and
+`cargo xtask mobile` (no phone-facing crate changed). **Next:** SL-J11.7's merged timeline only when the
+owner opts in, and SL-J11.8's Android rungs when an Android host project and an NDK exist; otherwise the
+sweep is closed.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

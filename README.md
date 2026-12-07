@@ -168,6 +168,11 @@ thumbnails, the shipped coastline and the tile-folder map have already shipped.
   entry points, a phone layout, settings and Send to desktop. CI compiles both targets, and the release
   workflow produces a signed APK. Still open: a run on a device, the iOS Photos library, an `.ipa`, a
   Play App Bundle, and a release key that lets one APK update another.
+- **Library source (SL-J11).** The phone's shell runs on its own library or the paired computer's,
+  and every phase the contract names is built. Still open: the merged timeline across both libraries,
+  which stays behind the owner's explicit opt-in; and Android's intent filter and Keystore bridge,
+  which need an Android host project this tree does not have — the token stays in a `0600` file
+  there, as `docs/REMOTE.md` says.
 - **`craft-ipc`.** Declared and unused. Nothing in the app consumes it yet.
 - **Scale benches.** 100k scroll time, RSS and GPU frame time are listed in `docs/PERF.md` as
   unmeasured on this machine.

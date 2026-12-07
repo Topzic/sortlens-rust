@@ -4321,7 +4321,13 @@ the on-device Files/Documents round trip remains open.
     Suggestions worker after its undo — the undo is a catalog write, the panel asks again, and the test
     looked for the dismiss `×` after three frames while the row was still a spinner. It now waits for the
     re-asked pass with the same poll budget as its first wait; red under a 50 ms slowed worker at CI's own
-    line, green after, and 439 of 439 `sortlens-ui` tests pass at the ordinary speed.
+    line, green after, and 439 of 439 `sortlens-ui` tests pass at the ordinary speed. **Also
+    2026-12-07:** the README status paragraph's half — the open list. The paragraph calls SL-J11 a
+    buildable row that stays open, and "What is still open" described the phone app but never mentioned
+    it; `xtask`'s `readme_open_list_names_sources` now requires that section to name both open rows, and
+    `cargo xtask docs` fails when one is dropped (`the_sweep_reports_an_open_list_that_forgets_the
+    _sources_row`, red on the missing helper, green after). The stale-phrase search is clean; what stays
+    open is SL-J11.7's owner opt-in and SL-J11.8's Android host project, both named in the README entry.
 
 - [x] 3d. **Fast media on the phone (SL-J12)** — make the phone's grid and viewer fast when the
   computer's originals are large camera raws, let the owner open a full image on explicit request,

@@ -13435,6 +13435,39 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   paragraph and the stale-phrase search over the whole tree); SL-J11.7's merged timeline stays the owner's
   opt-in.
 
+## 2026-12-07 (two-hundred-and-fifty-third) — the README's open list names what is left of the library source
+
+- **Slice.** SL-J11.9's sweep, the last unblocked half. SL-J11's remaining rows are SL-J11.7's merged
+  timeline (behind the owner's explicit opt-in) and SL-J11.8's Android intent filter and Keystore bridge
+  (needs an Android host project this tree lacks: no `apps/sortlens-mobile/android`, and `android_main`
+  has no intent plumbing). The stale-phrase search is clean: over `*.md`, `no cloud`, `No account, no
+  cloud` and `phone does not yet expose a remote library` appear only in the contract, the plan's phase
+  text and dated notes that quote the retired wording. The real gap was the README. Its status paragraph
+  names **SL-J11** as a buildable row that stays open, and the "What is still open" list a reader scrolls
+  to described the phone app but never the source feature, so the open row was explained nowhere a reader
+  looks. The README entry now names the merged timeline as the owner's opt-in and Android's two rungs as
+  blocked on a host project, and points at `docs/REMOTE.md` for the token limit.
+- **Gate.** `xtask`'s `readme_open_list_names_sources` reads that one section (ending at the next
+  same-or-higher heading, so the "Deliberately absent" paragraph after it does not count) and fails when
+  `SL-J10` or `SL-J11` is missing; `cargo xtask docs` calls it.
+- **Fail-then-pass.** `the_sweep_reports_an_open_list_that_forgets_the_sources_row` did not compile against
+  the previous tree (`E0425 cannot find function readme_open_list_names_sources`) and passes now.
+  `cargo xtask docs` was red on this root — `README.md's "What is still open" does not name SL-J11` — and is
+  clean for it after the edit.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p xtask --all-targets -- -D warnings`
+  (exit 0); `cargo test -p xtask --bin xtask` (98 passed); `cargo xtask ci` exit 0 (fmt, clippy over the
+  workspace, every suite, layers, roots, assets, fonts, version, attribution, a11y, docs, templates,
+  workflows) and `cargo xtask snapshot` exit 0 (`every_published_output_is_unchanged`, 5 passed).
+  `cargo xtask docs`'s one remaining problem is another loop's untracked `docs/SL-J12_MEDIA_PERF.md`, which
+  this tick neither wrote nor stages. Not run: `cargo xtask screenshots` (nothing paints) and
+  `cargo xtask mobile` (no phone-facing crate changed).
+- **Files.** `xtask/src/main.rs`, `README.md`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+  No product code and no interface string, so the six catalogues are unchanged.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11.7's merged timeline only when the owner opts in, and SL-J11.8's Android rungs when an
+  Android host project and an NDK exist. Nothing else in the phase list is open and runnable here.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
