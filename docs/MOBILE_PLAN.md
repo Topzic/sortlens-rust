@@ -5576,6 +5576,20 @@ contain — a stale `BUNDLE_ID` fixture in the working tree's uncommitted `xtask
 (this Mac has no Android NDK or Gradle host project), and `cargo xtask ios` (the iOS host change is a
 signature, not a behaviour). **Next:** SL-J11.8's Android Keystore bridge, which needs the host project
 this manifest is ready for; the sources loop's other phases are done.
+**Progress (2026-12-07, main's phone frame is repainted by the run that failed on it).** `a71456d`
+put the amber filter button in the canvas header and the committed `lavapipe/phone-charcoal`
+baseline kept the header without it, so CI's `screenshots` job has failed
+`a_phone_window_opens_on_the_grid` on every push since; this Mac has no lavapipe adapter, so the
+failing run's upload is the paint: run `47882526773`'s `screenshot-set` artifact was adopted with
+`SORTLENS_SNAPSHOT_SET=lavapipe cargo xtask screenshots --adopt`, and the committed frame is
+byte-identical to its `phone-charcoal.new.png` (sha256 `9658d16e…`). Files: the one baseline,
+`CHECKPOINT.md` and this note; no code, string or selection changed, and no `SL-J11.x` row moves
+(the commits that earned them are already ticked). Gates: `cargo fmt --all -- --check` clean;
+`cargo xtask snapshot` 5 passed; `cargo xtask ci` failed on the working tree's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`)
+and on two untracked documents it reads, none of them this slice's; `cargo xtask screenshots` cannot run on this Mac
+(it compares against the unset-set root, where every scene mismatches this adapter). **Next:** SL-J11.8's Android
+Keystore bridge, which still needs the host project its row names.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

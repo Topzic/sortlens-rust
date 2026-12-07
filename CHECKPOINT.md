@@ -1,5 +1,28 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fifty-seventh) — main's phone frame is repainted by the run that failed on it
+
+- **Slice.** `a71456d` put the amber filter button in the canvas header; the committed
+  `lavapipe/phone-charcoal` baseline still held the header without it, so CI's `screenshots` job has
+  failed one scene, `a_phone_window_opens_on_the_grid`, on every push since (`Diff: 922`; the changed
+  box is x 180–352, y 54–77 of 390×780 — the funnel and the order menu it pushed left). This Mac has
+  no lavapipe adapter, so the failing run's own upload is the paint to adopt, not something this
+  machine can paint. Downloaded run `47882526773`'s `screenshot-set` artifact (head `0681f67`;
+  `3d65bf9` touches no painting code) and adopted it with `SORTLENS_SNAPSHOT_SET=lavapipe cargo xtask
+  screenshots --adopt`. The committed frame is byte-identical to the uploaded
+  `lavapipe/phone-charcoal.new.png` (sha256 `9658d16e…`).
+- **Fail-then-pass.** The failing gate is CI's `screenshots` job: `47851960902` (head `a71456d`) and
+  `47882526773` (head `0681f67`) both failed `a_phone_window_opens_on_the_grid` with
+  `lavapipe/phone-charcoal … Diff: 922`. The pass is the next run of that job on this commit, which
+  compares the adopted frame.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo xtask snapshot` 5 passed; `cargo xtask ci`
+  failed on the working tree's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`,
+  101 passed) and on two untracked documents that gate reads, all of it belonging to another agent and
+  none of it in this commit. `cargo xtask screenshots` cannot run on this Mac: it compares against the
+  unset-set root and every scene mismatches on this adapter (notes from the gate's own `places`, `settings`
+  and phone scenes), which is why the frame above is the runner's paint. `cargo xtask mobile` not run —
+  no Android NDK.
+- **Next.** SL-J11.8's Android Keystore bridge, still needing the host project its row names.
 ## 2026-12-07 (two-hundred-and-fifty-second) — Android opens the pairing link, and a refused link costs a sentence
 
 - **Slice.** SL-J11.8's intent-filter rung, the last named piece of the pairing-link bullet. iOS already
