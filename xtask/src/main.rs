@@ -1312,6 +1312,9 @@ fn docs() -> Result<(), String> {
     // SL-J11.9's open list: the status paragraph calls SL-J11 a buildable row that stays open, and
     // the list a reader scrolls to has to say what is left of it.
     problems.extend(readme_open_list_names_sources(&readme));
+    // The same list may not name a rung that has shipped as still missing: the merged timeline has
+    // a door and Android opens the pairing link, so only the Keystore bridge is left in that row.
+    problems.extend(retired_sources_limits(&readme));
 
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
@@ -1414,18 +1417,68 @@ fn retired_library_claims(plan: &str, architecture: &str) -> Vec<String> {
 /// A section ends at the next heading of the same or higher rank, so the "Deliberately absent"
 /// paragraph that follows is not the open list and does not count. The rows are read as their
 /// `(code)` label, which is how both are written, so a rewording of the prose is not a failure.
-fn readme_open_list_names_sources(readme: &str) -> Vec<String> {
+fn readme_open_list(readme: &str) -> Option<&str> {
     let heading = "### What is still open";
-    let Some(start) = readme.find(heading) else {
+    let start = readme.find(heading)?;
+    let body = &readme[start + heading.len()..];
+    Some(body.find("\n### ").or_else(|| body.find("\n## ")).map_or(body, |end| &body[..end]))
+}
+
+/// The rungs the source feature has already shipped, which the open list may not deny (SL-J11.9).
+///
+/// The merged timeline got its door on 2026-12-07 — `Open both libraries` in Settings' library
+/// source section, the page behind it, and a row that opens its photograph in the owning library —
+/// and Android opens the pairing link through the intent filter `cargo xtask android` generates the
+/// same day. The list kept saying the timeline "stays behind the owner's explicit opt-in, since
+/// nothing opens it yet" and named "Android's intent filter and Keystore bridge" as one wait, which
+/// told a reader that two shipped rungs were missing and hid the one that is: the Keystore bridge.
+/// This is a fact a later edit can quietly undo, so it is checked rather than left to prose.
+///
+/// Only the open list is read: the dated progress notes keep their history, and a note that records
+/// what was blocked then is evidence, not a claim about the app today.
+fn retired_sources_limits(readme: &str) -> Vec<String> {
+    let Some(section) = readme_open_list(readme) else {
+        return Vec::new();
+    };
+    let folded = fold_claims(section);
+    let mut problems = Vec::new();
+    if folded.contains("nothing opens it") {
+        problems.push(
+            "README.md's \"What is still open\" says nothing opens the merged timeline, which Settings' `Open both libraries` and its page do since 2026-12-07"
+                .to_string(),
+        );
+    }
+    if folded.contains("intent filter") {
+        problems.push(
+            "README.md's \"What is still open\" still names Android's intent filter, which `cargo xtask android` generates since 2026-12-07; the row's remaining limit is the Keystore bridge"
+                .to_string(),
+        );
+    }
+    problems
+}
+
+fn readme_open_list_names_sources(readme: &str) -> Vec<String> {
+    let Some(section) = readme_open_list(readme) else {
         return vec!["README.md has no \"What is still open\" section, where the open rows are listed".to_string()];
     };
-    let body = &readme[start + heading.len()..];
-    let section = body.find("\n### ").or_else(|| body.find("\n## ")).map_or(body, |end| &body[..end]);
     ["SL-J10", "SL-J11"]
         .into_iter()
         .filter(|row| !section.contains(row))
         .map(|row| format!("README.md's \"What is still open\" does not name {row}, a row docs/ROADMAP.md leaves open"))
         .collect()
+}
+
+/// A claim as it reads once the wrapping is gone.
+///
+/// Prose wraps and quotes words, so a phrase a gate looks for has to be compared the way a reader
+/// takes it: letters and digits, one space between words, case folded.
+fn fold_claims(text: &str) -> String {
+    let spaced = text
+        .to_lowercase()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character } else { ' ' })
+        .collect::<String>();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
@@ -1437,22 +1490,12 @@ fn readme_open_list_names_sources(readme: &str) -> Vec<String> {
 /// that sentence would be false until the bridge lands. Reading the plan's note too keeps every
 /// guide that predates M8 honest. The phrases are folded the same way as `retired_library_claims`.
 fn android_token_store(guide: &str, documents: &[String]) -> Vec<String> {
-    // A rewrapped line and a quoted word are the same claim, so the text is folded to letters,
-    // digits and single spaces before a phrase is looked for.
-    let fold = |text: &str| {
-        let spaced = text
-            .to_lowercase()
-            .chars()
-            .map(|character| if character.is_ascii_alphanumeric() { character } else { ' ' })
-            .collect::<String>();
-        spaced.split_whitespace().collect::<Vec<_>>().join(" ")
-    };
     let claims = "keeps its token in a 0600 file";
     let mut problems = Vec::new();
-    let kept = fold(guide).contains(claims);
+    let kept = fold_claims(guide).contains(claims);
     // A sentence that says where the token is *not* kept names the Keystore to refuse it, so only a
     // claim that it is kept there counts as the upgrade this build has not made.
-    let upgraded = fold(guide).contains("token is in the android keystore");
+    let upgraded = fold_claims(guide).contains("token is in the android keystore");
     if !kept {
         problems.push(format!(
             "docs/REMOTE.md no longer says Android {claims} beside its catalogue, the limit SL-J11.8 records instead of Keystore parity"
@@ -1463,7 +1506,7 @@ fn android_token_store(guide: &str, documents: &[String]) -> Vec<String> {
             "docs/REMOTE.md says the token is kept rather than in the Android Keystore, which no bridge in this tree does".to_string(),
         );
     }
-    let said = documents.iter().any(|text| fold(text).contains(claims));
+    let said = documents.iter().any(|text| fold_claims(text).contains(claims));
     if !said {
         problems.push(format!(
             "docs/MOBILE_PLAN.md no longer records that Android {claims} rather than the Keystore (SL-J11.8)"
@@ -1723,13 +1766,38 @@ mod tests {
         assert!(problems[0].contains("SL-J10"), "{problems:?}");
         assert!(problems[1].contains("SL-J11"), "{problems:?}");
 
-        let kept = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** Still open: the merged timeline, behind an opt-in.\n\nWork that needs something.";
+        let kept = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** Still open: Android's Keystore bridge; the token is in a file there.\n\nWork that needs something.";
         assert!(readme_open_list_names_sources(kept).is_empty(), "the recorded remainder passes");
         // A mention above the open list is not the list: the status paragraph names SL-J11 already.
         let elsewhere = "**SL-J11** makes the source a choice.\n\n### What is still open\n\n- **Phone app (SL-J10).**\n";
         let above = readme_open_list_names_sources(elsewhere);
         assert_eq!(above.len(), 1, "a mention above the list is not the list: {above:?}");
         assert!(above[0].contains("SL-J11"), "{above:?}");
+    }
+
+    /// SL-J11.9's open list may not deny a rung that shipped: the merged timeline has a door and
+    /// Android opens the pairing link, so the list that said otherwise is a false limit and hides the
+    /// one that is real.
+    #[test]
+    fn the_sweep_reports_an_open_list_that_retires_a_built_rung() {
+        let stale = "### What is still open\n\n- **Library source (SL-J11).** The merged timeline stays behind the owner's explicit opt-in, since nothing opens it yet; and Android's intent filter and Keystore bridge, which need an Android host project.\n";
+        let problems = retired_sources_limits(stale);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("merged timeline"), "{problems:?}");
+        assert!(problems[1].contains("intent filter"), "{problems:?}");
+
+        // The wording this tree ships: only the Keystore bridge is named, and neither retired
+        // sentence is back. The wrapping and the quotes are the reader's, not the gate's.
+        let kept = "### What is still open\n\n- **Library source (SL-J11).** Still open: Android's\n  Keystore bridge, which waits on a host project.\n";
+        assert!(
+            retired_sources_limits(kept).is_empty(),
+            "the shipped wording passes: {:?}",
+            retired_sources_limits(kept)
+        );
+
+        // A note above the list is history, not the open list.
+        let above = "The timeline had no door: nothing opens it yet.\n\n### What is still open\n\n- **Library source (SL-J11).** Android's Keystore bridge.\n";
+        assert!(retired_sources_limits(above).is_empty(), "the prose above the list is not the list");
     }
 
     /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).

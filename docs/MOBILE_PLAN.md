@@ -5589,6 +5589,34 @@ byte-identical to its `phone-charcoal.new.png` (sha256 `9658d16e…`). Files: th
 and on two untracked documents it reads, none of them this slice's; `cargo xtask screenshots` cannot run on this Mac
 (it compares against the unset-set root, where every scene mismatches this adapter). **Next:** SL-J11.8's Android
 Keystore bridge, which still needs the host project its row names.
+**Progress (2026-12-07, the open list stops retiring the rungs that shipped).** SL-J11.9's second
+sweep, on the half of the README a reader scrolls to. Its "Library source (SL-J11)" bullet still said
+the merged timeline "stays behind the owner's explicit opt-in, since nothing opens it yet" and named
+"Android's intent filter and Keystore bridge" as one wait that needs "an Android host project this
+tree does not have". Two of those three clauses stopped being true on 2026-12-07: Settings' `Open
+both libraries` opens the page and a row opens its photograph in the owning library, and `cargo xtask
+android` generates the intent filter the trampoline runs on. The bullet now names the whole built
+surface — onboarding's source question, Settings' switch, the chip, the mirror's sync and reads, the
+wire's writes and staged cull, the upload's dedupe, the merged timeline behind the opt-in — and
+leaves the one real limit, the Keystore bridge, which waits on an Android host project this tree
+generates but has no device here to verify. The gate that guards the open list
+(`readme_open_list_names_sources`) keeps its row check; beside it `retired_sources_limits` folds that
+section and refuses the two retired sentences (`nothing opens it`, `intent filter`), so a later edit
+cannot quietly restore either one, and the folding `android_token_store` kept to itself is now one
+`fold_claims` both call. The dated notes above still record what was blocked then; only the list a
+reader takes as today is checked. Fail-then-pass: with the check and the old bullet, `cargo xtask
+docs` exited 1 with both problems (the merged timeline, then the intent filter) beside another loop's
+untracked `docs/SL-J12_MEDIA_PERF.md`; after the rewrite it prints that file alone. Files: `README.md`,
+`xtask/src/main.rs`, this section, `CHECKPOINT.md`. Gates: `cargo fmt --all -- --check` clean; `cargo
+clippy -p xtask --all-targets -- -D warnings` exit 0; `cargo test -p xtask the_sweep_reports_an_open_list`
+2 passed; `cargo xtask docs` 1 problem (the other loop's untracked document, none of this tick's);
+`cargo xtask snapshot` 5 passed; the full `cargo xtask ci` stopped where the previous two entries
+record, on another loop's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`,
+102 passed against 1 failed), and its docs step also reads that loop's untracked
+`docs/SL-J12_MEDIA_PERF.md`. No `SL-J11.x` row moves: SL-J11.8 stays open for the Keystore bridge.
+**Next:**
+SL-J11.8's Android Keystore bridge, still without a device to verify it; the sources loop's other
+phases are done.
 
 ## Next slice and execution rules
 

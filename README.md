@@ -169,11 +169,12 @@ thumbnails, the shipped coastline and the tile-folder map have already shipped.
   workflow produces a signed APK. Still open: a run on a device, the iOS Photos library, an `.ipa`, a
   Play App Bundle, and a release key that lets one APK update another.
 - **Library source (SL-J11).** The phone's shell runs on its own library or the paired computer's,
-  and every phase the contract names is built. Still open: the merged timeline's surface — the merge
-  itself, `sources::MergedTimeline`, is a pure read of both libraries by content key — which stays
-  behind the owner's explicit opt-in, since nothing opens it yet; and Android's intent filter and Keystore bridge,
-  which need an Android host project this tree does not have — the token stays in a `0600` file
-  there, as `docs/REMOTE.md` says.
+  and every phase the contract names is built: onboarding's source question, Settings' switch and
+  the chip, the mirror's sync and reads, the wire's writes and staged cull, the upload's dedupe,
+  and the merged timeline behind the owner's opt-in (`Open both libraries` lists both libraries once
+  by content key, with the badge of the one each row is shown from). Still open: Android's Keystore
+  bridge, which waits on an Android host project this tree generates but has no device here to
+  verify — the token stays in a `0600` file there, as `docs/REMOTE.md` says.
 - **`craft-ipc`.** Declared and unused. Nothing in the app consumes it yet.
 - **Scale benches.** 100k scroll time, RSS and GPU frame time are listed in `docs/PERF.md` as
   unmeasured on this machine.

@@ -13689,6 +13689,36 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
 - **Next.** SL-J11's only remaining row is SL-J11.8's Android intent filter and Keystore bridge, still
   blocked on an Android host project and an NDK; the sources loop's other phases are done.
+## 2026-12-07 (two-hundred-and-fifty-seventh) — the open list stops retiring the rungs that shipped
+
+- **Slice.** SL-J11.9's second sweep, on the README's "What is still open" bullet a reader takes as
+  today. It still said the merged timeline "stays behind the owner's explicit opt-in, since nothing
+  opens it yet" and named "Android's intent filter and Keystore bridge" as one wait needing "an
+  Android host project this tree does not have"; two of those three clauses stopped being true on
+  2026-12-07 (Settings' `Open both libraries` and its page; `cargo xtask android` generating the
+  intent filter the trampoline runs on), so the list retired two shipped rungs and hid the one real
+  limit. The bullet now names the built surface and leaves only the Keystore bridge, which waits on
+  an Android host project this tree generates but has no device here to verify. The gate that guards
+  the list (`readme_open_list_names_sources`) keeps its row check; `retired_sources_limits` folds that
+  section and refuses the two retired sentences, and the folding `android_token_store` kept to itself
+  is now one `fold_claims` both call. Dated progress notes keep their history; only the list is
+  checked. No string, selection or frame changes, and no `SL-J11.x` row moves.
+- **Fail-then-pass.** `tests::the_sweep_reports_an_open_list_that_retires_a_built_rung` pins the two
+  refusals, the shipped wording and that prose above the list is not the list; with the check and the
+  old bullet, `cargo xtask docs` exited 1 printing both problems (merged timeline, then intent filter)
+  and prints only another loop's untracked `docs/SL-J12_MEDIA_PERF.md` after the rewrite.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p xtask --all-targets -- -D warnings`
+  exit 0; `cargo test -p xtask the_sweep_reports_an_open_list` 2 passed; `cargo xtask docs` 1 problem
+  (the foreign untracked document); `cargo xtask snapshot` 5 passed. The full `cargo xtask ci` ran the
+  workspace tests and stopped on the same foreign file every recent entry records: the working tree's
+  uncommitted `xtask/src/ios.rs` fails its own `ios::tests::a_stopped_app_is_not_a_launch` (102 passed,
+  1 failed). That edit belongs to another loop, was not staged, and was not touched. Not run:
+  `cargo xtask screenshots` (no paint changes) and `cargo xtask mobile` (no phone-facing crate).
+- **Files.** `README.md`, `xtask/src/main.rs`, `docs/MOBILE_PLAN.md`, `CHECKPOINT.md`.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11.8's Android Keystore bridge, still blocked on a device and an NDK this machine
+  does not have (the generated bundle is what it builds into); the sources loop's other phases are done.
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test
