@@ -55,5 +55,6 @@ jobs:
           name: screenshot-set
           path: |
             crates/ui/tests/snapshots/lavapipe/**/*.new.png
+            crates/ui/tests/snapshots/lavapipe/*.new.png
             crates/ui/tests/snapshots/lavapipe/*.png
           if-no-files-found: warn
