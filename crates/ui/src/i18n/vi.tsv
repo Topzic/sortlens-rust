@@ -1372,3 +1372,14 @@
 	The computer could not copy the photos: {error}	Máy tính không thể sao chép ảnh: {error}
 	A copy is already running	Đang có một lần sao chép chạy
 	Nothing to copy: the chosen photos have no readable files	Không có gì để sao chép: những ảnh đã chọn không có tệp đọc được
+	Preview	Xem trước
+	Full	Đầy đủ
+	View original ({size})	Xem ảnh gốc ({size})
+	Cancel original download	Hủy tải ảnh gốc
+	Downloading original…	Đang tải ảnh gốc…
+	Downloading original… {done} of {total}	Đang tải ảnh gốc… {done} trên {total}
+	Showing the original photograph.	Đang hiển thị ảnh gốc.
+	Cellular data: downloading {size} uses your mobile data allowance.	Dữ liệu di động: tải xuống {size} sẽ sử dụng dung lượng dữ liệu di động của bạn.
+	Cancelled downloading the original	Đã hủy tải ảnh gốc
+	Showing the full preview because this phone cannot decode the original format.	Đang hiển thị bản xem trước đầy đủ vì điện thoại này không thể giải mã định dạng gốc.
+	Could not download the original: {reason}	Không thể tải ảnh gốc: {reason}

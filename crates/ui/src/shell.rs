@@ -472,6 +472,74 @@ pub enum Action {
     /// Remove one keyword from every photo on the computer (SL-J11.5), the vocabulary's other
     /// write and the same rule about whose catalogue owns the word.
     DeleteTagRemote(String),
+    /// Download and display the full original file for one remote photograph (SL-J12 S6).
+    /// Only ever emitted by an explicit tap on "View original" — plain viewing never asks for `/original`.
+    ViewOriginal(PhotoId),
+    /// Cancel an in-flight "View original" download for one remote photograph (SL-J12 S6).
+    CancelViewOriginal(PhotoId),
+}
+
+/// Which image tier the phone viewer is currently painting for a remote photograph (SL-J12 S6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerTier {
+    /// The 1024 px preview tier (or the cached grid copy standing in while Preview loads).
+    Preview,
+    /// The 2048 px detail tier, fetched once on pinch/zoom past preview resolution.
+    Full,
+    /// The original file, downloaded only on explicit user request.
+    Original,
+}
+
+impl ViewerTier {
+    /// Localized label for the viewer's small tier badge and Info sheet quality row.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Preview => tl!("Preview"),
+            Self::Full => tl!("Full"),
+            Self::Original => tl!("Original"),
+        }
+    }
+}
+
+/// State of an explicit "View original" request for the active remote photograph (SL-J12 S6).
+#[derive(Clone, Default)]
+pub struct ViewerOriginalState {
+    /// The photograph this state belongs to, if any.
+    pub photo_id: Option<PhotoId>,
+    /// Active download progress `(done_bytes, total_bytes)`; `total_bytes == 0` means unknown.
+    pub downloading: Option<(u64, u64)>,
+    /// Loaded original texture ready to paint in the viewer.
+    pub texture: Option<egui::TextureHandle>,
+    /// Clear status note when the phone fell back to `Full`, cancelled, or failed.
+    pub note: Option<String>,
+}
+
+impl std::fmt::Debug for ViewerOriginalState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerOriginalState")
+            .field("photo_id", &self.photo_id)
+            .field("downloading", &self.downloading)
+            .field("texture", &self.texture.is_some())
+            .field("note", &self.note)
+            .finish()
+    }
+}
+
+impl ViewerOriginalState {
+    /// Drop any original download state, texture, and status note.
+    pub fn clear(&mut self) {
+        self.photo_id = None;
+        self.downloading = None;
+        self.texture = None;
+        self.note = None;
+    }
+
+    /// Whether an original download is currently active for `id`.
+    #[must_use]
+    pub fn is_downloading(&self, id: PhotoId) -> bool {
+        self.photo_id == Some(id) && self.downloading.is_some()
+    }
 }
 
 /// A destructive context-menu row waiting for the person to say yes.
@@ -1568,6 +1636,15 @@ pub struct UiState {
     /// The frame `photo_zoom` belongs to. A new frame opens fitted rather than inheriting the last
     /// frame's magnification.
     pub photo_zoom_for: Option<PhotoId>,
+    /// Remote photograph for which `Tier::Full` (2048 px) has already been requested during this
+    /// visit, so continued pinch frames never re-request `Full` on every frame (SL-J12 S6).
+    pub photo_full_requested: Option<PhotoId>,
+    /// Active photograph currently open in the phone viewer (`None` outside the viewer), so the
+    /// mobile host can trigger neighbour prefetch/cancel on swipe or close (SL-J12 S6).
+    pub viewer_active: Option<PhotoId>,
+    /// Explicit "View original" progress, decoded texture, and status for the active remote photo
+    /// (SL-J12 S6). Plain viewing never populates this.
+    pub viewer_original: ViewerOriginalState,
     /// When and where the picture was last tapped, so two taps inside the double-tap window and the
     /// handoff's 8-point slop magnify rather than toggling the strips twice. egui's own
     /// `double_clicked` cannot be used here: the tap that opened the viewer is still inside its
@@ -2109,6 +2186,9 @@ impl UiState {
             photo_zoom: 1.0,
             photo_pan: Vec2::ZERO,
             photo_zoom_for: None,
+            photo_full_requested: None,
+            viewer_active: None,
+            viewer_original: ViewerOriginalState::default(),
             photo_tap_at: None,
             photo_drag_from: None,
             system_back: false,
@@ -2789,11 +2869,19 @@ pub fn show(ui: &mut Ui, state: &mut UiState, engine: &mut Engine, thumbs: &mut 
     // A page is the screen as well, and a back belongs to it: the request must survive this reset
     // to reach the page handler below, which closes the top page before the shell behind it.
     let page = phone_page_open(state, engine);
+    if photo {
+        state.viewer_active = state.selection.primary();
+    } else {
+        state.viewer_active = None;
+        state.photo_full_requested = None;
+        state.viewer_original.clear();
+    }
     if !photo && !shelf_screen && !page {
         state.photo_info_open = false;
         state.photo_zoom = 1.0;
         state.photo_pan = Vec2::ZERO;
         state.photo_zoom_for = None;
+        state.photo_full_requested = None;
         state.photo_tap_at = None;
         state.photo_drag_from = None;
         state.system_back = false;
@@ -7448,6 +7536,9 @@ fn photo_close_to_grid(state: &mut UiState) {
     state.photo_zoom = 1.0;
     state.photo_pan = Vec2::ZERO;
     state.photo_zoom_for = None;
+    state.photo_full_requested = None;
+    state.viewer_active = None;
+    state.viewer_original.clear();
     state.photo_tap_at = None;
     state.photo_drag_from = None;
     state.system_back = false;
@@ -7465,6 +7556,9 @@ fn photo_page(state: &mut UiState, engine: &Engine, id: PhotoId, step: isize, no
     state.photo_zoom = 1.0;
     state.photo_pan = Vec2::ZERO;
     state.photo_zoom_for = None;
+    state.photo_full_requested = None;
+    state.viewer_active = Some(next);
+    state.viewer_original.clear();
     state.photo_tap_at = None;
     state.photo_drag_from = None;
     state.photo_more_open = false;
@@ -7560,8 +7654,13 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         state.photo_zoom = 1.0;
         state.photo_pan = Vec2::ZERO;
         state.photo_zoom_for = Some(id);
+        state.photo_full_requested = None;
         state.photo_tap_at = None;
     }
+    if state.viewer_original.photo_id != Some(id) {
+        state.viewer_original.clear();
+    }
+    state.viewer_active = Some(id);
     // The strips are on a clock while they are showing. The first frame that sees them stamps the
     // deadline; every later frame asks the host for the one that hides them, so an idle phone still
     // gets the clean picture instead of waiting for the next touch.
@@ -7599,23 +7698,8 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     let fitted = fit_rect(area, aspect_of(&photo));
     let swipe = phone_zoom_gesture(ui, &preview, area, fitted, state);
     let shown = phone_zoom_rect(area, fitted, state.photo_zoom, state.photo_pan);
-    match thumbs.sharp_or_blur(ui.ctx(), &photo, PREVIEW_TIER) {
-        Some((texture, _tier)) => {
-            let uv = cover_uv(texture.size_vec2(), fitted.size());
-            ui.painter()
-                .with_clip_rect(area.intersect(ui.clip_rect()))
-                .image(texture.id(), shown, uv, cached_tint(&photo));
-        }
-        None => {
-            ui.painter().text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                tl!("Loading preview…"),
-                t.font(11.0),
-                t.text_faint,
-            );
-        }
-    }
+    let frame = ViewerFrame { area, fitted, shown };
+    let active_tier = photo_viewer_paint_picture(ui, t, state, thumbs, &photo, frame);
     // The handoff's viewer names the photograph under the position: its place when the library's
     // own gazetteer knows one, and its date or relative stamp otherwise. The gazetteer is a file
     // read on the first frame that has a GPS fix to look up, then cached by stamp in
@@ -7635,13 +7719,33 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
     // A landscape phone shrinks the two bands to the handoff's fit before either is painted, so
     // the picture keeps the short edge's room and the strips stay one layer over it.
     let chrome = chrome_layout(area.width(), ui.ctx().viewport_rect().height());
+    if let Some(tier) = active_tier {
+        let top_offset = if state.photo_chrome { chrome.top_h + 8.0 } else { 12.0 };
+        photo_viewer_tier_pill(ui, t, area, top_offset, tier);
+        let bottom_offset = if state.photo_chrome { chrome.film_h + 10.0 } else { 18.0 };
+        on_chrome |= photo_viewer_original_banner(ui, t, state, id, area, bottom_offset, actions);
+    }
     if state.photo_chrome {
-        on_chrome |= photo_top_strip(ui, t, state, engine, id, area, caption.as_deref(), &chrome, actions);
+        on_chrome |= photo_top_strip(
+            ui,
+            t,
+            state,
+            engine,
+            &photo,
+            thumbs.is_remote(),
+            area,
+            caption.as_deref(),
+            &chrome,
+            actions,
+        );
         if let Some(next) = photo_filmstrip(ui, t, state, engine, thumbs, area, &chrome) {
             state.selection.replace(next);
             state.photo_zoom = 1.0;
             state.photo_pan = Vec2::ZERO;
             state.photo_zoom_for = None;
+            state.photo_full_requested = None;
+            state.viewer_active = Some(next);
+            state.viewer_original.clear();
             state.photo_tap_at = None;
             state.photo_more_open = false;
             state.photo_chrome_until = Some(now + PHONE_CHROME_SECONDS);
@@ -7706,13 +7810,248 @@ fn photo_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         None => {}
     }
     // The next frame in order is decoded before it is asked for, as the detail view does, so a swipe
-    // lands on a sharp picture rather than a grey placeholder.
+    // lands on a sharp picture rather than a grey placeholder. Remote libraries prefetch only the
+    // Preview tier (1024 px) — never Full and never /original (SL-J12 S6).
+    let prefetch_tier = if thumbs.is_remote() { VIEWER_PREVIEW_TIER } else { PREVIEW_TIER };
     if let Some(next) = engine.neighbour(&state.filter(), state.sort, id, 1)
         && let Some(next) = engine.photo(next)
         && next.key != photo.key
     {
-        thumbs.prefetch(next, PREVIEW_TIER);
+        thumbs.prefetch(next, prefetch_tier);
     }
+}
+
+/// Geometry of one viewer frame, grouped so helper signatures stay compact.
+#[derive(Clone, Copy)]
+struct ViewerFrame {
+    area: Rect,
+    fitted: Rect,
+    shown: Rect,
+}
+
+/// Whether the current zoom asks for more physical pixels than `Tier::Preview` (1024 px) holds
+/// (SL-J12 S6).
+///
+/// Requiring `zoom > 1.25` keeps a 1x fit on a 3x Retina screen on `Preview` until the person
+/// actually pinches or double-taps; comparing the magnified long edge in pixels against 1024 px
+/// avoids fetching `Full` for tiny nudges on 1x viewports.
+fn viewer_exceeds_preview(zoom: f32, fitted: Rect, pixels_per_point: f32) -> bool {
+    if zoom <= 1.25 {
+        return false;
+    }
+    let long_edge_px = fitted.width().max(fitted.height()) * pixels_per_point.max(1.0) * zoom;
+    long_edge_px > VIEWER_PREVIEW_TIER as f32
+}
+
+/// Which remote viewer tier is currently displayed for `photo` (SL-J12 S6).
+fn viewer_active_tier(state: &UiState, thumbs: &Thumbnails, photo: &Photo) -> ViewerTier {
+    if state.viewer_original.photo_id == Some(photo.id) && state.viewer_original.texture.is_some() {
+        ViewerTier::Original
+    } else if thumbs.texture(photo.key, VIEWER_FULL_TIER).is_some() {
+        ViewerTier::Full
+    } else {
+        ViewerTier::Preview
+    }
+}
+
+/// Paint the viewer photograph, climbing the remote ladder (`Grid` -> `Preview` -> `Full` on
+/// pinch -> `Original` only on explicit request) and keeping local libraries on `PREVIEW_TIER`.
+///
+/// Returns `Some(tier)` when painting a remote photograph so the caller paints the tier pill.
+fn photo_viewer_paint_picture(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &mut UiState,
+    thumbs: &mut Thumbnails,
+    photo: &Photo,
+    frame: ViewerFrame,
+) -> Option<ViewerTier> {
+    let clip = frame.area.intersect(ui.clip_rect());
+    if !thumbs.is_remote() {
+        match thumbs.sharp_or_blur(ui.ctx(), photo, PREVIEW_TIER) {
+            Some((texture, _tier)) => {
+                let uv = cover_uv(texture.size_vec2(), frame.fitted.size());
+                ui.painter()
+                    .with_clip_rect(clip)
+                    .image(texture.id(), frame.shown, uv, cached_tint(photo));
+            }
+            None => {
+                ui.painter().text(
+                    frame.area.center(),
+                    Align2::CENTER_CENTER,
+                    tl!("Loading preview…"),
+                    t.font(11.0),
+                    t.text_faint,
+                );
+            }
+        }
+        return None;
+    }
+
+    // Pinching/zooming past preview resolution triggers exactly one `Tier::Full` (2048 px)
+    // request for this photograph; subsequent zoom frames do not re-request it.
+    let full_texture = thumbs.texture(photo.key, VIEWER_FULL_TIER);
+    if full_texture.is_none()
+        && state.photo_full_requested != Some(photo.id)
+        && viewer_exceeds_preview(state.photo_zoom, frame.fitted, ui.ctx().pixels_per_point())
+    {
+        state.photo_full_requested = Some(photo.id);
+        let _ = thumbs.get(ui.ctx(), photo, VIEWER_FULL_TIER);
+    }
+
+    let original_texture = (state.viewer_original.photo_id == Some(photo.id))
+        .then(|| state.viewer_original.texture.clone())
+        .flatten();
+    if let Some(texture) = original_texture {
+        let uv = cover_uv(texture.size_vec2(), frame.fitted.size());
+        ui.painter()
+            .with_clip_rect(clip)
+            .image(texture.id(), frame.shown, uv, cached_tint(photo));
+        return Some(ViewerTier::Original);
+    }
+    if let Some(texture) = full_texture {
+        let uv = cover_uv(texture.size_vec2(), frame.fitted.size());
+        ui.painter()
+            .with_clip_rect(clip)
+            .image(texture.id(), frame.shown, uv, cached_tint(photo));
+        return Some(ViewerTier::Full);
+    }
+
+    // Immediate paint from whatever smaller tier is already cached (the grid copy, upscaled
+    // smoothly with linear filtering) while `Tier::Preview` (1024 px) loads over the wire.
+    match thumbs.sharp_or_blur(ui.ctx(), photo, VIEWER_PREVIEW_TIER) {
+        Some((texture, _tier)) => {
+            let uv = cover_uv(texture.size_vec2(), frame.fitted.size());
+            ui.painter()
+                .with_clip_rect(clip)
+                .image(texture.id(), frame.shown, uv, cached_tint(photo));
+        }
+        None => {
+            ui.painter().text(
+                frame.area.center(),
+                Align2::CENTER_CENTER,
+                tl!("Loading preview…"),
+                t.font(11.0),
+                t.text_faint,
+            );
+        }
+    }
+    Some(ViewerTier::Preview)
+}
+
+/// Small pill naming the active remote tier (`Preview` / `Full` / `Original`) in the viewer.
+fn photo_viewer_tier_pill(ui: &mut Ui, t: &Tokens, area: Rect, top_offset: f32, tier: ViewerTier) {
+    let label = tier.word();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), t.font(10.5), Color32::from_white_alpha(235));
+    let size = vec2(galley.size().x + 16.0, 22.0);
+    let pill = Rect::from_min_size(pos2(area.left() + 12.0, area.top() + top_offset), size);
+    let response = ui.allocate_rect(pill, Sense::hover());
+    ui.painter().rect_filled(pill, 11.0, Color32::from_black_alpha(150));
+    ui.painter()
+        .rect_stroke(pill, 11.0, Stroke::new(1.0, Color32::from_white_alpha(44)), StrokeKind::Inside);
+    ui.painter().galley(
+        pos2(pill.center().x - galley.size().x / 2.0, pill.center().y - galley.size().y / 2.0),
+        galley,
+        Color32::WHITE,
+    );
+    crate::a11y::label_widget(ui, &response, egui::Role::Label, label, false);
+}
+
+/// Floating progress + Cancel pill (or fallback/error banner) for an explicit "View original"
+/// fetch on the viewer canvas. Returns whether its Cancel button claimed the tap.
+fn photo_viewer_original_banner(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &UiState,
+    photo_id: PhotoId,
+    area: Rect,
+    bottom_offset: f32,
+    actions: &mut Vec<Action>,
+) -> bool {
+    if state.viewer_original.photo_id != Some(photo_id) {
+        return false;
+    }
+    if let Some((done, total)) = state.viewer_original.downloading {
+        let width = (area.width() - 24.0).clamp(180.0, 340.0);
+        let height = 52.0;
+        let card = Rect::from_center_size(
+            pos2(area.center().x, area.bottom() - bottom_offset - height / 2.0),
+            vec2(width, height),
+        );
+        ui.painter().rect_filled(card, 12.0, Color32::from_black_alpha(210));
+        ui.painter()
+            .rect_stroke(card, 12.0, Stroke::new(1.0, Color32::from_white_alpha(44)), StrokeKind::Inside);
+        let text = if total > 0 {
+            crate::i18n::fmt(
+                "Downloading original… {done} of {total}",
+                &[("done", &crate::format::size(done)), ("total", &crate::format::size(total))],
+            )
+        } else {
+            tl!("Downloading original…").to_owned()
+        };
+        let cancel_rect = Rect::from_min_max(
+            pos2(card.right() - 78.0, card.top() + 8.0),
+            pos2(card.right() - 10.0, card.bottom() - 8.0),
+        );
+        let text_rect = Rect::from_min_max(
+            pos2(card.left() + 12.0, card.top() + 8.0),
+            pos2(cancel_rect.left() - 8.0, card.top() + 26.0),
+        );
+        let label_resp = ui.allocate_rect(text_rect, Sense::hover());
+        crate::a11y::label_widget(ui, &label_resp, egui::Role::Label, &text, false);
+        ui.painter().with_clip_rect(text_rect).text(
+            pos2(text_rect.left(), text_rect.center().y),
+            Align2::LEFT_CENTER,
+            &text,
+            t.font(11.0),
+            Color32::WHITE,
+        );
+        let bar_rect = Rect::from_min_max(
+            pos2(card.left() + 12.0, card.bottom() - 14.0),
+            pos2(cancel_rect.left() - 8.0, card.bottom() - 9.0),
+        );
+        ui.painter().rect_filled(bar_rect, 2.5, Color32::from_white_alpha(40));
+        if total > 0 {
+            let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+            let fill = Rect::from_min_size(bar_rect.min, vec2(bar_rect.width() * frac, bar_rect.height()));
+            ui.painter().rect_filled(fill, 2.5, t.accent);
+        }
+        let cancel = ui.allocate_rect(cancel_rect, Sense::click());
+        let bg = if cancel.is_pointer_button_down_on() { 64 } else { 32 };
+        ui.painter().rect_filled(cancel_rect, 8.0, Color32::from_white_alpha(bg));
+        ui.painter().text(
+            cancel_rect.center(),
+            Align2::CENTER_CENTER,
+            tl!("Cancel"),
+            t.font(11.5),
+            Color32::WHITE,
+        );
+        crate::a11y::label_widget(ui, &cancel, egui::Role::Button, tl!("Cancel original download"), false);
+        if cancel.clicked() {
+            actions.push(Action::CancelViewOriginal(photo_id));
+            return true;
+        }
+        return false;
+    }
+    if let Some(note) = &state.viewer_original.note {
+        let width = (area.width() - 24.0).clamp(180.0, 360.0);
+        let card = Rect::from_center_size(pos2(area.center().x, area.bottom() - bottom_offset - 18.0), vec2(width, 34.0));
+        let resp = ui.allocate_rect(card, Sense::hover());
+        ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(190));
+        ui.painter()
+            .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+        ui.painter().with_clip_rect(card.shrink2(vec2(10.0, 2.0))).text(
+            card.center(),
+            Align2::CENTER_CENTER,
+            note,
+            t.font(10.5),
+            Color32::from_white_alpha(230),
+        );
+        crate::a11y::label_widget(ui, &resp, egui::Role::Label, note, false);
+    }
+    false
 }
 
 /// Apply the viewer's continuous zoom gestures: a pinch around its fingers and a drag that pans.
@@ -7850,12 +8189,14 @@ fn photo_top_strip(
     t: &Tokens,
     state: &mut UiState,
     engine: &Engine,
-    id: PhotoId,
+    photo: &Photo,
+    is_remote: bool,
     area: Rect,
     caption: Option<&str>,
     chrome: &ChromeLayout,
     actions: &mut Vec<Action>,
 ) -> bool {
+    let id = photo.id;
     let filter = state.filter();
     let position = engine.position(&filter, state.sort, id);
     let strip = Rect::from_min_max(
@@ -7977,41 +8318,96 @@ fn photo_top_strip(
         }
     }
 
-    // One overflow with three real rows: Share hands the frame to the system's own sheet, Info
-    // gathers the facts, keywords, suggestions and histogram the desktop footer paints under the
-    // picture, and Export writes a copy and leaves the original alone. The card is a menu, so a
-    // translucent layer over the sheet.
+    // One overflow with real rows: Share hands the frame to the system's own sheet, Info gathers
+    // the facts, keywords, suggestions and histogram the desktop footer paints under the picture,
+    // Export writes a copy and leaves the original alone, and for remote photos "View original"
+    // lets the person explicitly download the full file with its byte size and cellular warning.
     if state.photo_more_open {
-        let width = 180.0;
-        let row_h = 38.0;
-        let card = Rect::from_min_size(
-            pos2(more_rect.right() - width, more_rect.bottom() + 6.0),
-            vec2(width, row_h * 2.0 + 10.0),
-        );
-        ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(235));
-        ui.painter()
-            .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
-        let inner = card.shrink(5.0);
-        let share_rect = Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
-        let info_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h), vec2(inner.width(), row_h));
-        let export_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h * 2.0), vec2(inner.width(), row_h));
-        if photo_overflow_row(ui, t, share_rect, tl!("Share")) {
-            actions.push(Action::SharePhotos(vec![id]));
-            state.photo_more_open = false;
-            claimed = true;
+        claimed |= photo_overflow_menu(ui, t, state, photo, is_remote, more_rect, actions);
+    }
+    claimed
+}
+
+/// The viewer's overflow menu card: keeps local libraries to their three rows and adds an explicit
+/// "View original ({size})" action (plus cellular warning or cancel) for remote photographs.
+fn photo_overflow_menu(
+    ui: &mut Ui,
+    t: &Tokens,
+    state: &mut UiState,
+    photo: &Photo,
+    is_remote: bool,
+    more_rect: Rect,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let id = photo.id;
+    let row_h = 38.0;
+    let cellular_warn = is_remote && state.send_network == SendNetwork::Cellular && !state.viewer_original.is_downloading(id);
+    let width = if is_remote { 248.0 } else { 180.0 };
+    let height = if is_remote {
+        row_h * 4.0 + if cellular_warn { 46.0 } else { 10.0 }
+    } else {
+        row_h * 2.0 + 10.0
+    };
+    let card = Rect::from_min_size(pos2(more_rect.right() - width, more_rect.bottom() + 6.0), vec2(width, height));
+    ui.painter().rect_filled(card, 10.0, Color32::from_black_alpha(235));
+    ui.painter()
+        .rect_stroke(card, 10.0, Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+    let inner = card.shrink(5.0);
+    let share_rect = Rect::from_min_size(inner.min, vec2(inner.width(), row_h));
+    let info_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h), vec2(inner.width(), row_h));
+    let export_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h * 2.0), vec2(inner.width(), row_h));
+    let mut claimed = false;
+    if photo_overflow_row(ui, t, share_rect, tl!("Share")) {
+        actions.push(Action::SharePhotos(vec![id]));
+        state.photo_more_open = false;
+        claimed = true;
+    }
+    if photo_overflow_row(ui, t, info_rect, tl!("Info")) {
+        state.photo_info_open = true;
+        state.photo_more_open = false;
+        state.photo_chrome = false;
+        state.photo_chrome_until = None;
+        claimed = true;
+    }
+    if photo_overflow_row(ui, t, export_rect, tl!("Export…")) {
+        state.export_ids = vec![id];
+        state.export_open = true;
+        state.photo_more_open = false;
+        claimed = true;
+    }
+    if is_remote {
+        let orig_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + row_h * 3.0), vec2(inner.width(), row_h));
+        if state.viewer_original.is_downloading(id) {
+            if photo_overflow_row(ui, t, orig_rect, tl!("Cancel original download")) {
+                actions.push(Action::CancelViewOriginal(id));
+                state.photo_more_open = false;
+                claimed = true;
+            }
+        } else {
+            let label = crate::i18n::fmt("View original ({size})", &[("size", &crate::format::size(photo.size))]);
+            if photo_overflow_row(ui, t, orig_rect, &label) {
+                actions.push(Action::ViewOriginal(id));
+                state.photo_more_open = false;
+                claimed = true;
+            }
         }
-        if photo_overflow_row(ui, t, info_rect, tl!("Info")) {
-            state.photo_info_open = true;
-            state.photo_more_open = false;
-            state.photo_chrome = false;
-            state.photo_chrome_until = None;
-            claimed = true;
-        }
-        if photo_overflow_row(ui, t, export_rect, tl!("Export…")) {
-            state.export_ids = vec![id];
-            state.export_open = true;
-            state.photo_more_open = false;
-            claimed = true;
+        if cellular_warn {
+            let warn = crate::i18n::fmt(
+                "Cellular data: downloading {size} uses your mobile data allowance.",
+                &[("size", &crate::format::size(photo.size))],
+            );
+            let warn_rect = Rect::from_min_max(
+                pos2(inner.left() + 10.0, orig_rect.bottom() + 2.0),
+                pos2(inner.right() - 10.0, card.bottom() - 6.0),
+            );
+            let resp = ui.allocate_rect(warn_rect, Sense::hover());
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(warn_rect));
+            child.add(
+                egui::Label::new(RichText::new(&warn).size(10.0).color(t.reject))
+                    .wrap()
+                    .selectable(false),
+            );
+            crate::a11y::label_widget(ui, &resp, egui::Role::Label, &warn, false);
         }
     }
     claimed
@@ -11076,6 +11472,11 @@ const PREVIEW_FLOOR: f32 = 96.0;
 /// larger tier down into a fitted rectangle is free; decoding it a second time is not.
 const PREVIEW_TIER: u32 = 2000;
 
+/// Remote viewer's first sharp rung: fits any phone viewport at 1× (SL-J12 S6).
+pub const VIEWER_PREVIEW_TIER: u32 = sortlens_thumbs::derived::Tier::Preview.edge();
+/// Remote viewer's zoomed rung: requested once on pinch/zoom past preview resolution (SL-J12 S6).
+pub const VIEWER_FULL_TIER: u32 = sortlens_thumbs::derived::Tier::Full.edge();
+
 fn chip(ui: &mut Ui, t: &Tokens, icon: Option<crate::icons::Icon>, label: &str, active: bool) -> egui::Response {
     let colour = if active { t.text } else { t.text_muted };
     let text = RichText::new(label).size(11.0).color(colour);
@@ -13232,8 +13633,9 @@ fn phone_cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
                 fitted
             };
             // The same single tier as the canvas above, for the same reason: zooming in must not be the
-            // moment a new decode is asked for.
-            match thumbs.sharp_or_blur(ui.ctx(), photo, PREVIEW_TIER) {
+            // moment a new decode is asked for. Remote libraries cull at Preview (1024 px).
+            let cull_tier = if thumbs.is_remote() { VIEWER_PREVIEW_TIER } else { PREVIEW_TIER };
+            match thumbs.sharp_or_blur(ui.ctx(), photo, cull_tier) {
                 Some((texture, _tier)) => {
                     let uv = cover_uv(texture.size_vec2(), shown.size());
                     painter.image(texture.id(), shown, uv, cached_tint(photo));
@@ -13342,12 +13744,13 @@ fn phone_cull_view(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
     }
 
     // Keep the frame the row will ask for decoded before the next tap, as the viewer does.
+    let cull_prefetch_tier = if thumbs.is_remote() { VIEWER_PREVIEW_TIER } else { PREVIEW_TIER };
     if let Some(next) = engine.cull().and_then(|session| {
         let cursor = session.cursor();
         session.queue().get(cursor + 1).copied()
     }) && let Some(next) = engine.photo(next)
     {
-        thumbs.prefetch(next, PREVIEW_TIER);
+        thumbs.prefetch(next, cull_prefetch_tier);
     }
 }
 
@@ -19125,8 +19528,10 @@ fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
     page_ui.painter().rect_filled(page, 0.0, Color32::BLACK);
 
     // The picture is fitted inside the field, never cropped: the black around a portrait frame is
-    // the viewer's margin, the same way the local viewer letterboxes its own frame.
-    if let Some(texture) = &view.preview {
+    // the viewer's margin, the same way the local viewer letterboxes its own frame. When the
+    // preview has not arrived yet, paint the cached grid thumbnail upscaled immediately (SL-J12 S6).
+    let painted_texture = view.preview.as_ref().or_else(|| state.remote_thumb(view.id));
+    if let Some(texture) = painted_texture {
         let fitted = fit_rect(page, view.aspect());
         page_ui.painter().image(
             texture.id(),
@@ -19151,7 +19556,7 @@ fn phone_remote_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut
     // The loading and refusal sentences are painted, so the frame also gives them the plain Label
     // node a screen reader lands on: a sentence only in a painter call is a sentence VoiceOver
     // never hears.
-    if view.loading {
+    if view.loading && painted_texture.is_none() {
         let line = page_ui.allocate_rect(
             Rect::from_center_size(page.center(), vec2(page.width() - 32.0, 44.0)),
             Sense::hover(),
@@ -20887,6 +21292,9 @@ fn photo_info_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
         info_row(ui, t, tl!("Label"), &colour_word(label));
     }
     info_row(ui, t, tl!("Status"), if photo.missing { tl!("missing") } else { tl!("present") });
+    if thumbs.is_remote() {
+        photo_info_quality_section(ui, state, t, thumbs, &photo, actions);
+    }
 
     ui.add_space(10.0);
     info_heading(ui, t, tl!("Keywords"));
@@ -20938,6 +21346,59 @@ fn info_row(ui: &mut Ui, t: &Tokens, key: &str, value: &str) {
 fn info_note(ui: &mut Ui, t: &Tokens, text: &str) {
     let response = ui.label(RichText::new(text).size(10.0).color(t.text_faint));
     crate::a11y::label_widget(ui, &response, egui::Role::Label, text, false);
+}
+
+/// Remote viewer's quality tier & explicit "View original" controls inside the Info sheet
+/// (SL-J12 S6): shows the current tier (`Preview` / `Full` / `Original`), the file's byte size,
+/// a cellular data cost warning on cellular networks, live download progress with Cancel, and
+/// any fallback/error status.
+fn photo_info_quality_section(ui: &mut Ui, state: &UiState, t: &Tokens, thumbs: &Thumbnails, photo: &Photo, actions: &mut Vec<Action>) {
+    let tier = viewer_active_tier(state, thumbs, photo);
+    info_row(ui, t, tl!("Quality"), tier.word());
+    ui.add_space(6.0);
+    let orig = &state.viewer_original;
+    if orig.photo_id == Some(photo.id)
+        && let Some((done, total)) = orig.downloading
+    {
+        let label = if total > 0 {
+            crate::i18n::fmt(
+                "Downloading original… {done} of {total}",
+                &[("done", &crate::format::size(done)), ("total", &crate::format::size(total))],
+            )
+        } else {
+            tl!("Downloading original…").to_owned()
+        };
+        let status = ui.label(RichText::new(&label).size(11.0).color(t.text_muted));
+        crate::a11y::label_widget(ui, &status, egui::Role::Label, &label, false);
+        if total > 0 {
+            let fraction = (done as f32 / total as f32).clamp(0.0, 1.0);
+            ui.add(egui::ProgressBar::new(fraction).desired_height(6.0));
+        }
+        if ui.button(tl!("Cancel original download")).clicked() {
+            actions.push(Action::CancelViewOriginal(photo.id));
+        }
+    } else if orig.photo_id == Some(photo.id) && orig.texture.is_some() {
+        info_note(ui, t, tl!("Showing the original photograph."));
+    } else {
+        let size_text = crate::format::size(photo.size);
+        let button_label = crate::i18n::fmt("View original ({size})", &[("size", &size_text)]);
+        if ui.button(&button_label).clicked() {
+            actions.push(Action::ViewOriginal(photo.id));
+        }
+        if state.send_network == SendNetwork::Cellular {
+            let warn = crate::i18n::fmt(
+                "Cellular data: downloading {size} uses your mobile data allowance.",
+                &[("size", &size_text)],
+            );
+            let resp = ui.label(RichText::new(&warn).size(10.5).color(t.reject));
+            crate::a11y::label_widget(ui, &resp, egui::Role::Label, &warn, false);
+        }
+    }
+    if orig.photo_id == Some(photo.id)
+        && let Some(note) = &orig.note
+    {
+        info_note(ui, t, note);
+    }
 }
 
 /// Settings → Library source (SL-J11.3): which catalog the whole shell reads.
@@ -48766,6 +49227,398 @@ mod tests {
         phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert_eq!(state.view, View::Library, "a host back request leaves the viewer");
         assert!(!state.system_back, "the request is consumed once");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Collect all non-font-atlas texture ids painted in `output` (images use `RectShape` brushes
+    /// or textured meshes in this egui fork).
+    fn painted_texture_ids(output: &egui::FullOutput) -> Vec<egui::TextureId> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.texture_id),
+                egui::Shape::Rect(shape) => shape
+                    .brush
+                    .as_ref()
+                    .map(|brush| brush.fill_texture_id)
+                    .filter(|id| *id != egui::TextureId::default()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// SL-J12 S6: opening a remote photo paints the cached grid copy immediately on the very first
+    /// frame while `Tier::Preview` (1024 px) loads — never a blank placeholder and never asking for
+    /// `Tier::Full` (2048 px) before a pinch.
+    #[test]
+    fn opening_a_photo_paints_the_grid_copy_before_the_preview_arrives() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-s6-grid-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-s6-grid-first");
+        for index in 1..=3 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [40 * index as u8, 100, 180], 96, 64), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photos = engine.page(&Filter::default(), Sort::Natural, 0, 10).photos;
+        assert_eq!(photos.len(), 3);
+        let first = &photos[0];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let full_edge = sortlens_thumbs::derived::Tier::Full.edge();
+        let preview_edge = sortlens_thumbs::derived::Tier::Preview.edge();
+        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"), full_edge);
+        // Seed ONLY the grid tier in the remote cache (as the grid would have already loaded).
+        let grid_pic = sortlens_thumbs::Thumbnail {
+            width: 8,
+            height: 6,
+            rgba: [200, 80, 40, 255].repeat(48),
+        };
+        assert!(thumbs.put_remote(&ctx, first.key, GRID_SIZE, &grid_pic));
+        let grid_tex = thumbs.texture(first.key, GRID_SIZE).expect("grid texture resident");
+
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.selection.replace(first.id);
+        state.view = View::Detail;
+
+        // First viewer frame BEFORE preview arrives: paints the grid texture immediately and asks
+        // for Preview (1024 px), never Full (2048 px) and never showing "Loading preview…".
+        let (frame1, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let painted1 = painted_texture_ids(&frame1);
+        assert!(
+            painted1.contains(&grid_tex.id()),
+            "the grid copy is painted on the very first frame before Preview arrives: {painted1:?}"
+        );
+        let spoken1 = spoken_labels(&frame1);
+        assert!(
+            !spoken1.iter().any(|label| label == "Loading preview…"),
+            "no blank loading placeholder when the grid copy is resident: {spoken1:?}"
+        );
+        assert!(
+            spoken1.iter().any(|label| label == "Preview"),
+            "the viewer labels the active tier (Preview): {spoken1:?}"
+        );
+
+        let wants = thumbs.take_remote_wants(16);
+        let viewer_wants: Vec<_> = wants
+            .iter()
+            .filter(|w| w.id == first.id && w.visible && w.size >= crate::thumbs::PREVIEW_TIER_FLOOR)
+            .collect();
+        assert_eq!(
+            viewer_wants.len(),
+            1,
+            "opening the viewer requests one viewer tier for the active photo: {wants:?}"
+        );
+        assert_eq!(
+            viewer_wants[0].size, preview_edge,
+            "opening the viewer asks for Tier::Preview (1024 px), not Full: {wants:?}"
+        );
+        let neighbour_preview_wants: Vec<_> = wants
+            .iter()
+            .filter(|w| !w.visible && w.size >= crate::thumbs::PREVIEW_TIER_FLOOR)
+            .collect();
+        assert_eq!(
+            neighbour_preview_wants.len(),
+            1,
+            "opening the viewer prefetches the neighbour at Preview: {wants:?}"
+        );
+        assert_eq!(neighbour_preview_wants[0].size, preview_edge);
+        assert!(
+            !wants.iter().any(|w| w.size == full_edge),
+            "plain open never asks for Tier::Full (2048 px): {wants:?}"
+        );
+
+        // Once Preview arrives, the viewer paints the Preview texture in place.
+        let preview_pic = sortlens_thumbs::Thumbnail {
+            width: 32,
+            height: 24,
+            rgba: [30, 160, 220, 255].repeat(32 * 24),
+        };
+        assert!(thumbs.put_remote(&ctx, first.key, preview_edge, &preview_pic));
+        let preview_tex = thumbs.texture(first.key, preview_edge).expect("preview texture resident");
+        let (frame2, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let painted2 = painted_texture_ids(&frame2);
+        assert!(
+            painted2.contains(&preview_tex.id()),
+            "once Preview lands, the viewer paints the Preview texture: {painted2:?}"
+        );
+        let wants2 = thumbs.take_remote_wants(16);
+        assert!(
+            !wants2
+                .iter()
+                .any(|w| w.id == first.id && w.size >= crate::thumbs::PREVIEW_TIER_FLOOR),
+            "no extra viewer-tier wire request for the active photo while fitted at 1x: {wants2:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J12 S6: pinching past preview resolution triggers exactly ONE `Tier::Full` (2048 px)
+    /// request for that photograph and does NOT re-request on subsequent zoom frames.
+    #[test]
+    fn a_pinch_asks_for_the_full_tier_once() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-s6-pinch-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-s6-pinch-full");
+        for index in 1..=2 {
+            let name = format!("IMG_000{index}.jpg");
+            std::fs::copy(fixture.jpeg(&name, [50 * index as u8, 120, 90], 96, 64), root.join(&name)).expect("copy");
+        }
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photos = engine.page(&Filter::default(), Sort::Natural, 0, 10).photos;
+        let first = &photos[0];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let preview_edge = sortlens_thumbs::derived::Tier::Preview.edge();
+        let full_edge = sortlens_thumbs::derived::Tier::Full.edge();
+        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"), full_edge);
+        let preview_pic = sortlens_thumbs::Thumbnail {
+            width: 32,
+            height: 24,
+            rgba: [60, 140, 210, 255].repeat(32 * 24),
+        };
+        assert!(thumbs.put_remote(&ctx, first.key, preview_edge, &preview_pic));
+
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.selection.replace(first.id);
+        state.view = View::Detail;
+
+        // Fitted at 1x: never asks for Full.
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let initial_wants = thumbs.take_remote_wants(16);
+        assert!(
+            !initial_wants.iter().any(|w| w.size == full_edge),
+            "1x open never asks for Full: {initial_wants:?}"
+        );
+
+        let picture = PHONE_CONTENT.center();
+        let device = egui::TouchDeviceId(0);
+        let touch = |id: u64, phase: egui::TouchPhase, pos: egui::Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, vec![egui::Event::PointerMoved(picture)]);
+        let _ = thumbs.take_remote_wants(16);
+
+        // Start two-finger pinch 20 pt apart -> spread to 80 pt (4x, > 1024 px on 402 pt viewport).
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::Start, pos2(191.0, 420.0)),
+                touch(2, egui::TouchPhase::Start, pos2(211.0, 420.0)),
+            ],
+        );
+        let _ = thumbs.take_remote_wants(16);
+
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::Move, pos2(161.0, 420.0)),
+                touch(2, egui::TouchPhase::Move, pos2(241.0, 420.0)),
+            ],
+        );
+        assert!(state.photo_zoom >= 3.5, "pinched past preview resolution: {}", state.photo_zoom);
+        let after_pinch = thumbs.take_remote_wants(16);
+        let full_wants: Vec<_> = after_pinch.iter().filter(|w| w.id == first.id && w.size == full_edge).collect();
+        assert_eq!(
+            full_wants.len(),
+            1,
+            "pinching past preview resolution requests Tier::Full (2048 px) once: {after_pinch:?}"
+        );
+
+        // Continued pinch frames while Full is still in flight MUST NOT re-request Full.
+        for spread in [50.0_f32, 60.0, 70.0] {
+            phone_frame(
+                &ctx,
+                &mut state,
+                &mut engine,
+                &mut thumbs,
+                vec![
+                    touch(1, egui::TouchPhase::Move, pos2(201.0 - spread, 420.0)),
+                    touch(2, egui::TouchPhase::Move, pos2(201.0 + spread, 420.0)),
+                ],
+            );
+            let more = thumbs.take_remote_wants(16);
+            assert!(
+                !more.iter().any(|w| w.id == first.id && w.size == full_edge),
+                "continued zoom frames must not re-request Tier::Full: {more:?}"
+            );
+        }
+        phone_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            vec![
+                touch(1, egui::TouchPhase::End, pos2(131.0, 420.0)),
+                touch(2, egui::TouchPhase::End, pos2(271.0, 420.0)),
+            ],
+        );
+
+        // When Full lands, the viewer paints it and updates the tier badge to "Full".
+        let full_pic = sortlens_thumbs::Thumbnail {
+            width: 64,
+            height: 48,
+            rgba: [20, 220, 120, 255].repeat(64 * 48),
+        };
+        assert!(thumbs.put_remote(&ctx, first.key, full_edge, &full_pic));
+        let full_tex = thumbs.texture(first.key, full_edge).expect("full texture resident");
+        let (sharp, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            painted_texture_ids(&sharp).contains(&full_tex.id()),
+            "viewer paints the Full texture once it lands"
+        );
+        let spoken = spoken_labels(&sharp);
+        assert!(
+            spoken.iter().any(|label| label == "Full"),
+            "the viewer tier indicator updates to Full: {spoken:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J12 S6: the "View original" chrome shows the photograph's byte size, warns on cellular
+    /// networks, exposes progress and Cancel while downloading, and updates the tier indicator to
+    /// `Original` once loaded.
+    #[test]
+    fn view_original_chrome_shows_size_cellular_warning_progress_and_cancel() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-s6-orig-chrome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-s6-orig-chrome");
+        std::fs::copy(fixture.jpeg("IMG_0001.jpg", [90, 110, 170], 96, 64), root.join("IMG_0001.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photo = engine.page(&Filter::default(), Sort::Natural, 0, 1).photos[0].clone();
+        let size_label = crate::format::size(photo.size);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let mut thumbs = Thumbnails::remote(dir.join("mirror-cache"), VIEWER_FULL_TIER);
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.selection.replace(photo.id);
+        state.view = View::Detail;
+        state.send_network = SendNetwork::Cellular;
+        state.photo_info_open = true;
+
+        // Info sheet on cellular shows Quality, View original ({size}), and cellular cost warning.
+        let (info_out, actions) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            !actions.iter().any(|a| matches!(a, Action::ViewOriginal(_))),
+            "opening Info never triggers ViewOriginal automatically"
+        );
+        let info_spoken = spoken_labels(&info_out);
+        assert!(
+            info_spoken.iter().any(|l| l == "Quality: Preview"),
+            "Info sheet reports active Quality tier: {info_spoken:?}"
+        );
+        assert!(
+            info_spoken.iter().any(|l| l == &format!("View original ({size_label})")),
+            "Info sheet shows View original with file byte size: {info_spoken:?}"
+        );
+        assert!(
+            info_spoken
+                .iter()
+                .any(|l| l == &format!("Cellular data: downloading {size_label} uses your mobile data allowance.")),
+            "Info sheet warns on cellular network: {info_spoken:?}"
+        );
+
+        // Close Info, show viewer canvas while downloading: progress banner + Cancel button appear.
+        state.photo_info_open = false;
+        state.viewer_original = ViewerOriginalState {
+            photo_id: Some(photo.id),
+            downloading: Some((1_048_576, 4_194_304)),
+            texture: None,
+            note: None,
+        };
+        let (dl_out, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let dl_spoken = spoken_labels(&dl_out);
+        let expected_progress = format!(
+            "Downloading original… {} of {}",
+            crate::format::size(1_048_576),
+            crate::format::size(4_194_304)
+        );
+        assert!(
+            dl_spoken.iter().any(|l| l == &expected_progress),
+            "viewer shows byte download progress ({expected_progress}): {dl_spoken:?}"
+        );
+        assert!(
+            dl_spoken.iter().any(|l| l == "Cancel original download"),
+            "viewer exposes accessible Cancel button while downloading: {dl_spoken:?}"
+        );
+
+        // Once the original texture arrives, the viewer paints it and updates tier pill to Original.
+        let orig_tex = ctx.load_texture(
+            "test-original",
+            egui::ColorImage::from_rgba_unmultiplied([8, 6], &[240, 200, 40, 255].repeat(48)),
+            egui::TextureOptions::LINEAR,
+        );
+        state.viewer_original = ViewerOriginalState {
+            photo_id: Some(photo.id),
+            downloading: None,
+            texture: Some(orig_tex.clone()),
+            note: None,
+        };
+        let (orig_out, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            painted_texture_ids(&orig_out).contains(&orig_tex.id()),
+            "viewer paints the loaded original texture"
+        );
+        let orig_spoken = spoken_labels(&orig_out);
+        assert!(
+            orig_spoken.iter().any(|l| l == "Original"),
+            "tier badge updates to Original once loaded: {orig_spoken:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

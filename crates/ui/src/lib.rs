@@ -22,8 +22,8 @@ pub mod thumbs;
 
 pub use shell::{
     Action, DeviceRow, LibraryChoice, LinkState, PHONE_GRID_COLUMNS, PHONE_GRID_STEPS, REMOTE_THUMB_LIMIT, RemoteBrowse, RemoteRow,
-    RemoteSaved, RightTab, SendAttempt, SendCandidate, SendNetwork, SendSurface, ServerSurface, Source, UiState, View, phone_grid_step,
-    phone_pinch_columns, show, toggle_compare,
+    RemoteSaved, RightTab, SendAttempt, SendCandidate, SendNetwork, SendSurface, ServerSurface, Source, UiState, VIEWER_FULL_TIER,
+    VIEWER_PREVIEW_TIER, View, ViewerOriginalState, ViewerTier, phone_grid_step, phone_pinch_columns, show, toggle_compare,
 };
 pub use theme::{Density, GridMode, Motion, ThemeKind, Tokens, apply};
 pub use thumbs::{CellPaint, PREVIEW_TIER_FLOOR, RemoteWant, Thumbnails};

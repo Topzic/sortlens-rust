@@ -12,7 +12,8 @@
 //! phone's trash; a file whose bytes moved since it was indexed is refused rather than destroyed.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use sortlens_core::{CollectionId, PhotoId};
@@ -140,9 +141,249 @@ pub const REMOTE_THUMB_EDGE: u32 = 320;
 pub const REMOTE_THUMB_CACHE: usize = 64;
 
 /// The edge the phone reads a desktop photograph's preview at in the viewer: the host's detail
-/// tier, which is also the largest edge its thumbnail route serves. A viewer that asked for a
-/// full-size frame would carry a camera's original over a LAN wire to fill a 402-point screen.
+/// tier (1024 px). A viewer that asked for a full-size frame on open would waste bandwidth on a
+/// 402-point screen.
 pub const PREVIEW_EDGE: u32 = sortlens_thumbs::DETAIL;
+
+/// The edge the phone reads when pinching or zooming past [`PREVIEW_EDGE`] (SL-J12 S6): 2048 px.
+pub const FULL_EDGE: u32 = sortlens_thumbs::derived::Tier::Full.edge();
+
+/// Maximum edge decoded onto the GPU when explicitly displaying an original file (SL-J12 S6).
+pub const ORIGINAL_DECODE_CAP: u32 = 4096;
+
+/// How many decoded viewer tiers (`Preview` / `Full`) stay warm in memory across swipes.
+const VIEWER_CACHE_LIMIT: usize = 8;
+
+/// Which derived viewer tier the phone requests over `/thumb/<id>/<edge>` (SL-J12 S6).
+///
+/// Plain viewing climbs `Preview` (1024 px) -> `Full` (2048 px) only on pinch/zoom and never
+/// requests `/original`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewerTier {
+    /// Fits any phone screen at 1× (1024 px).
+    Preview,
+    /// Detail tier fetched once on pinch/zoom past preview resolution (2048 px).
+    Full,
+}
+
+impl ViewerTier {
+    /// Pixel edge sent to `/thumb/<id>/<edge>`.
+    #[must_use]
+    pub const fn edge(self) -> u32 {
+        match self {
+            Self::Preview => PREVIEW_EDGE,
+            Self::Full => FULL_EDGE,
+        }
+    }
+
+    /// Map a UI tier size to the viewer rung it asks for.
+    #[must_use]
+    pub const fn from_edge(edge: u32) -> Self {
+        if edge >= FULL_EDGE { Self::Full } else { Self::Preview }
+    }
+}
+
+/// Outcome of one viewer tier worker job (`Preview` or `Full`, decoded off the UI thread).
+#[derive(Debug, Clone)]
+pub enum ViewerOutcome {
+    /// Decoded pixels ready for immediate GPU upload on the UI thread.
+    Decoded(Arc<sortlens_thumbs::Thumbnail>),
+    /// Server refusal or decode failure for this tier.
+    Refused(String),
+}
+
+/// Completed viewer tier job delivered by [`DesktopLink::poll_viewer`].
+#[derive(Debug, Clone)]
+pub struct ViewerAnswer {
+    /// Photograph id requested.
+    pub id: PhotoId,
+    /// Tier that landed (`Preview` or `Full`).
+    pub tier: ViewerTier,
+    /// `true` when this job came from idle neighbour prefetch rather than the active photo.
+    pub prefetch: bool,
+    /// Decoded image or refusal.
+    pub outcome: ViewerOutcome,
+}
+
+/// Session counters for the viewer ladder (cache hits, active & neighbour cancellations, promotions).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewerStats {
+    /// Viewer tier requests answered from the in-memory decoded cache without touching the wire.
+    pub cache_hits: u64,
+    /// Viewer tier decodes delivered to the host.
+    pub completed: u64,
+    /// Active viewer transfers cancelled by a swipe, zoom upgrade, or viewer close.
+    pub focus_cancelled: u64,
+    /// Idle neighbour preview prefetches started on the wire.
+    pub prefetch_started: u64,
+    /// In-flight neighbour preview prefetches cancelled on swipe or close.
+    pub prefetch_cancelled: u64,
+    /// In-flight neighbour preview prefetches promoted to the active photo on swipe.
+    pub prefetch_promoted: u64,
+}
+
+/// Live byte progress of an explicit "View original" download (SL-J12 S6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginalProgress {
+    /// Photograph being downloaded.
+    pub id: PhotoId,
+    /// Bytes written so far.
+    pub done: u64,
+    /// Expected total bytes (`0` if unknown).
+    pub total: u64,
+}
+
+/// Completed outcome of an explicit "View original" request (SL-J12 S6).
+#[derive(Debug)]
+pub enum OriginalOutcome {
+    /// Downloaded and decoded natively on a worker thread.
+    Decoded {
+        id: PhotoId,
+        picture: Arc<sortlens_thumbs::Thumbnail>,
+    },
+    /// Downloaded, but this device cannot decode the original format (e.g. an unsupported RAW or
+    /// video container); the host falls back to `ViewerTier::Full` with a clear status message.
+    FallbackToFull { id: PhotoId, reason: String },
+    /// Cancelled before completion.
+    Cancelled { id: PhotoId },
+    /// Transfer failed before the file arrived.
+    Failed { id: PhotoId, reason: String },
+}
+
+/// Replaceable streaming-download seam for `/original/<id>` (SL-J12 S6 -> S7a).
+///
+/// Slice 6's [`WireOriginalDownloader`] uses `Client::original` with cooperative [`Abort`] and
+/// streams chunks to `dest.part` before atomically renaming to `dest`. Slice 7a swaps its body
+/// to `Client::download(id, dest, abort, on_progress)` without touching the viewer state machine.
+pub(crate) trait OriginalDownloader: Send + Sync {
+    /// Download `/original/<id>` to `dest`, reporting `(done_bytes, total_bytes)` as bytes arrive
+    /// and honoring cooperative cancellation via `abort`.
+    fn download(&self, id: PhotoId, dest: &Path, abort: &Abort, on_progress: &mut dyn FnMut(u64, u64)) -> Result<u64, String>;
+}
+
+/// Production `/original/<id>` downloader riding the paired pinned wire (replaceable seam for S7a).
+struct WireOriginalDownloader {
+    addr: String,
+    pin: Option<Pin>,
+    token: String,
+}
+
+impl OriginalDownloader for WireOriginalDownloader {
+    fn download(&self, id: PhotoId, dest: &Path, abort: &Abort, on_progress: &mut dyn FnMut(u64, u64)) -> Result<u64, String> {
+        use std::io::Write as _;
+
+        if abort.is_tripped() {
+            return Err("cancelled".to_owned());
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let wire = link_wire(self.addr.clone(), self.pin)?;
+        let mut client = Client::paired(self.token.clone(), wire);
+        client.transport_mut().set_abort(Some(abort.clone()));
+        let bytes = client.original(id).map_err(|error| error.to_string());
+        client.transport_mut().set_abort(None);
+        let bytes = bytes?;
+        if abort.is_tripped() {
+            return Err("cancelled".to_owned());
+        }
+        let total = bytes.len() as u64;
+        on_progress(0, total);
+        let part = temp_part_path(dest);
+        let write_result = (|| -> Result<u64, String> {
+            let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
+            let mut written = 0_u64;
+            for chunk in bytes.chunks(64 * 1024) {
+                if abort.is_tripped() {
+                    return Err("cancelled".to_owned());
+                }
+                file.write_all(chunk).map_err(|error| error.to_string())?;
+                written += chunk.len() as u64;
+                on_progress(written, total);
+            }
+            file.flush().map_err(|error| error.to_string())?;
+            Ok(written)
+        })();
+        match write_result {
+            Ok(written) => {
+                std::fs::rename(&part, dest).map_err(|error| {
+                    let _ = std::fs::remove_file(&part);
+                    error.to_string()
+                })?;
+                Ok(written)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Companion `.part` staging path beside `dest` so interrupted downloads never leave partial files.
+fn temp_part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+/// Build a safe unique temporary file path preserving an ASCII alphanumeric extension so
+/// [`sortlens_thumbs::decode_file`] can recognize RAW/still containers reliably.
+fn temp_original_path(temp_dir: &Path, id: PhotoId, seq: u64, file_name: &str) -> PathBuf {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("bin");
+    temp_dir.join(format!("orig-{}-{seq}.{ext}", id.value()))
+}
+
+/// Worker body for an explicit "View original" request: downloads via the replaceable
+/// [`OriginalDownloader`] seam, decodes natively off the UI thread if supported, falls back to
+/// `ViewerTier::Full` on unsupported formats, and always deletes temporary files afterwards.
+fn run_original_job(
+    downloader: &dyn OriginalDownloader,
+    id: PhotoId,
+    dest: &Path,
+    part: &Path,
+    abort: &Abort,
+    progress: (&AtomicU64, &AtomicU64),
+) -> OriginalOutcome {
+    let (done_counter, total_counter) = progress;
+    let mut on_progress = |done: u64, total: u64| {
+        done_counter.store(done, Ordering::Relaxed);
+        if total > 0 {
+            total_counter.store(total, Ordering::Relaxed);
+        }
+    };
+    let downloaded = downloader.download(id, dest, abort, &mut on_progress);
+    if abort.is_tripped() {
+        let _ = std::fs::remove_file(dest);
+        let _ = std::fs::remove_file(part);
+        return OriginalOutcome::Cancelled { id };
+    }
+    if let Err(reason) = downloaded {
+        let _ = std::fs::remove_file(dest);
+        let _ = std::fs::remove_file(part);
+        return OriginalOutcome::Failed { id, reason };
+    }
+    let decoded = sortlens_thumbs::decode_file(dest, ORIGINAL_DECODE_CAP);
+    let _ = std::fs::remove_file(dest);
+    let _ = std::fs::remove_file(part);
+    if abort.is_tripped() {
+        return OriginalOutcome::Cancelled { id };
+    }
+    match decoded {
+        Ok(picture) => OriginalOutcome::Decoded {
+            id,
+            picture: Arc::new(picture),
+        },
+        Err(error) => OriginalOutcome::FallbackToFull {
+            id,
+            reason: error.to_string(),
+        },
+    }
+}
 
 /// Which of the wire's two picture routes a painted cell needs (SL-J11.4).
 ///
@@ -583,6 +824,25 @@ struct Focus {
     answer: Answer,
 }
 
+/// One viewer tier transfer (`Preview` 1024 px or `Full` 2048 px) decoded on a worker thread
+/// with cooperative cancellation (SL-J12 S6).
+struct ViewerJob {
+    id: PhotoId,
+    tier: ViewerTier,
+    prefetch: bool,
+    abort: Abort,
+    answer: Arc<Mutex<Option<ThumbOutcome>>>,
+}
+
+/// One explicit "View original" streaming download + worker decode in flight (SL-J12 S6).
+struct OriginalJob {
+    id: PhotoId,
+    abort: Abort,
+    done: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+    answer: Arc<Mutex<Option<OriginalOutcome>>>,
+}
+
 /// The fact one remote write asked the desktop to store, and the unit its queue holds. It is
 /// re-exported from the queue's own module so a held edit and a fresh one are the same value.
 pub use crate::pending::AnnotationWrite;
@@ -782,8 +1042,27 @@ pub struct DesktopLink {
     /// Optional test override for the thumbnail worker decoder.
     #[cfg(test)]
     thumb_decode_override: Option<ThumbDecode>,
-    /// The one viewer preview read in flight, if there is one.
+    /// Optional test override for the `/original/<id>` downloader seam.
+    #[cfg(test)]
+    original_downloader_override: Option<Arc<dyn OriginalDownloader>>,
+    /// The one legacy viewer preview read in flight (M8 remote shelf).
     focus: Option<Focus>,
+    /// Active viewer tier read (`Preview` 1024 or `Full` 2048), cancellable on swipe/close (SL-J12 S6).
+    viewer_focus: Option<ViewerJob>,
+    /// Idle neighbour `Preview` prefetch, cancelled immediately on swipe away (SL-J12 S6).
+    viewer_prefetch: Option<ViewerJob>,
+    /// Neighbour id queued to prefetch once `viewer_focus` finishes and the wire goes idle.
+    viewer_pending_prefetch: Option<PhotoId>,
+    /// Bounded decoded viewer cache (`Preview` / `Full`) kept warm across swipes.
+    viewer_cache: VecDeque<((PhotoId, ViewerTier), Arc<sortlens_thumbs::Thumbnail>)>,
+    /// Viewer `(id, tier)` pairs refused by the server so a broken photo does not retry every frame.
+    viewer_failed: HashSet<(PhotoId, ViewerTier)>,
+    /// Session counters for viewer cache hits, promotions, and cancellations.
+    viewer_stats: ViewerStats,
+    /// Active explicit "View original" download & worker decode, if any.
+    original_job: Option<OriginalJob>,
+    /// Monotonic counter for unique temp filenames during explicit original downloads.
+    original_seq: u64,
     /// The one annotation write in flight, if there is one (M9's first rung).
     annotation: Option<Annotation>,
     /// The collection writes in flight (SL-J11.5). They are not the annotation queue's: a
@@ -849,7 +1128,17 @@ impl DesktopLink {
             thumb_fetch_override: None,
             #[cfg(test)]
             thumb_decode_override: None,
+            #[cfg(test)]
+            original_downloader_override: None,
             focus: None,
+            viewer_focus: None,
+            viewer_prefetch: None,
+            viewer_pending_prefetch: None,
+            viewer_cache: VecDeque::new(),
+            viewer_failed: HashSet::new(),
+            viewer_stats: ViewerStats::default(),
+            original_job: None,
+            original_seq: 0,
             annotation: None,
             collecting: Vec::new(),
             culling: Vec::new(),
@@ -890,6 +1179,15 @@ impl DesktopLink {
     pub(crate) fn with_thumbnail_decoder(mut self, decode: ThumbDecode) -> Self {
         self.thumb_decode_override = Some(decode);
         self.pipeline = None;
+        self
+    }
+
+    /// Replace the `/original/<id>` downloader seam in tests so progress, cancellation, and
+    /// unsupported-format fallback can be asserted deterministically.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_original_downloader(mut self, downloader: Arc<dyn OriginalDownloader>) -> Self {
+        self.original_downloader_override = Some(downloader);
         self
     }
 
@@ -1892,6 +2190,378 @@ impl DesktopLink {
     pub fn reading_preview(&self) -> bool {
         self.focus.is_some()
     }
+
+    /// Build a one-shot thumbnail client + worker decoder for a viewer tier read (`Preview` or
+    /// `Full`), honoring test overrides and always using `/thumb/<id>/<edge>` (never `/original`).
+    fn viewer_worker_parts(&self) -> Option<(Box<dyn ThumbWorkerClient>, ThumbDecode)> {
+        let token = self.token.clone()?;
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        #[cfg(test)]
+        let client: Box<dyn ThumbWorkerClient> = match self.thumb_fetch_override.clone() {
+            Some(fetch) => Box::new(ClosureThumbClient(fetch)),
+            None => Box::new(WireThumbClient {
+                addr,
+                pin,
+                token,
+                client: None,
+            }),
+        };
+        #[cfg(not(test))]
+        let client: Box<dyn ThumbWorkerClient> = Box::new(WireThumbClient {
+            addr,
+            pin,
+            token,
+            client: None,
+        });
+        #[cfg(test)]
+        let decode = self.thumb_decode_override.clone().unwrap_or_else(default_thumb_decode);
+        #[cfg(not(test))]
+        let decode = default_thumb_decode();
+        Some((client, decode))
+    }
+
+    /// Spawn one background worker that fetches `/thumb/<id>/<tier.edge()>` and decodes off the UI
+    /// thread with cooperative [`Abort`] cancellation (SL-J12 S6).
+    fn spawn_viewer_job(&self, id: PhotoId, tier: ViewerTier, prefetch: bool) -> Option<ViewerJob> {
+        let (mut client, decode) = self.viewer_worker_parts()?;
+        let abort = Abort::new();
+        let worker_abort = abort.clone();
+        let answer: Arc<Mutex<Option<ThumbOutcome>>> = Arc::new(Mutex::new(None));
+        let worker_answer = Arc::clone(&answer);
+        let name = if prefetch { "sortlens-viewer-pre" } else { "sortlens-viewer" };
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let outcome = run_thumbnail_job(client.as_mut(), &decode, id, tier.edge(), &worker_abort);
+            if let Ok(mut slot) = worker_answer.lock() {
+                *slot = Some(outcome);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(ThumbOutcome::Refused(error.to_string()));
+        }
+        Some(ViewerJob {
+            id,
+            tier,
+            prefetch,
+            abort,
+            answer,
+        })
+    }
+
+    /// Look up a warm decoded viewer tier (`Preview` or `Full`) in the link's bounded memory cache.
+    #[must_use]
+    pub fn viewer_cached(&self, id: PhotoId, tier: ViewerTier) -> Option<&Arc<sortlens_thumbs::Thumbnail>> {
+        self.viewer_cache
+            .iter()
+            .find_map(|((held_id, held_tier), thumb)| (*held_id == id && *held_tier == tier).then_some(thumb))
+    }
+
+    /// Ask the paired desktop for the active viewer photograph at `tier` (`Preview` 1024 px or
+    /// `Full` 2048 px), decoded on a worker thread (SL-J12 S6).
+    ///
+    /// Returns `true` when a wire transfer is now active (or promoted from neighbour prefetch) and
+    /// `false` when satisfied by cache, already in flight, refused, or unpaired.
+    pub fn read_viewer_tier(&mut self, id: PhotoId, tier: ViewerTier) -> bool {
+        if self.token.is_none() || self.viewer_failed.contains(&(id, tier)) {
+            return false;
+        }
+        if self.viewer_cached(id, tier).is_some() {
+            self.viewer_stats.cache_hits += 1;
+            return false;
+        }
+        if self.viewer_focus.as_ref().is_some_and(|job| job.id == id && job.tier == tier) {
+            return false;
+        }
+        // If we are upgrading or replacing an older active fetch, abort it cleanly first.
+        if let Some(old) = self.viewer_focus.take() {
+            old.abort.trip();
+            self.viewer_stats.focus_cancelled += 1;
+        }
+        // If the requested Preview is already in flight as neighbour prefetch, promote it instead
+        // of opening a second connection for the exact same photograph.
+        if tier == ViewerTier::Preview
+            && self.viewer_prefetch.as_ref().is_some_and(|job| job.id == id)
+            && let Some(mut job) = self.viewer_prefetch.take()
+        {
+            job.prefetch = false;
+            self.viewer_focus = Some(job);
+            self.viewer_stats.prefetch_promoted += 1;
+            return true;
+        }
+        let Some(job) = self.spawn_viewer_job(id, tier, false) else {
+            return false;
+        };
+        self.viewer_focus = Some(job);
+        true
+    }
+
+    /// Prefetch the next neighbour photograph's `Preview` (1024 px) once the active viewer wire
+    /// transfer is idle (SL-J12 S6). Never prefetches `Full` and never touches `/original`.
+    pub fn prefetch_viewer_preview(&mut self, id: PhotoId) -> bool {
+        if self.token.is_none()
+            || self.viewer_failed.contains(&(id, ViewerTier::Preview))
+            || self.viewer_cached(id, ViewerTier::Preview).is_some()
+        {
+            return false;
+        }
+        if self.viewer_focus.as_ref().is_some_and(|job| job.id == id) {
+            return false;
+        }
+        if self.viewer_prefetch.as_ref().is_some_and(|job| job.id == id) {
+            return false;
+        }
+        // Idle-gated: while the active photograph is still fetching, remember the neighbour and
+        // start it as soon as the active photograph finishes in `poll_viewer`.
+        if self.viewer_focus.is_some() {
+            self.viewer_pending_prefetch = Some(id);
+            return true;
+        }
+        if let Some(old) = self.viewer_prefetch.take() {
+            old.abort.trip();
+            self.viewer_stats.prefetch_cancelled += 1;
+        }
+        self.viewer_pending_prefetch = None;
+        let Some(job) = self.spawn_viewer_job(id, ViewerTier::Preview, true) else {
+            return false;
+        };
+        self.viewer_prefetch = Some(job);
+        self.viewer_stats.prefetch_started += 1;
+        true
+    }
+
+    /// Notify the viewer ladder that the user swiped to `active` (SL-J12 S6).
+    ///
+    /// Cancels any stale active fetch, promotes an in-flight neighbour prefetch that matches
+    /// `active`, and cancels any in-flight neighbour prefetch for a different photograph.
+    pub fn swipe_viewer(&mut self, active: PhotoId) {
+        self.viewer_pending_prefetch = None;
+        if self.viewer_focus.as_ref().is_some_and(|job| job.id != active)
+            && let Some(old) = self.viewer_focus.take()
+        {
+            old.abort.trip();
+            self.viewer_stats.focus_cancelled += 1;
+        }
+        if let Some(job) = self.viewer_prefetch.take() {
+            if job.id == active && self.viewer_focus.is_none() {
+                let mut promoted = job;
+                promoted.prefetch = false;
+                self.viewer_focus = Some(promoted);
+                self.viewer_stats.prefetch_promoted += 1;
+            } else {
+                job.abort.trip();
+                self.viewer_stats.prefetch_cancelled += 1;
+            }
+        }
+    }
+
+    /// Cancel any queued or in-flight neighbour preview prefetch.
+    pub fn cancel_viewer_prefetch(&mut self) {
+        self.viewer_pending_prefetch = None;
+        if let Some(old) = self.viewer_prefetch.take() {
+            old.abort.trip();
+            self.viewer_stats.prefetch_cancelled += 1;
+        }
+    }
+
+    /// Cancel all active and prefetched viewer transfers (e.g. when returning to the grid).
+    pub fn cancel_viewer(&mut self) {
+        if let Some(old) = self.viewer_focus.take() {
+            old.abort.trip();
+            self.viewer_stats.focus_cancelled += 1;
+        }
+        self.cancel_viewer_prefetch();
+    }
+
+    /// Store one decoded viewer tier into the bounded in-memory viewer cache.
+    fn cache_viewer_tier(&mut self, id: PhotoId, tier: ViewerTier, thumb: Arc<sortlens_thumbs::Thumbnail>) {
+        self.viewer_cache
+            .retain(|((held_id, held_tier), _)| !(*held_id == id && *held_tier == tier));
+        self.viewer_cache.push_back(((id, tier), thumb));
+        while self.viewer_cache.len() > VIEWER_CACHE_LIMIT {
+            self.viewer_cache.pop_front();
+        }
+    }
+
+    /// Poll one completed viewer tier transfer (`Preview` or `Full`, active before prefetch).
+    ///
+    /// When the active transfer finishes and a neighbour prefetch was waiting for idle wire time,
+    /// that prefetch starts automatically here.
+    pub fn poll_viewer(&mut self) -> Option<ViewerAnswer> {
+        if let Some(outcome) = self
+            .viewer_focus
+            .as_ref()
+            .and_then(|job| job.answer.lock().ok().and_then(|mut slot| slot.take()))
+            && let Some(job) = self.viewer_focus.take()
+        {
+            if let Some(next_id) = self.viewer_pending_prefetch.take() {
+                let _ = self.prefetch_viewer_preview(next_id);
+            }
+            if let Some(answer) = self.finish_viewer_job(job, outcome) {
+                return Some(answer);
+            }
+        }
+        if let Some(outcome) = self
+            .viewer_prefetch
+            .as_ref()
+            .and_then(|job| job.answer.lock().ok().and_then(|mut slot| slot.take()))
+            && let Some(job) = self.viewer_prefetch.take()
+            && let Some(answer) = self.finish_viewer_job(job, outcome)
+        {
+            return Some(answer);
+        }
+        if self.viewer_focus.is_none()
+            && self.viewer_prefetch.is_none()
+            && let Some(next_id) = self.viewer_pending_prefetch.take()
+        {
+            let _ = self.prefetch_viewer_preview(next_id);
+        }
+        None
+    }
+
+    fn finish_viewer_job(&mut self, job: ViewerJob, outcome: ThumbOutcome) -> Option<ViewerAnswer> {
+        if job.abort.is_tripped() {
+            return None;
+        }
+        match outcome {
+            ThumbOutcome::Decoded(thumb) => {
+                self.link = LinkState::Reachable;
+                self.viewer_stats.completed += 1;
+                self.cache_viewer_tier(job.id, job.tier, Arc::clone(&thumb));
+                if !job.prefetch {
+                    self.flush_edits();
+                }
+                Some(ViewerAnswer {
+                    id: job.id,
+                    tier: job.tier,
+                    prefetch: job.prefetch,
+                    outcome: ViewerOutcome::Decoded(thumb),
+                })
+            }
+            ThumbOutcome::Refused(reason) => {
+                self.viewer_failed.insert((job.id, job.tier));
+                Some(ViewerAnswer {
+                    id: job.id,
+                    tier: job.tier,
+                    prefetch: job.prefetch,
+                    outcome: ViewerOutcome::Refused(reason),
+                })
+            }
+            ThumbOutcome::Cancelled => None,
+        }
+    }
+
+    /// Whether an active or prefetched viewer transfer is currently running.
+    #[must_use]
+    pub fn viewer_busy(&self) -> bool {
+        self.viewer_focus.is_some() || self.viewer_prefetch.is_some()
+    }
+
+    /// Session counters for viewer ladder hits, completions, promotions, and cancellations.
+    #[must_use]
+    pub fn viewer_stats(&self) -> ViewerStats {
+        self.viewer_stats
+    }
+
+    /// Explicitly download `/original/<id>` to a temporary file under `temp_dir`, decode it on a
+    /// worker thread if the format is supported on this phone, and delete the temporary file
+    /// immediately afterwards (SL-J12 S6).
+    ///
+    /// Plain viewing NEVER calls this method; only an explicit user tap on "View original" does.
+    pub fn view_original(&mut self, id: PhotoId, file_name: &str, expected_size: u64, temp_dir: &Path) -> bool {
+        if self.original_job.as_ref().is_some_and(|job| job.id == id) {
+            return false;
+        }
+        let Some(token) = self.token.clone() else {
+            return false;
+        };
+        if let Some(old) = self.original_job.take() {
+            old.abort.trip();
+        }
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        #[cfg(test)]
+        let downloader: Arc<dyn OriginalDownloader> = match self.original_downloader_override.clone() {
+            Some(override_dl) => override_dl,
+            None => Arc::new(WireOriginalDownloader { addr, pin, token }),
+        };
+        #[cfg(not(test))]
+        let downloader: Arc<dyn OriginalDownloader> = Arc::new(WireOriginalDownloader { addr, pin, token });
+
+        self.original_seq = self.original_seq.wrapping_add(1);
+        let dest = temp_original_path(temp_dir, id, self.original_seq, file_name);
+        let part = temp_part_path(&dest);
+        let abort = Abort::new();
+        let worker_abort = abort.clone();
+        let done = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(expected_size));
+        let worker_done = Arc::clone(&done);
+        let worker_total = Arc::clone(&total);
+        let answer: Arc<Mutex<Option<OriginalOutcome>>> = Arc::new(Mutex::new(None));
+        let worker_answer = Arc::clone(&answer);
+
+        let spawned = std::thread::Builder::new().name("sortlens-original".into()).spawn(move || {
+            let outcome = run_original_job(downloader.as_ref(), id, &dest, &part, &worker_abort, (&worker_done, &worker_total));
+            if let Ok(mut slot) = worker_answer.lock() {
+                *slot = Some(outcome);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(OriginalOutcome::Failed {
+                id,
+                reason: error.to_string(),
+            });
+        }
+        self.original_job = Some(OriginalJob {
+            id,
+            abort,
+            done,
+            total,
+            answer,
+        });
+        true
+    }
+
+    /// Cancel an active explicit "View original" download, returning the cancelled photograph id.
+    pub fn cancel_original(&mut self) -> Option<PhotoId> {
+        let job = self.original_job.take()?;
+        job.abort.trip();
+        Some(job.id)
+    }
+
+    /// Live byte progress for an active "View original" download.
+    #[must_use]
+    pub fn original_progress(&self) -> Option<OriginalProgress> {
+        let job = self.original_job.as_ref()?;
+        Some(OriginalProgress {
+            id: job.id,
+            done: job.done.load(Ordering::Relaxed),
+            total: job.total.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Whether an explicit "View original" download/decode is currently running.
+    #[must_use]
+    pub fn reading_original(&self) -> bool {
+        self.original_job.is_some()
+    }
+
+    /// Take the finished outcome of an explicit "View original" request, if ready.
+    pub fn poll_original(&mut self) -> Option<OriginalOutcome> {
+        let outcome = self
+            .original_job
+            .as_ref()
+            .and_then(|job| job.answer.lock().ok().and_then(|mut slot| slot.take()))?;
+        self.original_job = None;
+        if matches!(outcome, OriginalOutcome::Decoded { .. } | OriginalOutcome::FallbackToFull { .. }) {
+            self.link = LinkState::Reachable;
+            self.flush_edits();
+        }
+        Some(outcome)
+    }
     /// Ask the desktop to store stars on one of its photographs (M9's first rung). The write is
     /// the registry's `photo.rate` under the paired token's `annotate` scope; it runs on its own
     /// worker and one write is in flight at a time, so a tapped bar cannot overtake itself. A
@@ -2663,6 +3333,10 @@ impl DesktopLink {
         self.thumb_refused_events.clear();
         self.pipeline = None;
         self.focus = None;
+        self.cancel_viewer();
+        self.cancel_original();
+        self.viewer_cache.clear();
+        self.viewer_failed.clear();
         self.annotation = None;
     }
 
@@ -6100,5 +6774,472 @@ mod tests {
         assert_eq!(photos.len(), 2);
         assert_eq!(photos[0].hint.as_deref(), Some(hint_a.as_str()));
         assert_eq!(photos[1].hint.as_deref(), Some(hint_b.as_str()));
+    }
+
+    /// SL-J12 S6: the neighbour photograph's `Preview` (1024 px) is prefetched only once the
+    /// active viewer read is idle, and a swipe away cancels an in-flight prefetch cleanly so its
+    /// bytes never finish and never land as a refusal. A finished prefetch stays warm in cache so
+    /// swiping onto that neighbour is instant with zero wire traffic.
+    #[test]
+    fn the_neighbours_preview_is_requested_and_cancelled_on_a_swipe() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Gate {
+            started: Vec<(PhotoId, u32)>,
+            released: HashSet<PhotoId>,
+            release_all: bool,
+        }
+
+        let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+        let neighbour_aborted = Arc::new(AtomicBool::new(false));
+        let gate_fetch = Arc::clone(&gate);
+        let aborted_fetch = Arc::clone(&neighbour_aborted);
+
+        let transport: ThumbFetch = Arc::new(move |id, edge, abort| {
+            let (lock, cv) = &*gate_fetch;
+            {
+                let mut state = lock.lock().expect("gate lock");
+                state.started.push((id, edge));
+                cv.notify_all();
+            }
+            loop {
+                if abort.is_tripped() {
+                    if id == PhotoId(2) {
+                        aborted_fetch.store(true, Ordering::SeqCst);
+                    }
+                    return Err("cancelled".to_owned());
+                }
+                let state = lock.lock().expect("gate lock");
+                if state.release_all || state.released.contains(&id) {
+                    break;
+                }
+                let _ = cv.wait_timeout(state, Duration::from_millis(5)).expect("wait");
+            }
+            Ok(tiny_webp(id.value() as u8))
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-viewer", DEVICE).with_thumbnail_transport(transport);
+
+        // Open photo 1 at Preview (1024) and register neighbour 2 for idle prefetch.
+        assert!(link.read_viewer_tier(PhotoId(1), ViewerTier::Preview));
+        link.prefetch_viewer_preview(PhotoId(2));
+
+        // Wait until photo 1 starts; photo 2 must wait while photo 1 is active.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let state = gate.0.lock().expect("gate lock");
+            if state.started.iter().any(|(id, _)| *id == PhotoId(1)) {
+                break;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        {
+            let state = gate.0.lock().expect("gate lock");
+            assert_eq!(
+                state.started,
+                vec![(PhotoId(1), PREVIEW_EDGE)],
+                "neighbour prefetch waits until the active photo finishes"
+            );
+        }
+
+        // Release photo 1 -> active Preview lands, then neighbour 2's prefetch starts automatically.
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            state.released.insert(PhotoId(1));
+            gate.1.notify_all();
+        }
+        let mut first_answer = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(answer) = link.poll_viewer() {
+                first_answer = Some(answer);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let first_answer = first_answer.expect("photo 1 preview lands");
+        assert_eq!(first_answer.id, PhotoId(1));
+        assert_eq!(first_answer.tier, ViewerTier::Preview);
+        assert!(!first_answer.prefetch);
+        assert!(matches!(first_answer.outcome, ViewerOutcome::Decoded(_)));
+
+        // Wait until neighbour 2's prefetch is in flight at PREVIEW_EDGE (1024).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let state = gate.0.lock().expect("gate lock");
+            if state.started.iter().any(|(id, edge)| *id == PhotoId(2) && *edge == PREVIEW_EDGE) {
+                break;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        {
+            let state = gate.0.lock().expect("gate lock");
+            assert!(
+                state.started.contains(&(PhotoId(2), PREVIEW_EDGE)),
+                "neighbour 2 preview prefetch started once active photo became idle: {:?}",
+                state.started
+            );
+        }
+
+        // Swipe away to photo 3 while neighbour 2 is still in flight: neighbour 2 is aborted immediately.
+        link.swipe_viewer(PhotoId(3));
+        assert_eq!(
+            link.viewer_stats().prefetch_cancelled,
+            1,
+            "swiping away cancels the stale neighbour prefetch"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !neighbour_aborted.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            neighbour_aborted.load(Ordering::SeqCst),
+            "neighbour 2's wire transfer observed its Abort handle tripped on swipe"
+        );
+
+        // Now load photo 3 and prefetch neighbour 4, releasing both so 4 finishes warm in cache.
+        {
+            let mut state = gate.0.lock().expect("gate lock");
+            state.release_all = true;
+            gate.1.notify_all();
+        }
+        assert!(link.read_viewer_tier(PhotoId(3), ViewerTier::Preview));
+        link.prefetch_viewer_preview(PhotoId(4));
+
+        let mut answers = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && answers.len() < 2 {
+            while let Some(answer) = link.poll_viewer() {
+                answers.push(answer);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            !answers.iter().any(|a| a.id == PhotoId(2)),
+            "cancelled neighbour 2 never delivers an answer or refusal: {answers:?}"
+        );
+        assert!(
+            answers.iter().any(|a| a.id == PhotoId(3) && !a.prefetch),
+            "photo 3 active preview landed: {answers:?}"
+        );
+        assert!(
+            answers.iter().any(|a| a.id == PhotoId(4) && a.prefetch),
+            "neighbour 4 preview prefetch landed warm: {answers:?}"
+        );
+        assert!(
+            link.viewer_cached(PhotoId(4), ViewerTier::Preview).is_some(),
+            "warm neighbour 4 preview is immediately available in cache on swipe"
+        );
+    }
+
+    /// SL-J12 S6: plain viewing (grid, open at Preview, neighbour prefetch, swipe, pinch to Full)
+    /// NEVER requests `/original` on the wire. A fake desktop server fails the test immediately if
+    /// `/original` is ever touched.
+    #[test]
+    fn plain_viewing_never_requests_an_original() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let _ = listener.set_nonblocking(true);
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let saw_original = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let seen_s = Arc::clone(&seen);
+        let orig_s = Arc::clone(&saw_original);
+        let stop_s = Arc::clone(&stop);
+
+        let server = std::thread::spawn(move || {
+            let mut conns = Vec::new();
+            while !stop_s.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let seen_c = Arc::clone(&seen_s);
+                        let orig_c = Arc::clone(&orig_s);
+                        let stop_c = Arc::clone(&stop_s);
+                        conns.push(std::thread::spawn(move || {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+                            while !stop_c.load(Ordering::SeqCst) {
+                                let mut head = Vec::new();
+                                let mut byte = [0_u8; 1];
+                                loop {
+                                    if stop_c.load(Ordering::SeqCst) {
+                                        return;
+                                    }
+                                    match stream.read(&mut byte) {
+                                        Ok(0) => return,
+                                        Ok(_) => {
+                                            head.push(byte[0]);
+                                            if head.ends_with(b"\r\n\r\n") {
+                                                break;
+                                            }
+                                        }
+                                        Err(e)
+                                            if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut =>
+                                        {
+                                            continue;
+                                        }
+                                        Err(_) => return,
+                                    }
+                                }
+                                let text = String::from_utf8_lossy(&head);
+                                let path = text
+                                    .lines()
+                                    .next()
+                                    .and_then(|line| line.split_whitespace().nth(1))
+                                    .unwrap_or("")
+                                    .to_owned();
+                                seen_c.lock().expect("seen").push(path.clone());
+                                if path.starts_with("/original") {
+                                    orig_c.store(true, Ordering::SeqCst);
+                                    panic!("plain viewing must NEVER request /original, saw: {path}");
+                                }
+                                let body = tiny_webp(42);
+                                let reply = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                    body.len()
+                                );
+                                if stream.write_all(reply.as_bytes()).is_err() || stream.write_all(&body).is_err() {
+                                    return;
+                                }
+                                let _ = stream.flush();
+                            }
+                        }));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for handle in conns {
+                let _ = handle.join();
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-plain", DEVICE);
+
+        // 1. Grid fetch for photos 1..=3
+        for idx in 1..=3_u64 {
+            assert!(link.want_thumbnail_priority(PhotoId(idx), true, idx as usize - 1, false));
+        }
+        let mut grid_done = 0_usize;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && grid_done < 3 {
+            while link.poll_thumbnail().is_some() {
+                grid_done += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(grid_done, 3, "grid thumbnails landed");
+
+        // 2. Open photo 1 at Preview (1024) + idle prefetch neighbour 2 (1024)
+        assert!(link.read_viewer_tier(PhotoId(1), ViewerTier::Preview));
+        link.prefetch_viewer_preview(PhotoId(2));
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && got.len() < 2 {
+            while let Some(answer) = link.poll_viewer() {
+                got.push((answer.id, answer.tier));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(got.contains(&(PhotoId(1), ViewerTier::Preview)));
+        assert!(got.contains(&(PhotoId(2), ViewerTier::Preview)));
+
+        // 3. Pinch/zoom on photo 1 -> requests Full (2048), NEVER /original
+        assert!(link.read_viewer_tier(PhotoId(1), ViewerTier::Full));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got_full = false;
+        while Instant::now() < deadline && !got_full {
+            while let Some(answer) = link.poll_viewer() {
+                if answer.id == PhotoId(1) && answer.tier == ViewerTier::Full {
+                    got_full = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(got_full, "pinch fetched Full (2048)");
+
+        // 4. Swipe to warm photo 2 (cache hit) then swipe to photo 3 (Preview -> Full)
+        link.swipe_viewer(PhotoId(2));
+        assert!(link.viewer_cached(PhotoId(2), ViewerTier::Preview).is_some());
+        link.swipe_viewer(PhotoId(3));
+        assert!(link.read_viewer_tier(PhotoId(3), ViewerTier::Preview));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got_three = false;
+        while Instant::now() < deadline && !got_three {
+            while let Some(answer) = link.poll_viewer() {
+                if answer.id == PhotoId(3) && answer.tier == ViewerTier::Preview {
+                    got_three = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(got_three, "swiped photo 3 fetched Preview");
+        link.cancel_viewer();
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().expect("server exits cleanly without panicking on /original");
+
+        assert!(!saw_original.load(Ordering::SeqCst), "plain viewing NEVER touched /original");
+        let paths = seen.lock().expect("seen").clone();
+        assert!(!paths.is_empty(), "real wire requests were made");
+        assert!(
+            paths.iter().all(|path| path.starts_with("/thumb/") && !path.contains("original")),
+            "every plain-viewing request went to /thumb/<id>/<edge>, never /original: {paths:?}"
+        );
+        assert!(paths.contains(&format!("/thumb/1/{PREVIEW_EDGE}")));
+        assert!(paths.contains(&format!("/thumb/2/{PREVIEW_EDGE}")));
+        assert!(paths.contains(&format!("/thumb/1/{FULL_EDGE}")));
+        assert!(paths.contains(&format!("/thumb/3/{PREVIEW_EDGE}")));
+    }
+
+    /// SL-J12 S6: the replaceable `OriginalDownloader` seam reports progress, honours mid-transfer
+    /// cancellation, decodes supported originals on a worker thread, falls back to `Full` on
+    /// unsupported formats, and never leaves temporary files behind.
+    #[test]
+    fn view_original_streams_progress_cancels_and_falls_back_to_full_on_unsupported_format() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        enum Mode {
+            BlockUntilCancel,
+            WritePayload(Vec<u8>),
+        }
+
+        struct FakeDownloader {
+            mode: Mode,
+            started: Arc<AtomicBool>,
+            aborted: Arc<AtomicBool>,
+        }
+
+        impl OriginalDownloader for FakeDownloader {
+            fn download(&self, _id: PhotoId, dest: &Path, abort: &Abort, on_progress: &mut dyn FnMut(u64, u64)) -> Result<u64, String> {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                self.started.store(true, Ordering::SeqCst);
+                match &self.mode {
+                    Mode::BlockUntilCancel => {
+                        on_progress(512, 2048);
+                        while !abort.is_tripped() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        self.aborted.store(true, Ordering::SeqCst);
+                        Err("cancelled".to_owned())
+                    }
+                    Mode::WritePayload(bytes) => {
+                        let total = bytes.len() as u64;
+                        on_progress(total / 2, total);
+                        std::fs::write(dest, bytes).map_err(|e| e.to_string())?;
+                        on_progress(total, total);
+                        Ok(total)
+                    }
+                }
+            }
+        }
+
+        let temp_dir = std::env::temp_dir().join(format!("sortlens-mobile-s6-orig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        // 1. Mid-transfer progress + cooperative cancel.
+        let started = Arc::new(AtomicBool::new(false));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-orig", DEVICE).with_original_downloader(Arc::new(FakeDownloader {
+            mode: Mode::BlockUntilCancel,
+            started: Arc::clone(&started),
+            aborted: Arc::clone(&aborted),
+        }));
+        assert!(link.view_original(PhotoId(1), "IMG_0001.jpg", 2048, &temp_dir));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !started.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && link.original_progress().is_none_or(|progress| progress.done == 0) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let progress = link.original_progress().expect("progress reported");
+        assert_eq!(
+            progress,
+            OriginalProgress {
+                id: PhotoId(1),
+                done: 512,
+                total: 2048
+            }
+        );
+        assert_eq!(link.cancel_original(), Some(PhotoId(1)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !aborted.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(aborted.load(Ordering::SeqCst), "cancel tripped Abort inside downloader");
+
+        // 2. Supported original decodes natively and deletes its temporary file.
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-orig", DEVICE).with_original_downloader(Arc::new(FakeDownloader {
+            mode: Mode::WritePayload(tiny_webp(88)),
+            started: Arc::new(AtomicBool::new(false)),
+            aborted: Arc::new(AtomicBool::new(false)),
+        }));
+        assert!(link.view_original(PhotoId(2), "IMG_0002.webp", 64, &temp_dir));
+        let mut outcome = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(ans) = link.poll_original() {
+                outcome = Some(ans);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        match outcome.expect("original decoded") {
+            OriginalOutcome::Decoded { id, picture } => {
+                assert_eq!(id, PhotoId(2));
+                assert!(picture.is_consistent());
+            }
+            other => panic!("expected Decoded, got {other:?}"),
+        }
+
+        // 3. Unsupported original format falls back cleanly to Full and deletes its temp file.
+        let mut link = DesktopLink::open("127.0.0.1", 1, "tok-orig", DEVICE).with_original_downloader(Arc::new(FakeDownloader {
+            mode: Mode::WritePayload(b"not-a-decodable-raw-file".to_vec()),
+            started: Arc::new(AtomicBool::new(false)),
+            aborted: Arc::new(AtomicBool::new(false)),
+        }));
+        assert!(link.view_original(PhotoId(3), "DSC_0003.cr3", 24, &temp_dir));
+        let mut fallback = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(ans) = link.poll_original() {
+                fallback = Some(ans);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        match fallback.expect("fallback outcome") {
+            OriginalOutcome::FallbackToFull { id, reason } => {
+                assert_eq!(id, PhotoId(3));
+                assert!(!reason.is_empty());
+            }
+            other => panic!("expected FallbackToFull, got {other:?}"),
+        }
+
+        let leftover: Vec<_> = std::fs::read_dir(&temp_dir)
+            .expect("temp dir exists")
+            .filter_map(Result::ok)
+            .collect();
+        assert!(leftover.is_empty(), "all temporary original files were cleaned up: {leftover:?}");
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

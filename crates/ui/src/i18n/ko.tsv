@@ -1372,3 +1372,14 @@
 	The computer could not copy the photos: {error}	컴퓨터가 사진을 복사하지 못했습니다: {error}
 	A copy is already running	이미 복사가 진행 중입니다
 	Nothing to copy: the chosen photos have no readable files	복사할 것이 없습니다: 선택한 사진에 읽을 수 있는 파일이 없습니다
+	Preview	미리보기
+	Full	고해상도
+	View original ({size})	원본 보기 ({size})
+	Cancel original download	원본 다운로드 취소
+	Downloading original…	원본을 다운로드하는 중…
+	Downloading original… {done} of {total}	원본을 다운로드하는 중… {done} / {total}
+	Showing the original photograph.	원본 사진을 표시하고 있습니다.
+	Cellular data: downloading {size} uses your mobile data allowance.	셀룰러 데이터: {size}을(를) 다운로드하면 모바일 데이터가 사용됩니다.
+	Cancelled downloading the original	원본 다운로드를 취소했습니다
+	Showing the full preview because this phone cannot decode the original format.	이 휴대폰에서 원본 형식을 디코딩할 수 없어 고해상도 미리보기를 표시합니다.
+	Could not download the original: {reason}	원본을 다운로드할 수 없습니다: {reason}

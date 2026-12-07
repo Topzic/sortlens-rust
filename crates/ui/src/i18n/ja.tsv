@@ -1373,3 +1373,14 @@
 	The computer could not copy the photos: {error}	コンピューターは写真をコピーできませんでした: {error}
 	A copy is already running	コピーはすでに実行中です
 	Nothing to copy: the chosen photos have no readable files	コピーするものがありません: 選択した写真に読み込めるファイルがありません
+	Preview	プレビュー
+	Full	フル
+	View original ({size})	オリジナルを表示 ({size})
+	Cancel original download	オリジナルのダウンロードをキャンセル
+	Downloading original…	オリジナルをダウンロードしています…
+	Downloading original… {done} of {total}	オリジナルをダウンロードしています… {done} / {total}
+	Showing the original photograph.	オリジナルの写真を表示しています。
+	Cellular data: downloading {size} uses your mobile data allowance.	モバイルデータ通信: {size} のダウンロードにはモバイルデータ容量を使用します。
+	Cancelled downloading the original	オリジナルのダウンロードをキャンセルしました
+	Showing the full preview because this phone cannot decode the original format.	このスマートフォンは元の形式をデコードできないため、フルプレビューを表示しています。
+	Could not download the original: {reason}	オリジナルをダウンロードできませんでした: {reason}

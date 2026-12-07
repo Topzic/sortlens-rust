@@ -229,8 +229,12 @@ pub struct App {
     mirror_visible: Vec<sortlens_core::PhotoId>,
     /// The direction the computer's grid was last seen scrolling.
     mirror_scroll: send::ScrollDirection,
-    /// The same for the viewer's big tier, which travels on the preview route.
-    mirror_focus: std::collections::HashMap<sortlens_core::PhotoId, (u64, u32)>,
+    /// The viewer's active and prefetched tier reads (`Preview` 1024 / `Full` 2048), mapping
+    /// `(id, tier)` to the mirror cache `(key, size)` they file under (SL-J12 S6).
+    mirror_focus: std::collections::HashMap<(sortlens_core::PhotoId, send::ViewerTier), (u64, u32)>,
+    /// The photograph open in the phone viewer on the previous frame, so open/swipe/close
+    /// transitions trigger viewer prefetch promotion and cancellation immediately (SL-J12 S6).
+    mirror_viewer_active: Option<sortlens_core::PhotoId>,
     /// How many of the computer's pictures the folder has kept since it was last trimmed.
     mirror_kept: u32,
     /// The link to a paired desktop, built from the settings document the file reopens.
@@ -387,11 +391,12 @@ impl App {
             ui,
             store,
             thumbs: Thumbnails::new(places::cache_dir(&data_dir)),
-            mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir), send::PREVIEW_EDGE),
+            mirror_thumbs: Thumbnails::remote(places::mirror_cache_dir(&data_dir), send::FULL_EDGE),
             mirror_grid: std::collections::HashMap::new(),
             mirror_visible: Vec::new(),
             mirror_scroll: send::ScrollDirection::Forward,
             mirror_focus: std::collections::HashMap::new(),
+            mirror_viewer_active: None,
             mirror_kept: 0,
             link: DesktopLink::open(&desktop.host, desktop.port, &token, &desktop.device)
                 .with_pin(pin)
@@ -1318,6 +1323,8 @@ impl App {
             Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
             Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::CopyToPhone(ids) => self.copy_to_phone(&ids),
+            Action::ViewOriginal(id) => self.start_view_original(ctx, id),
+            Action::CancelViewOriginal(id) => self.cancel_view_original(ctx, id),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
                 // forgetting it writes the emptied address and drops the vault's pair. The
@@ -1336,6 +1343,8 @@ impl App {
                 self.mirror_thumbs.drop_textures();
                 self.mirror_grid.clear();
                 self.mirror_focus.clear();
+                self.mirror_viewer_active = None;
+                self.ui.viewer_original.clear();
                 let _ = photos_page::clear(&self.data_dir);
                 // The cleared choices are defaults, and the shell is still holding the old
                 // ones. The theme is the appearance choice `clear_local_data` keeps, so its
@@ -1577,19 +1586,33 @@ impl App {
                 self.mirror_grid.clear();
                 self.mirror_focus.clear();
                 self.mirror_visible.clear();
+                self.mirror_viewer_active = None;
+                self.ui.viewer_original.clear();
                 self.link.cancel_all_thumbnails();
+                self.link.cancel_viewer();
+                let _ = self.link.cancel_original();
             }
         }
     }
 
-    /// Put the computer's painted cells on the paired wire's priority pipeline (SL-J11.4, SL-J12 S3).
-    ///
-    /// Visible cells painted on this frame update the pipeline's viewport and scroll direction,
-    /// cancelling queued or in-flight transfers that scrolled out of the window. Visible wants are
-    /// ranked ahead of prefetch wants; the viewer's big tier still travels on the preview route.
+    /// Put the computer's painted cells on the paired wire's priority pipeline (SL-J11.4, SL-J12 S3)
+    /// and drive the viewer's ladder (`Preview` 1024 -> `Full` 2048 on zoom, idle neighbour
+    /// prefetch, cancel on swipe, SL-J12 S6). Plain viewing never asks for `/original`.
     fn ask_mirror(&mut self, ctx: &egui::Context) {
         if self.sources.active() != ActiveSource::Server {
             return;
+        }
+        if self.ui.viewer_active != self.mirror_viewer_active {
+            self.mirror_viewer_active = self.ui.viewer_active;
+            match self.mirror_viewer_active {
+                Some(active) => self.link.swipe_viewer(active),
+                None => self.link.cancel_viewer(),
+            }
+            if let Some(progress) = self.link.original_progress()
+                && Some(progress.id) != self.mirror_viewer_active
+            {
+                let _ = self.link.cancel_original();
+            }
         }
         let visible = self.mirror_thumbs.take_visible_remote();
         let wants = self.mirror_thumbs.take_remote_wants(MIRROR_WANTS_PER_FRAME);
@@ -1609,9 +1632,7 @@ impl App {
         let mut prefetch_distance = 0_usize;
         for want in wants {
             if send::wants_preview(want.size) {
-                if self.link.read_preview(want.id) {
-                    self.mirror_focus.insert(want.id, (want.key, want.size));
-                }
+                self.ask_mirror_viewer_want(ctx, want);
                 continue;
             }
             // If the link already holds this decoded thumbnail in memory, upload it straight to
@@ -1636,8 +1657,143 @@ impl App {
                 self.mirror_grid.insert(want.id, (want.key, want.size));
             }
         }
-        if self.link.thumbnails_busy() {
+        if self.link.thumbnails_busy() || self.link.viewer_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Route one viewer-sized remote want (`Preview` 1024 or `Full` 2048) onto the viewer ladder.
+    fn ask_mirror_viewer_want(&mut self, ctx: &egui::Context, want: sortlens_ui::RemoteWant) {
+        let tier = send::ViewerTier::from_edge(want.size);
+        if let Some(held) = self.link.viewer_cached(want.id, tier).cloned() {
+            self.keep_mirror_picture(ctx, want.key, want.size, &held);
+            return;
+        }
+        if want.visible {
+            if self.link.read_viewer_tier(want.id, tier) {
+                self.mirror_focus.insert((want.id, tier), (want.key, want.size));
+            }
+        } else if self.link.prefetch_viewer_preview(want.id) {
+            self.mirror_focus
+                .insert((want.id, send::ViewerTier::Preview), (want.key, want.size));
+        }
+    }
+
+    /// One viewer tier (`Preview` 1024 or `Full` 2048) decoded on a worker thread (SL-J12 S6):
+    /// uploaded straight to the mirror texture cache without decoding on the UI thread.
+    fn land_viewer_tier(&mut self, ctx: &egui::Context, answer: send::ViewerAnswer) {
+        let entry = self
+            .mirror_focus
+            .remove(&(answer.id, answer.tier))
+            .or_else(|| self.sources.engine().photo(answer.id).map(|photo| (photo.key, answer.tier.edge())));
+        let Some((key, size)) = entry else {
+            return;
+        };
+        match answer.outcome {
+            send::ViewerOutcome::Decoded(thumb) => self.keep_mirror_picture(ctx, key, size, &thumb),
+            send::ViewerOutcome::Refused(_) => self.mirror_thumbs.remote_refused(key),
+        }
+    }
+
+    /// Begin an explicit "View original" streaming download for `id` (SL-J12 S6).
+    fn start_view_original(&mut self, ctx: &egui::Context, id: sortlens_core::PhotoId) {
+        if self.sources.active() != ActiveSource::Server {
+            return;
+        }
+        let Some(photo) = self.sources.engine().photo(id).cloned() else {
+            return;
+        };
+        let temp_dir = self.data_dir.join("original-tmp");
+        if self.link.view_original(id, &photo.name, photo.size, &temp_dir) {
+            self.ui.viewer_original = sortlens_ui::ViewerOriginalState {
+                photo_id: Some(id),
+                downloading: Some((0, photo.size)),
+                texture: None,
+                note: None,
+            };
+            ctx.request_repaint();
+        }
+    }
+
+    /// Cancel an explicit "View original" download requested by the viewer chrome (SL-J12 S6).
+    fn cancel_view_original(&mut self, ctx: &egui::Context, id: sortlens_core::PhotoId) {
+        let _ = self.link.cancel_original();
+        if self.ui.viewer_original.photo_id == Some(id) {
+            self.ui.viewer_original.downloading = None;
+        }
+        self.ui.notice(i18n::tr("Cancelled downloading the original"));
+        ctx.request_repaint();
+    }
+
+    /// Poll completed viewer tiers (`Preview` / `Full`), legacy shelf previews, and explicit
+    /// "View original" progress & outcomes (SL-J12 S6).
+    fn poll_viewer_tiers(&mut self, ctx: &egui::Context) {
+        while let Some(answer) = self.link.poll_viewer() {
+            self.land_viewer_tier(ctx, answer);
+            ctx.request_repaint();
+        }
+        self.poll_viewer_original(ctx);
+        while let Some(answer) = self.link.poll_preview() {
+            self.land_wire_preview(ctx, answer);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Poll progress and completion for an explicit "View original" fetch (SL-J12 S6).
+    fn poll_viewer_original(&mut self, ctx: &egui::Context) {
+        if let Some(progress) = self.link.original_progress() {
+            if self.ui.viewer_active == Some(progress.id) {
+                self.ui.viewer_original.photo_id = Some(progress.id);
+                self.ui.viewer_original.downloading = Some((progress.done, progress.total));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        while let Some(outcome) = self.link.poll_original() {
+            match outcome {
+                send::OriginalOutcome::Decoded { id, picture } => {
+                    if self.ui.viewer_active == Some(id) {
+                        let image =
+                            egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
+                        let texture = ctx.load_texture(format!("original-{}", id.value()), image, egui::TextureOptions::LINEAR);
+                        self.ui.viewer_original = sortlens_ui::ViewerOriginalState {
+                            photo_id: Some(id),
+                            downloading: None,
+                            texture: Some(texture),
+                            note: None,
+                        };
+                    }
+                }
+                send::OriginalOutcome::FallbackToFull { id, .. } => {
+                    if self.ui.viewer_active == Some(id) {
+                        self.ui.viewer_original.photo_id = Some(id);
+                        self.ui.viewer_original.downloading = None;
+                        self.ui.viewer_original.texture = None;
+                        self.ui.viewer_original.note =
+                            Some(i18n::tr("Showing the full preview because this phone cannot decode the original format.").to_owned());
+                        // Request `Tier::Full` (2048 px) as the clear fallback when not already resident.
+                        if let Some(photo) = self.sources.engine().photo(id).cloned()
+                            && self.mirror_thumbs.texture(photo.key, send::FULL_EDGE).is_none()
+                            && self.link.read_viewer_tier(id, send::ViewerTier::Full)
+                        {
+                            self.mirror_focus.insert((id, send::ViewerTier::Full), (photo.key, send::FULL_EDGE));
+                        }
+                    }
+                }
+                send::OriginalOutcome::Cancelled { id } => {
+                    if self.ui.viewer_original.photo_id == Some(id) {
+                        self.ui.viewer_original.downloading = None;
+                    }
+                    self.ui.notice(i18n::tr("Cancelled downloading the original"));
+                }
+                send::OriginalOutcome::Failed { id, reason } => {
+                    if self.ui.viewer_active == Some(id) {
+                        self.ui.viewer_original.photo_id = Some(id);
+                        self.ui.viewer_original.downloading = None;
+                        self.ui.viewer_original.note = Some(i18n::fmt("Could not download the original: {reason}", &[("reason", &reason)]));
+                    }
+                }
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -1657,8 +1813,8 @@ impl App {
         }
     }
 
-    /// One answer to the viewer's read: painted, or the sentence the desktop gave, and either way
-    /// filed for the computer's library at the size the viewer asked for.
+    /// One answer to the legacy remote shelf viewer's read (M8): painted, or the sentence the
+    /// desktop gave.
     fn land_wire_preview(
         &mut self,
         ctx: &egui::Context,
@@ -1670,22 +1826,13 @@ impl App {
                     let image = egui::ColorImage::from_rgba_unmultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
                     let texture = ctx.load_texture(format!("preview-{}", id.value()), image, egui::TextureOptions::LINEAR);
                     self.ui.remote_preview(id.value(), Ok(texture));
-                    if let Some((key, size)) = self.mirror_focus.remove(&id) {
-                        self.keep_mirror_picture(ctx, key, size, &preview);
-                    }
                 }
                 Err(error) => {
                     self.ui.remote_preview(id.value(), Err(error.to_string()));
-                    if let Some((key, _)) = self.mirror_focus.remove(&id) {
-                        self.mirror_thumbs.remote_refused(key);
-                    }
                 }
             },
             Err((id, reason)) => {
                 self.ui.remote_preview(id.value(), Err(reason));
-                if let Some((key, _)) = self.mirror_focus.remove(&id) {
-                    self.mirror_thumbs.remote_refused(key);
-                }
             }
         }
     }
@@ -2081,13 +2228,9 @@ impl App {
             }
             ctx.request_repaint();
         }
-        // The viewer's preview is a read of its own at the detail edge: the shell opens the row it
-        // was tapped on, and the host hands back the decoded picture or the sentence the desktop
-        // gave. A decode failure is the phone's refusal too, never a blank viewer.
-        while let Some(answer) = self.link.poll_preview() {
-            self.land_wire_preview(ctx, answer);
-            ctx.request_repaint();
-        }
+        // Viewer tiers (`Preview` 1024 / `Full` 2048, plus idle neighbour prefetch), explicit
+        // "View original" progress/outcomes, and the legacy M8 remote shelf preview read.
+        self.poll_viewer_tiers(ctx);
         // A remote rating or flag is the desktop's to confirm: the row the viewer shows only
         // moves here, from the answer the paired token's scope allowed (M9's first rung).
         while let Some((id, wrote, outcome)) = self.link.poll_annotation() {
@@ -2161,8 +2304,11 @@ impl App {
         if self.ui.phone_remote_photo.as_ref().is_some_and(|view| view.loading) || self.link.reading_preview() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
-        if self.link.thumbnails_busy() {
+        if self.link.thumbnails_busy() || self.link.viewer_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if self.link.reading_original() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 }

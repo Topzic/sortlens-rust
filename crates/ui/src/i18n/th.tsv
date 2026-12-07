@@ -1374,3 +1374,14 @@
 	The computer could not copy the photos: {error}	คอมพิวเตอร์คัดลอกรูปไม่ได้: {error}
 	A copy is already running	กำลังคัดลอกอยู่แล้ว
 	Nothing to copy: the chosen photos have no readable files	ไม่มีอะไรให้คัดลอก: รูปที่เลือกไม่มีไฟล์ที่อ่านได้
+	Preview	ตัวอย่าง
+	Full	เต็มความละเอียด
+	View original ({size})	ดูต้นฉบับ ({size})
+	Cancel original download	ยกเลิกการดาวน์โหลดต้นฉบับ
+	Downloading original…	กำลังดาวน์โหลดต้นฉบับ…
+	Downloading original… {done} of {total}	กำลังดาวน์โหลดต้นฉบับ… {done} จาก {total}
+	Showing the original photograph.	กำลังแสดงรูปภาพต้นฉบับ
+	Cellular data: downloading {size} uses your mobile data allowance.	ข้อมูลมือถือ: การดาวน์โหลด {size} จะใช้อินเทอร์เน็ตมือถือของคุณ
+	Cancelled downloading the original	ยกเลิกการดาวน์โหลดต้นฉบับแล้ว
+	Showing the full preview because this phone cannot decode the original format.	กำลังแสดงภาพตัวอย่างเต็มความละเอียดเนื่องจากโทรศัพท์เครื่องนี้ถอดรหัสรูปแบบต้นฉบับไม่ได้
+	Could not download the original: {reason}	ไม่สามารถดาวน์โหลดต้นฉบับได้: {reason}

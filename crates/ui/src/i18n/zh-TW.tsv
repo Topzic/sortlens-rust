@@ -1372,3 +1372,14 @@
 	The computer could not copy the photos: {error}	電腦無法複製照片：{error}
 	A copy is already running	已有複製正在進行
 	Nothing to copy: the chosen photos have no readable files	沒有可複製的項目：所選照片沒有可讀取的檔案
+	Preview	預覽
+	Full	完整
+	View original ({size})	檢視原始檔 ({size})
+	Cancel original download	取消下載原始檔
+	Downloading original…	正在下載原始檔…
+	Downloading original… {done} of {total}	正在下載原始檔… {done} / {total}
+	Showing the original photograph.	正在顯示原始照片。
+	Cellular data: downloading {size} uses your mobile data allowance.	行動數據：下載 {size} 會使用您的行動數據流量。
+	Cancelled downloading the original	已取消下載原始檔
+	Showing the full preview because this phone cannot decode the original format.	由於這支手機無法解碼原始格式，目前顯示完整預覽。
+	Could not download the original: {reason}	無法下載原始檔：{reason}

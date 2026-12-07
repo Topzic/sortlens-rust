@@ -1373,3 +1373,14 @@
 	The computer could not copy the photos: {error}	تعذّر على الحاسوب نسخ الصور: {error}
 	A copy is already running	يجري نسخ بالفعل
 	Nothing to copy: the chosen photos have no readable files	لا شيء لنسخه: الصور المختارة ليس لها ملفات قابلة للقراءة
+	Preview	معاينة
+	Full	كامل
+	View original ({size})	عرض الأصل ({size})
+	Cancel original download	إلغاء تنزيل الأصل
+	Downloading original…	جارٍ تنزيل الأصل…
+	Downloading original… {done} of {total}	جارٍ تنزيل الأصل… {done} من {total}
+	Showing the original photograph.	يتم عرض الصورة الأصلية.
+	Cellular data: downloading {size} uses your mobile data allowance.	بيانات الجوال: تنزيل {size} يستهلك من باقة بيانات الهاتف.
+	Cancelled downloading the original	تم إلغاء تنزيل الأصل
+	Showing the full preview because this phone cannot decode the original format.	يتم عرض المعاينة الكاملة لأن هذا الهاتف لا يستطيع فك ترميز الصيغة الأصلية.
+	Could not download the original: {reason}	تعذّر تنزيل الأصل: {reason}
