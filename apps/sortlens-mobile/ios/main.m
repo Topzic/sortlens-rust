@@ -214,7 +214,10 @@ void sortlens_mobile_system_back(void);
 void sortlens_mobile_scene_foreground(uint64_t generation);
 void sortlens_mobile_scene_background(uint64_t generation);
 void sortlens_mobile_keyboard_inset(double points);
-void sortlens_mobile_open_url(const char *url);
+// The pairing link (SL-J11.8). It answers 1 for a link this app reads and 0 for one it refused;
+// iOS routes by the registered scheme, so a refusal here is only a link of ours that is not a
+// pairing, and the next frame says so. Nothing here depends on the answer.
+int32_t sortlens_mobile_open_url(const char *url);
 
 // The phone's link (SL-J11.6): a Wi-Fi-only send needs the device's own answer about the network
 // it is on, which only Network.framework has — an address cannot tell Wi-Fi from a mobile hotspot.
@@ -441,14 +444,14 @@ static id SortlensWindowInitWithFrame(UIWindow *self, SEL _cmd, CGRect frame) {
     (void)scene;
     (void)session;
     for (UIOpenURLContext *context in connectionOptions.URLContexts) {
-        sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
+        (void)sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
     }
 }
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
     (void)scene;
     for (UIOpenURLContext *context in URLContexts) {
-        sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
+        (void)sortlens_mobile_open_url(context.URL.absoluteString.UTF8String);
     }
 }
 

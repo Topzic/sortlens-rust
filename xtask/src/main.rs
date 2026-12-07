@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod android;
 mod intake;
 mod ios;
 mod workflow;
@@ -48,6 +49,7 @@ fn main() -> ExitCode {
         "test" => run("cargo", &["test", "--workspace"]),
         "mobile" => mobile(),
         "ios" => ios_build(),
+        "android" => android_bundle(),
         "probe" => probe(),
         "layers" => layers(),
         "roots" => roots(),
@@ -94,6 +96,9 @@ fn help() {
   ios      build the iOS host bundle: `ios sim` also installs and launches it on the booted
  simulator, `ios device` packs the unsigned device bundle into its IPA-shaped
  piece, `sortlens-<version>-ios-unsigned.ipa`, and stops before signing
+  android  write the Android bundle metadata (the manifest and the link trampoline's Java,
+           including the `sortlens` intent filter) under target/android-bundle and say how it
+           is packaged; the APK itself needs this machine's Android host project
   layers   enforce the dependency layering rules
   roots    enforce the crate-level lint header
   assets   enforce that every asset has a provenance entry
@@ -194,6 +199,19 @@ fn ios_build() -> Result<(), String> {
     let app = ios::build(platform)?;
     println!("xtask: {}", app.display());
     ios::install_and_launch(&app)?;
+    Ok(())
+}
+
+/// Write the Android bundle metadata: the manifest and the Java a pairing link needs (SL-J11.8).
+/// `android` needs no NDK and no Gradle to answer, because the metadata is data this crate owns;
+/// building an APK from it needs both, and the walk that installs one is recorded separately.
+fn android_bundle() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask is in the workspace")?;
+    let dir = android::bundle_dir(&root.join("target"));
+    android::write_bundle(&dir)?;
+    println!("xtask: {}", dir.join("AndroidManifest.xml").display());
+    println!("xtask: {}", dir.join("SortlensLink.java").display());
+    println!("xtask: an APK still needs a Gradle host project that compiles this Java beside the native library");
     Ok(())
 }
 

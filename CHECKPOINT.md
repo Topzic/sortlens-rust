@@ -1,5 +1,50 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fifty-second) — Android opens the pairing link, and a refused link costs a sentence
+
+- **Slice.** SL-J11.8's intent-filter rung, the last named piece of the pairing-link bullet. iOS already
+  opened `sortlens://pair` because UIKit routes by the scheme the bundle publishes and the scene delegate
+  forwards the URL. Android had no door at all: `sortlens_mobile_open_url` was `cfg(target_os = "ios")`,
+  nothing declared the scheme, and `android-activity`'s native backend hands the app a JNI handle and a
+  looper rather than a Java object, so no code in the running app can call `getIntent`. Three pieces close
+  it. `apps/sortlens-mobile/src/pairlink.rs` gains the door `claim(url)`, whose answer is explicit —
+  `Claim { Pairing, NotAPairing, Nothing }` — and remembers what no frame has read as `Pending { Link(..),
+  Refused }`. A refusal is remembered *as itself*, so nothing downstream can parse it into a half-filled
+  form; `fill` is still the only thing that touches the fields and the grammar is checked before it can be.
+  `entry.rs`'s `sortlens_mobile_open_url` widens from iOS to both phone targets and answers the `Claim`
+  instead of raising, and `lib.rs`'s frame matches `Pending`, saying `That link is not a pairing link; the
+  form is unchanged.` for a refusal (one new row in each of the six catalogues). `xtask/src/android.rs`
+  generates the bundle metadata the way `ios.rs` generates its Info.plist: `cargo xtask android` writes
+  `target/android-bundle/app.sortlens.mobile/` holding the manifest and the Java it names — the native
+  `NativeActivity` task carrying `MAIN`/`LAUNCHER`, and a second `SortlensActivity` with the
+  `VIEW`/`DEFAULT`/`BROWSABLE` filter for scheme `sortlens`, `noHistory`, out of recents and exported. That
+  is the standard deep-link shape, and it is why a link that cold-starts the app and a link opened while it
+  runs both land in the same statics. `docs/REMOTE.md` loses its "Android cannot open the link yet" claim
+  and gains what Android now does, including that a mistyped `sortlens:` link is refused rather than filled;
+  its two other stale limits ("no QR code yet", "the merged view has not been built") were contradicted by
+  work already on disk and are corrected in the same pass.
+- **Fail-then-pass.** `pairlink::tests::a_link_that_is_not_a_pairing_is_refused_before_the_form_sees_it` was
+  red against the tree with no door (`claim` did not exist, so the crate did not build for the test), and
+  red again against the first draft, which answered a bare bool: `assertion left == right failed: another
+  app's link is taken over and refused — left: false, right: true`. That failure is what moved the answer
+  from `bool` to `Claim`: a bare false cannot tell "refused" from "nothing to read", and the frame has to
+  say different things for the two. `xtask`'s `the_manifest_filters_the_pairing_link_scheme` was red with
+  the `<data android:scheme=… />` line removed from the generated filter and green with it restored.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile -p sortlens-ui -p xtask
+  --all-targets -- -D warnings` exit 0; `cargo test -p sortlens-mobile --lib` 208 passed (206 before, the
+  two new `pairlink` cases); `cargo test -p xtask android::tests` 4 passed red-then-green; `cargo test -p
+  sortlens-ui i18n` 6 passed (the new row is in all six catalogues and the painted-literal sweep names it);
+  `cargo xtask snapshot` 5 passed; `cargo xtask layers`, `a11y`, `roots`, `templates`, `workflows`,
+  `attribution` and `version` all ok. `cargo xtask ci` is red on things this entry did not write and this
+  commit does not contain: `cargo test -p xtask` fails one test, `ios::tests::a_stopped_app_is_not_a_launch`
+  (101 passed, 1 failed), because the uncommitted `xtask/src/ios.rs` in the working tree renames
+  `BUNDLE_ID` to `app.sortlens.mobile.ian` while that test's fixtures still say `app.sortlens.mobile`;
+  at HEAD the fixture matches and the test passes. `cargo xtask docs` fails one item —
+  `docs/SL-J12_MEDIA_PERF.md is not mentioned anywhere in README.md` — on an untracked file another
+  agent is writing. Neither is this slice's, and neither file is staged. Not run: any APK build or
+  `cargo xtask mobile` (this Mac has no Android NDK and no Gradle host project — the manifest and the Java
+  are the half that can be proved without them), `cargo xtask ios` (the iOS host change here is a
+  signature change, not a behaviour), and `cargo xtask screenshots` (no committed scene paints a link).
 ## 2026-12-07 (two-hundred-and-fifty-first) — a phone that lost the computer says when it asks again, and its discovery test keeps its port
 
 - **Slice.** SL-J11.8's reconnect states, finished honestly. The host's `mirror::Reconnect` clock (5 s

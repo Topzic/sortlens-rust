@@ -85,25 +85,31 @@ pub extern "C" fn sortlens_mobile_system_back() {
     crate::back::request();
 }
 
-/// iOS: the scene delegate hands over the URL the system opened (SL-J11.8), on a cold start through
-/// the scene's connection options and on every later open through `openURLContexts`. The grammar
-/// and the form fill live in Rust, so this only copies the string; a link for another app never
-/// reaches here, because UIKit routes by the scheme the bundle declares.
+/// The URL the system opened, from either phone host (SL-J11.8): iOS's scene delegate on a cold
+/// start through the scene's connection options and on every later open through
+/// `openURLContexts`, and Android's trampoline for the intent that started the activity and for
+/// every intent delivered while it runs. The grammar and the form fill live in Rust, so this only
+/// copies the string.
+///
+/// iOS routes by the scheme the bundle declares, so nothing else reaches here. Android starts an
+/// activity for any `sortlens:` URL a person taps through its intent filter, which carries only the
+/// scheme, so a mistyped or older link does reach here: the door swallows it (it is not a pairing
+/// link) and the next frame says so. A refusal that travelled back to the host would be a
+/// non-zero exit, which is the app quitting on a stranger's string.
 ///
 /// # Safety
 ///
 /// `url` must be a NUL-terminated UTF-8 string the caller owns for the duration of the call.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sortlens_mobile_open_url(url: *const std::ffi::c_char) {
+pub unsafe extern "C" fn sortlens_mobile_open_url(url: *const std::ffi::c_char) -> i32 {
     if url.is_null() {
-        return;
+        return 0;
     }
-    // SAFETY: the caller passes the UTF-8 bytes of an NSURL it owns for this call.
+    // SAFETY: the caller passes the UTF-8 bytes of a string it owns for this call.
     let text = unsafe { std::ffi::CStr::from_ptr(url) };
-    if let Ok(text) = text.to_str() {
-        crate::pairlink::offer(text);
-    }
+    let claim = text.to_str().map(crate::pairlink::claim).unwrap_or(crate::pairlink::Claim::Nothing);
+    i32::from(claim == crate::pairlink::Claim::Pairing)
 }
 
 /// iOS: the window's keyboard observer calls this with the height, in points, of the part of the

@@ -5399,11 +5399,13 @@ tree — then SL-J11.7's merged timeline whenever the owner opts in.
 remaining work is two genuinely blocked rows and one honest gap the sweep kept finding by hand. The stale
 phrases are clean (a search over `*.md` for `no cloud`, `No account, no cloud`, `phone does not yet
 expose a remote library` finds only the contract, this section's own phase text and dated notes quoting
-the retired wording — no live claim). The two blocked rows are SL-J11.7's merged timeline, behind the
-owner's explicit opt-in, and SL-J11.8's Android intent filter and Keystore bridge, which need an Android
-host project this tree does not have (there is no `apps/sortlens-mobile/android`, and `android_main` has
-no intent plumbing today). What was actually wrong was the README: its status paragraph calls **SL-J11**
-one of the two buildable rows that stay open, and the "What is still open" list a reader scrolls to
+the retired wording — no live claim). The two blocked rows then were SL-J11.7's merged timeline, behind
+the owner's explicit opt-in, and SL-J11.8's Android intent filter and Keystore bridge, which need an
+Android host project this tree does not have. Both have moved since: the merged timeline is an opt-in a
+phone can turn on, and the intent filter landed 2026-12-07 as generated bundle metadata, which needs no
+host project to state (only an APK does); the Keystore bridge still waits on one. What was actually wrong
+was the README: its status paragraph calls **SL-J11** one of the two buildable rows that stay open, and
+the "What is still open" list a reader scrolls to
 described the phone app but never mentioned the source feature, so the open row had no explanation
 anywhere a reader would look. `xtask`'s `readme_open_list_names_sources` now requires the list to name
 both open rows (read as their `(code)` label, in that section only — a mention above the heading does not
@@ -5542,8 +5544,38 @@ Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-ta
 `cargo test -p sortlens-ui source_chip` (3 passed, red then green); `cargo xtask ci` and `cargo xtask
 snapshot`. Not run: `cargo xtask screenshots` (no committed scene configures the computer's library, so no
 scene paints the chip; this Mac's renderer gap also stands) and `cargo xtask mobile` (no phone-facing crate
-changed, and this Mac has no Android NDK). **Next:** SL-J11.8's Android intent filter and Keystore bridge,
-still blocked on an Android host project; the sources loop's other phases are done.
+**Progress (2026-12-07, Android can open the pairing link, and a refused link costs a sentence).** SL-J11.8's
+intent-filter rung. On iOS the link already reached the form because UIKit routes by the published scheme
+and the scene delegate forwards it. Android had no door at all: `sortlens_mobile_open_url` was `cfg(target_os =
+"ios")`, nothing declared the scheme, and `android-activity`'s native backend hands the app a JNI handle and a
+looper rather than a Java object, so no code in the running app can call `getIntent`. Three pieces close it.
+`apps/sortlens-mobile/src/pairlink.rs` gains the door `claim(url)` with an explicit answer, `Claim { Pairing,
+NotAPairing, Nothing }`, and remembers what no frame has read as `Pending { Link(..), Refused }` — a refusal is
+remembered *as itself*, so nothing downstream can parse it into a half-filled form. `fill` is still the only
+thing that touches the fields, and the grammar is checked before it can. `crates/sortlens-mobile/src/entry.rs`'s
+`sortlens_mobile_open_url` widens from iOS to both phone targets and answers the `Claim` instead of panicking or
+raising; `lib.rs`'s frame matches `Pending` and says `That link is not a pairing link; the form is unchanged.`
+for a refusal (a new row in all six catalogues). `xtask/src/android.rs` generates the bundle metadata the way
+`ios.rs` generates its Info.plist: `cargo xtask android` writes `target/android-bundle/app.sortlens.mobile/`
+holding the manifest — the native `NativeActivity` task with `MAIN`/`LAUNCHER`, and a second
+`SortlensActivity` with the `VIEW`/`BROWSABLE` filter for scheme `sortlens`, `noHistory`, excluded from recents
+and exported — and the Java that activity compiles from. That is the standard deep-link shape, and it is why a
+link that starts the app and a link opened while it runs both reach the same statics. Fail-then-pass:
+`pairlink::tests::a_link_that_is_not_a_pairing_is_refused_before_the_form_sees_it` was red against the tree
+with no door (`claim` did not exist), and against the first bool-returning draft it failed on
+`another app's link is taken over and refused` (left `false`, right `true`) — which is what moved the answer
+from a bool to `Claim`, since a bare false could not distinguish "refused" from "nothing to read".
+Files: `apps/sortlens-mobile/src/{pairlink,entry,lib}.rs`, `apps/sortlens-mobile/ios/main.m`,
+`xtask/src/{android,main}.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, `docs/REMOTE.md`, this section
+and `docs/ROADMAP.md`. Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile -p
+sortlens-ui -p xtask --all-targets -- -D warnings`; `cargo test -p sortlens-mobile pairlink::` 6 passed;
+`cargo test -p sortlens-ui i18n` 6 passed; `cargo xtask snapshot` 5 passed and every other gate in `cargo
+xtask ci` ok, recorded in `CHECKPOINT.md`. `cargo xtask ci` itself is red on two files this commit does not
+contain — a stale `BUNDLE_ID` fixture in the working tree's uncommitted `xtask/src/ios.rs`, and an untracked
+`docs/SL-J12_MEDIA_PERF.md` — and that entry names both. Not run: `cargo xtask mobile` and any APK build
+(this Mac has no Android NDK or Gradle host project), and `cargo xtask ios` (the iOS host change is a
+signature, not a behaviour). **Next:** SL-J11.8's Android Keystore bridge, which needs the host project
+this manifest is ready for; the sources loop's other phases are done.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

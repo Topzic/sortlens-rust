@@ -4319,8 +4319,20 @@ the on-device Files/Documents round trip remains open.
       Android Keystore, proven by `xtask`'s
       `the_android_token_store_note_cannot_be_lost_or_upgraded`. Landed 2026-12-07. The Keystore
       bridge itself waits on an Android host project.
-    - [ ] Still open in this row: Android's intent filter and Android's Keystore bridge (the note
-      above stands only until that host project exists).
+    - [x] Android's intent filter: `cargo xtask android` writes the bundle metadata the way `ios`
+      writes its Info.plist — `target/android-bundle/app.sortlens.mobile/` holds the manifest (the
+      native `NativeActivity` task with `MAIN`/`LAUNCHER`, and a second `SortlensActivity` carrying
+      the `VIEW`/`BROWSABLE` filter for scheme `sortlens`, `noHistory`, out of recents, exported) and
+      the Java that activity compiles from. `sortlens_mobile_open_url` widens from iOS to both phone
+      targets and answers `pairlink::claim`, whose `Claim { Pairing, NotAPairing, Nothing }` and
+      `Pending { Link, Refused }` keep a refused link out of the form and word it instead, so a
+      mistyped `sortlens:` URL Android starts the app for costs a sentence rather than the app.
+      Proven by `pairlink`'s `a_link_that_is_not_a_pairing_is_refused_before_the_form_sees_it` and
+      `xtask`'s `the_manifest_filters_the_pairing_link_scheme`, `the_launcher_starts_the_native_task
+      _and_the_trampoline_is_no_launcher_entry` and `the_java_the_manifest_names_calls_the_rust_door`.
+      Landed 2026-12-07.
+    - [ ] Still open in this row: Android's Keystore bridge (the honest note above stands until that
+      host project exists; the manifest this rung generates is what it will be built into).
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a

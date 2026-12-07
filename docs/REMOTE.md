@@ -66,11 +66,16 @@ The start prints the pairing code and, below it, one line holding the same four 
 pairing-link sortlens://pair?host=192.168.1.20&port=52114&code=448821&fingerprint=sha256:…
 ```
 
-On an iPhone, opening that line hands it to Sortlens: the form is filled with the address, the
+Opening that line hands it to Sortlens on either phone: the form is filled with the address, the
 port, the pinned certificate and the code, and the connect page opens. Filling is not pairing —
 **Test** and **Pair** are still your taps, and a phone that already has a computer is not
-re-pointed by a link it opens. Android cannot open the link yet (its intent filter is a named
-follow-up), so on Android type the address, the fingerprint and the code into the same form.
+re-pointed by a link it opens.
+
+The iPhone registers the scheme in its bundle and its scene delegate forwards the URL. Android
+declares the same scheme on a small activity that draws nothing and finishes at once; `cargo
+xtask android` writes that activity's Java and the manifest beside it. Android starts an app for
+*any* `sortlens:` link, so a mistyped or stale one is read and refused rather than filled in: the
+form is left exactly as it was and the app says so. Nothing about a bad link can close it.
 
 When the start's output is a terminal, the same link is painted under that line as a QR code —
 black modules on white with the margin a scanner needs — so the iPhone's camera can open the link
@@ -122,14 +127,11 @@ mirror and the pairing.
 
 - No public access, no port-forwarding and no public relay. The server is for your own network,
   and the port must never be forwarded from a router to the Internet.
-- Android cannot open a `sortlens://pair` link yet, and it keeps its token in a `0600` file
-  beside its catalogue rather than in the Android Keystore. That parity is owed (M8 in
-  `docs/MOBILE_PLAN.md`); until it lands, treat the phone as holding a bearer token in its
-  private app storage.
-- There is no QR code yet: the link is text the iPhone opens, or fields a person types.
-- Both libraries configured does not mean one merged timeline; each keeps its own identity
-  and cache, one is active at a time, and the merged view is an owner opt-in that has not
-  been built.
+- Android keeps its token in a `0600` file beside its catalogue rather than in the Android
+  Keystore. That parity is owed (M8 in `docs/MOBILE_PLAN.md`); until it lands, treat the phone
+  as holding a bearer token in its private app storage.
+- Both libraries configured does not mean one merged timeline by default; each keeps its own
+  identity and cache, one is active at a time, and the merged view is an owner opt-in.
 
 ## The facts this guide is held to
 

@@ -1358,6 +1358,7 @@
 	The pairing link filled the form; test the connection, then pair.	페어링 링크로 양식이 채워졌습니다. 연결을 시험한 다음 페어링하세요.
 	This phone is paired already; forget the desktop in Settings to pair with another.	이 휴대폰은 이미 페어링되었습니다. 다른 컴퓨터와 페어링하려면 설정에서 이 컴퓨터를 잊으세요.
 	That pairing link could not be used: {reason}	그 페어링 링크를 사용할 수 없습니다: {reason}
+	That link is not a pairing link; the form is unchanged.	그 링크는 페어링 링크가 아닙니다. 양식은 변경되지 않았습니다.
 	Renamed #{tag} on the computer	컴퓨터에서 #{tag} 이름을 바꿨습니다
 	#{tag} was deleted on the computer	컴퓨터에서 #{tag}을(를) 삭제했습니다
 	The keyword was not changed: {reason}	키워드가 변경되지 않았습니다: {reason}

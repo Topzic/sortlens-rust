@@ -661,17 +661,24 @@ impl App {
     /// Settings, not something a link may do. A link the grammar refuses says why, since the line
     /// came from outside this app.
     fn poll_pairing_link(&mut self, ctx: &egui::Context) {
-        let Some(url) = pairlink::take() else { return };
-        match sortlens_remote::link::PairingLink::from_uri(&url) {
-            Ok(link) => match pairlink::fill(&mut self.ui, &link) {
-                Some(notice) => self.ui.notice(i18n::tr(notice)),
-                None => self.ui.notice(i18n::tr(
-                    "This phone is paired already; forget the desktop in Settings to pair with another.",
-                )),
+        let Some(pending) = pairlink::take() else { return };
+        match pending {
+            // The door checked the grammar before it remembered this, so the link parses; a link
+            // that somehow does not is still a sentence rather than a panic.
+            pairlink::Pending::Link(url) => match sortlens_remote::link::PairingLink::from_uri(&url) {
+                Ok(link) => match pairlink::fill(&mut self.ui, &link) {
+                    Some(notice) => self.ui.notice(i18n::tr(notice)),
+                    None => self.ui.notice(i18n::tr(
+                        "This phone is paired already; forget the desktop in Settings to pair with another.",
+                    )),
+                },
+                Err(reason) => self
+                    .ui
+                    .notice(i18n::fmt("That pairing link could not be used: {reason}", &[("reason", &reason)])),
             },
-            Err(reason) => self
-                .ui
-                .notice(i18n::fmt("That pairing link could not be used: {reason}", &[("reason", &reason)])),
+            // Android starts this app for any `sortlens:` link a person taps, so a refusal is
+            // ordinary; it leaves every field alone and says what happened.
+            pairlink::Pending::Refused => self.ui.notice(i18n::tr(pairlink::NOT_A_PAIRING_LINK)),
         }
         ctx.request_repaint();
     }
