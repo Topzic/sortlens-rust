@@ -13378,6 +13378,13 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   paints) and the Android half of `cargo xtask mobile` (no NDK here). No new interface string, so the
   six catalogues are unchanged.
 - **Files.** `xtask/src/main.rs`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Main's CI is red, and it is not this slice.** Run `47793541137` at `ce2bb08` (the commit before this
+  one) concluded `failure` on the one job it reports, `ci (ubuntu-latest)`:
+  `shell::tests::the_suggestions_tab_accepts_and_dismisses_for_the_whole_selection` panicked at
+  `crates/ui/src/shell.rs:43559`, 438 of its tests passed and 1 failed. That file belongs to the
+  co-working build loop, none of whose work is in this commit, so this tick did not touch it. **First
+  thing at the next STEP 1:** read run `47793541137`'s `shell.rs:43559` failure and that loop's lease
+  before taking a slice, because repairing it is the slice until another loop has not already.
 - **Next.** SL-J11.9's closing sweep (the late ROADMAP milestone rows, README status and the stale-phrase
   search). SL-J11.7's merged timeline stays the owner's opt-in, and SL-J11.8's remaining rungs (the
   Android intent filter and the Keystore bridge) need an Android host project this machine cannot build;
