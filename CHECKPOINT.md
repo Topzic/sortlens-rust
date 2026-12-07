@@ -13336,7 +13336,8 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Files.** `crates/ui/tests/screenshots.rs`, `crates/ui/tests/snapshots/phone-source-question-*.png`,
   the same two frames under `lavapipe/`, `.github/workflows/screenshot-set.yml`, `xtask/src/main.rs`,
   `Cargo.lock`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
-- **Landed on `main`.** This slice is commit `5a5ce75` on `sources/sl-j11-3-screenshot`; its sibling
+- **Landed on `main`.** This slice is `5a5ce75` on `sources/sl-j11-3-screenshot` and `256acd6` on `main`,
+  which also carries the three bullets below; its sibling
   `51a1fc3` — the same slice before this entry's last three bullets were added — is what `origin/main`
   carries, and `git cherry-pick` put it there after the first push was refused (never `--force`).
 - **Main's CI.** Run `47791872012` at `51a1fc3`: `deny`, `snapshot`, `mobile` (iOS and Android) and the
