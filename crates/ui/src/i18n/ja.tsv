@@ -1339,10 +1339,13 @@
 	Sortlens can read this phone’s library, your computer’s, or both. You can change this later in Settings.	Sortlens はこの iPhone のライブラリ、コンピュータのライブラリ、またはその両方を読み取れます。あとで設定から変更できます。
 	Set up later	あとで設定
 	{library} · {state}	{library}・{state}
+	{source} · {state}	{source}・{state}
 	not paired	未ペアリング
 	not checked yet	未確認
 	reachable	応答あり
 	away	応答なし
+	away · trying again in {n} s	応答なし・あと{n}秒で再試行
+	The computer is away; trying again in {n} s	コンピュータから応答がありません。あと{n}秒で再試行します
 	Switch to {library}	{library} に切り替え
 	Open Settings	設定を開く
 	Library source: {label}. {action}	ライブラリのソース: {label}。{action}

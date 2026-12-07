@@ -208,6 +208,17 @@ fn phone_only_refusal(active: ActiveSource, action: &Action) -> Option<&'static 
     }
 }
 
+/// How long until a phone reading the computer's library asks it again (SL-J11.8), as the host
+/// hands it to the shell's source chip and Settings.
+///
+/// Only a shell that reads the computer on a paired link has an ask to schedule: a local library,
+/// a forgotten pairing or a link with no token is waiting on nothing, whatever the reconnect
+/// clock last said. The clock itself is `None` while an ask is in flight and after one lands, so
+/// the words appear exactly while the next ask is scheduled.
+fn library_retry(wait: Option<std::time::Duration>, reads_server: bool, paired: bool, token: bool) -> Option<std::time::Duration> {
+    if reads_server && paired && token { wait } else { None }
+}
+
 /// The application: one catalog, one shell, one settings file.
 pub struct App {
     /// The one catalog the shell reads. The library-source choice swaps it (SL-J11).
@@ -1720,6 +1731,15 @@ impl eframe::App for App {
         } else {
             &mut self.thumbs
         };
+        // The reconnect wait (SL-J11.8) is read on this frame, which is the one about to paint it:
+        // the host's clock moves between frames, and a chip that said an old wait would date itself.
+        let prefs = self.store.get();
+        self.ui.library_retry = library_retry(
+            self.mirror_retry.wait_from(std::time::Instant::now()),
+            prefs.library_source().reads_server(),
+            prefs.desktop.paired(),
+            self.link.token_held(),
+        );
         let actions = sortlens_ui::show(&mut content, &mut self.ui, self.sources.engine_mut(), thumbs);
         self.ask_mirror(&ctx);
         // The strips are the bars' chrome, painted after the shell because only the frame just painted
@@ -2627,8 +2647,8 @@ mod tests {
     use sortlens_ui::i18n;
 
     use super::{
-        PageNotice, content_rect, forget_previous_containers, layout_insets, page_notice, phone_only_refusal, places, rescan_roots,
-        safe_bands,
+        PageNotice, content_rect, forget_previous_containers, layout_insets, library_retry, page_notice, phone_only_refusal, places,
+        rescan_roots, safe_bands,
     };
 
     /// The shell's panels start below the Dynamic Island and stop above the home indicator: the
@@ -2672,6 +2692,103 @@ mod tests {
         assert_eq!(layout_insets(safe, 12.0).0.bottom, 34.0, "a shorter keyboard cannot raise the bar");
         assert_eq!(layout_insets(safe, f32::NAN).0.bottom, 34.0, "a broken frame is keyboard down");
         assert_eq!(content_rect(screen, layout_insets(safe, 4000.0)).height(), 0.0);
+    }
+
+    /// SL-J11.8's reconnect, as the shell sees it: a refused read schedules another ask, and the
+    /// chip and Settings say when it is due. Only a shell reading the computer on a paired link
+    /// has an ask to schedule; a local library or a forgotten pairing wears no countdown.
+    #[test]
+    fn the_phone_tells_the_shell_when_it_asks_the_computer_again() {
+        use std::time::Duration;
+
+        let waiting = Some(Duration::from_secs(5));
+        assert_eq!(
+            library_retry(waiting, true, true, true),
+            waiting,
+            "a phone on the computer's library that a read refused says when it asks again"
+        );
+        assert_eq!(
+            library_retry(waiting, false, true, true),
+            None,
+            "this phone's own library asks no computer, whatever the clock last said"
+        );
+        assert_eq!(
+            library_retry(waiting, true, false, false),
+            None,
+            "a forgotten pairing has nothing to ask"
+        );
+        assert_eq!(
+            library_retry(waiting, true, true, false),
+            None,
+            "and neither has a link with no token"
+        );
+        assert_eq!(
+            library_retry(None, true, true, true),
+            None,
+            "an ask in flight, or one that landed, has no wait to paint"
+        );
+
+        // The shell's own words for a wait: the chip while the computer is away, and Settings under
+        // the source rows, both inside the window the host would hand over.
+        let ctx = egui::Context::default();
+        let mut state = sortlens_ui::UiState::new(sortlens_ui::ThemeKind::Charcoal, 0.0);
+        assert_eq!(state.library_retry, None, "a fresh shell paints no countdown");
+        state.send.paired = true;
+        state.send.link = sortlens_ui::shell::LinkState::Away;
+        state.library_source = sortlens_ui::LibraryChoice::Server;
+        state.library_active = sortlens_ui::LibraryChoice::Server;
+        state.library_retry = library_retry(Some(Duration::from_secs(5)), true, true, true);
+        state.settings_open = true;
+        state.narrow = true;
+        let dir = std::env::temp_dir().join(format!("sortlens-phone-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open a library");
+        let mut thumbs = sortlens_ui::Thumbnails::new(dir.join("cache"));
+        sortlens_ui::icons::install(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(402.0, 780.0))),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    sortlens_ui::show(ui, &mut state, &mut engine, &mut thumbs);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        fn painted(output: &egui::FullOutput, needle: &str) -> bool {
+            fn walk(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.job.text.contains(needle),
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|shape| walk(shape, needle)),
+                    _ => false,
+                }
+            }
+            output.shapes.iter().any(|clipped| walk(&clipped.shape, needle))
+        }
+        assert!(
+            painted(&output, "trying again in 5 s"),
+            "the shell paints the wait the host handed it"
+        );
+        // A local library clears the host's field on its own frame; a shell handed one anyway must
+        // still not paint it, because the chip's own guard decides what the library is.
+        state.library_source = sortlens_ui::LibraryChoice::Phone;
+        state.library_active = sortlens_ui::LibraryChoice::Phone;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(402.0, 780.0))),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    sortlens_ui::show(ui, &mut state, &mut engine, &mut thumbs);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(!painted(&output, "trying again in 5 s"), "and nothing on a local library");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// SL-J11.3's switch: while the computer's library is open, this phone's own library actions

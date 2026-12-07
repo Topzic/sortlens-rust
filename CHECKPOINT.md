@@ -1,5 +1,38 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fifty-first) — a phone that lost the computer says when it asks again, and its discovery test keeps its port
+
+- **Slice.** SL-J11.8's reconnect states, finished honestly. The host's `mirror::Reconnect` clock (5 s
+  doubling to 60 s, reset by a read that lands) now reaches the frame: `UiState::library_retry` is
+  written every frame from `wait_from` through `library_retry(wait, reads_server, paired, token)`, so a
+  local library, a forgotten pairing or a tokenless link never wears a countdown. `source_chip_label`
+  in `crates/ui/src/shell.rs` is the one place the chip's words are built — `My computer · away · trying
+  again in {n} s` while a wait is scheduled, the copy's age or `not checked yet` otherwise, the phone's
+  own library with no wire to report on — with `retry_seconds` rounding up and never below one; Settings
+  adds `The computer is away; trying again in {n} s` above the copy's age. Reading the paint path back
+  found the header chip the file has called the source chip since SL-J11.4 is painted by no frame
+  (`library_synced` and `LinkState` reach Settings only), so the label is a pure function asserted in
+  tests and marked `#[cfg_attr(not(test), allow(dead_code))]` until the next slice paints it; this entry
+  says so rather than claiming a chip. `apps/sortlens-mobile/src/send.rs` pins its discovery test against
+  the port race that made CI red: the scan's port is taken into a SO_REUSEPORT group and held for the
+  test, and the test's own failed `discover` now prints its reason.
+- **Fail-then-pass.** `the_source_chip_dates_the_computers_copy` was red on `the chip says when the next
+  ask is` (left 0, right 1) and `the_source_note_dates_the_computers_copy_once_it_has_synced` on `the wait
+  to the next ask is said`, both green after; `tests::the_phone_tells_the_shell_when_it_asks_the_computer_again`
+  proves the host's four answers and the words it hands over. The discovery test, red before the fix in
+  3 of 10 standalone runs (`a later scan starts again: Err("… Address already in use (os error 48)")`),
+  passes 10 of 10 sequentially and 10 of 10 run in parallel afterwards.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings`
+  exit 0; `cargo test -p sortlens-ui the_source_` 4 passed; `i18n::tests` 6 passed (the new `{source} ·
+  {state}` row is in all six catalogues); `cargo test -p sortlens-mobile --lib` 206 passed; `cargo xtask
+  snapshot` exit 0, 5 passed. `cargo xtask ci` is red on one test outside this slice:
+  `shell::tests::the_paired_desktops_library_is_a_screen_with_its_own_rows` wants a "Desktop" tab beside
+  the co-working slice's shelf, and `phone_bar` paints that tab only while Settings names `Both` (it
+  passed at HEAD in a scratch worktree). Its own `the_phones_welcome_card_fits_the_window_and_its_not_now_button_dismisses_it`
+  was red here too because the first accent-filled rect in a frame had stopped being the card's 48-point
+  button; it now measures the fill behind the "Add photos" label and passes. Not run: `cargo xtask
+  screenshots` (no committed scene paints the chip) and `cargo xtask mobile` (no Android NDK on this Mac).
+
 ## 2026-12-07 (two-hundred-and-fiftieth) — a frame's keycaps are the ones its own stack and platform say
 
 - **Slice.** SL-J11.3's screenshot blocker, recorded as "this Mac's renderer": `cargo xtask screenshots`

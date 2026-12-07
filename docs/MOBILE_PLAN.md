@@ -5483,6 +5483,39 @@ all six files. `cargo xtask ci`, `cargo xtask snapshot` and `cargo xtask screens
 SL-J11.8's Android intent filter and Keystore bridge, still blocked on an Android host project; the sources
 loop's other phases are done.
 
+**Progress (2026-12-07, a phone that lost the computer says when it asks again).** SL-J11.8's reconnect
+rung was built 2026-12-06 and its states were not painted: a refused read of the computer's catalogue
+scheduled the next ask (five seconds doubling to a minute, reset by a read that lands) and
+`poll_mirror_clock` honoured it, but Settings said `Last synced …` with nothing about the wait the host
+was already keeping, and nothing in the frame could paint the moment it would try again. `UiState` gains
+`library_retry: Option<Duration>`, written every frame by the host from `mirror::Reconnect::wait_from`
+through `library_retry(wait, reads_server, paired, token)` — a local library, a forgotten pairing or a
+link with no token is waiting on nothing, so a stale clock never paints a countdown on a shell that is
+not on the wire; `None` while an ask is in flight and after one lands, which is exactly when the clock is
+idle. `source_chip_label` is the one place the chip's words are built (the library, then `away · trying
+again in {n} s` when a wait is scheduled, the copy's date or `not checked yet` otherwise, and the phone's
+own library with no wire to report on), and Settings adds `The computer is away; trying again in {n} s`
+above the copy's age. `retry_seconds` rounds the wait up and never below one, so a wait with a fraction of
+a second left never reads as a retry that already happened and a sub-second wait never reads `in 0 s`; the
+number goes through `i18n::count`. Fail-then-pass: `shell::tests::the_source_chip_dates_the_computers_copy`
+was red on its new assertions (`the chip says when the next ask is`) and
+`shell::tests::the_source_note_dates_the_computers_copy_once_it_has_synced` on `the wait to the next ask is
+said`, both green after; `tests::the_phone_tells_the_shell_when_it_asks_the_computer_again` proves the
+host's four answers and the words for the wait it hands over, and that a shell moved to its own library
+paints none. Reading back found that the chip this file has called the source chip since SL-J11.4 is not
+painted by any frame in `shell.rs`: `library_synced` reaches only Settings, and `LinkState` reaches only
+that note, so the label is now a pure function the present can be asserted against and the header chip
+stays the open gap SL-J11.4's own entry records. `apps/sortlens-mobile/src/send.rs` also pins the
+discovery test against the port race that made `cargo xtask ci` red: the scan's port is held in a
+SO_REUSEPORT group for the test's length, and ten parallel copies of the test now pass where three in ten
+failed before. Files: `crates/ui/src/shell.rs`, `apps/sortlens-mobile/src/lib.rs`,
+`apps/sortlens-mobile/src/send.rs`, the six `crates/ui/src/i18n/*.tsv` catalogues, this section and
+`docs/ROADMAP.md`. Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui -p
+sortlens-mobile --all-targets -- -D warnings` recorded in `CHECKPOINT.md`; `cargo test -p sortlens-ui
+the_source_` (4 passed); `cargo test -p sortlens-mobile --lib` (206 passed); `cargo xtask ci` and `cargo
+xtask snapshot` recorded there. Not run: `cargo xtask screenshots` (no committed scene paints the chip) and
+`cargo xtask mobile` (this Mac has no Android NDK). **Next:** paint the header chip its label describes,
+then SL-J11.8's Android intent filter and Keystore bridge, still blocked on an Android host project.
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

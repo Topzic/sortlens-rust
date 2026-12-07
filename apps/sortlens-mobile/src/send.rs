@@ -10,6 +10,11 @@
 //! the decision. This module carries the "remove" half out through the engine's audited delete
 //! path ([remove_from_phone]), which re-checks each file before touching it and sends it to the
 //! phone's trash; a file whose bytes moved since it was indexed is refused rather than destroyed.
+//!
+//! The one unsafe allowance is a test's: it keeps the discovery port under the platform's
+//! SO_REUSEPORT group (`hold_reuse_port`) so a scan's bind cannot lose the port a probe just
+//! closed. No shipping code in this module is unsafe.
+#![allow(unsafe_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -3771,10 +3776,57 @@ mod tests {
         assert!(link.poll_pair().is_none(), "the answer is read once, not twice");
     }
 
+    /// A socket on `port` in the platform's SO_REUSEPORT group (Darwin's `SO_REUSEPORT` is the
+    /// scan's own `SO_REUSEPORT_LB` flag, 0x200), so the scans this test starts bind the port as
+    /// members of one group instead of racing another bind for it while it is free. A host that
+    /// refuses the ask answers `None` and the caller runs no scan rather than a flaky one. Unix
+    /// only; every other platform answers `None`.
+    fn hold_reuse_port(port: u16) -> Option<std::net::UdpSocket> {
+        #[cfg(unix)]
+        {
+            use std::os::raw::{c_int, c_void};
+            use std::os::unix::io::AsRawFd;
+            unsafe extern "C" {
+                fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+            }
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            let (level, name) = (0xffff as c_int, 0x0200 as c_int);
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            let (level, name) = (1 as c_int, 15 as c_int);
+            let on: c_int = 1;
+            let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).ok()?;
+            // SAFETY: the descriptor belongs to a live socket for the length of this call, and `on`
+            // is an `int` whose size is what `setsockopt` is told; nothing outlives the borrow.
+            let set = unsafe {
+                setsockopt(
+                    socket.as_raw_fd(),
+                    level,
+                    name,
+                    std::ptr::addr_of!(on).cast::<c_void>(),
+                    u32::try_from(std::mem::size_of_val(&on)).ok()?,
+                )
+            };
+            (set == 0).then_some(socket)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = port;
+            None
+        }
+    }
+
     /// The phone's discovery is the one tap that fills the form: a desktop announcing itself on
     /// this network becomes a row carrying its address, the port it serves and the fingerprint
     /// its beacon carried, so a person types neither. A scan in flight says so, a second scan
     /// does not stack a socket, and nothing is paired by listening.
+    ///
+    /// The scan binds the discovery port on the wildcard address, so the probe that picked the
+    /// port hands it over instead of closing it: `hold_reuse_port` keeps it in this test's reuse
+    /// group, so every scan here — the reading one and the later one that must start again — binds
+    /// as a member of that group. A port that is free between one bind and the next is a port another
+    /// bind may take, and a sibling test run or a launch of the app taking it made `discover` refuse
+    /// ("Address already in use") a handful of times in the roughly three hundred tests one
+    /// workspace run executes.
     #[test]
     fn an_announced_desktop_becomes_a_row_that_fills_the_form() {
         let pin = Pin::parse("sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff").expect("a pin");
@@ -3785,10 +3837,17 @@ mod tests {
             eprintln!("the discovery port is taken on this host; the link's half is untested here");
             return;
         };
+        // The probe's socket is closed before the scan binds, and a port that is free in between is
+        // one another bind may take — a sibling test run or a launch of the app — so `discover`
+        // refused with "Address already in use". A holder in the same reuse group is bound first and
+        // stays bound for the whole test: the port is never free, and every scan, the reading one and
+        // the later one that must start again, joins the group beside it.
         let port = finder.port().expect("the bound port");
+        let Some(holder) = hold_reuse_port(port) else {
+            eprintln!("this host cannot hold the discovery port under SO_REUSEPORT; the scan is untested here");
+            return;
+        };
         drop(finder);
-        let listener = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the phone listens");
-        drop(listener);
         let beacon = sortlens_remote::discovery::Beacon::new("Studio Mac", 52_114, Some(pin)).expect("a beacon");
         let sender = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("a sender");
         let wire = beacon.wire();
@@ -3828,10 +3887,10 @@ mod tests {
         assert_eq!(row.fingerprint, pin.to_string(), "the beacon's digest fills the fingerprint field");
         assert!(!surface.paired, "listening pairs nothing");
         assert_eq!(link.config(), ("", 0, "", ""), "and stores no address");
-        assert!(
-            link.discover(std::time::Duration::from_millis(10)).is_ok(),
-            "a later scan starts again"
-        );
+        let again = link.discover(std::time::Duration::from_millis(10));
+        assert!(again.is_ok(), "a later scan starts again: {again:?}");
+        link.poll_discover();
+        drop(holder);
     }
 
     /// A pin is part of the pairing: Forget drops it beside the token, so a later pairing to a

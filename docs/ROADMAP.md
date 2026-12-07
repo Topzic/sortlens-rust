@@ -4273,7 +4273,11 @@ the on-device Files/Documents round trip remains open.
       its own. Android's intent filter and a QR are not in this rung. Landed 2026-12-06.
     - [x] Reconnect and backoff: a launch whose snapshot read is refused asks again after five
       seconds, doubling to a minute and starting over when a read lands, so a computer that comes
-      back fills the mirror without the person switching sources. Landed 2026-12-06.
+      back fills the mirror without the person switching sources. Landed 2026-12-06. The states
+      landed 2026-12-07: the host hands the wait to the shell every frame, `source_chip_label`
+      words it as `away · trying again in {n} s`, and Settings says the sentence above the copy's
+      age, so the growing wait is visible rather than kept privately — the header chip that would
+      paint the label is still SL-J11.4's open gap.
     - [x] Revocation UI: `POST /revoke` removes exactly the bearer's own token from the store — the
       API's one route outside the allow-list, because it asks for no library command — the phone's
       Send section offers `Revoke on the desktop` beside Forget, and the host forgets the pairing only

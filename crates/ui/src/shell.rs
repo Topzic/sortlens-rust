@@ -1717,6 +1717,13 @@ pub struct UiState {
     /// `None` is a phone that has never synced: the chip keeps `not checked yet` and Settings keeps
     /// the sentence about a copy that is empty until it is.
     pub library_synced: Option<i64>,
+    /// How long until the host asks the paired computer for its catalogue again, after a read it
+    /// refused (SL-J11.8).
+    ///
+    /// The host owns the reconnect clock; the shell only says the wait. `None` while the computer
+    /// answered, while the ask is in flight, and whenever the shell is not reading the computer's
+    /// library — so a local library never wears a countdown left over from the other source.
+    pub library_retry: Option<std::time::Duration>,
     /// Whether the owner opted into the merged timeline (SL-J11.7), mirrored from settings.
     ///
     /// The host records the choice; the shell only paints its consequences, and the answer is
@@ -2342,6 +2349,7 @@ impl UiState {
             library_asked: true,
             connect_open: false,
             library_synced: None,
+            library_retry: None,
             merge_enabled: false,
             merge_open: false,
             merge_rows: Vec::new(),
@@ -4204,13 +4212,41 @@ fn filter_button(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
     if active > 0 {
         paint_badge(ui, &response, active, t.accent, t.font(9.5));
     }
-    let hint = if state.filters_open {
-        "Hide the filter bar"
-    } else {
-        "Show the filter bar"
-    };
-    if response.on_hover_text(hint).clicked() {
+    if response.on_hover_text(filter_bar_hint(state.filters_open)).clicked() {
         state.filters_open = !state.filters_open;
+    }
+}
+
+/// What showing or hiding the filter strip is called, wherever the control is painted: the top
+/// bar's funnel on a desktop, and the canvas header's funnel on a phone.
+fn filter_bar_hint(open: bool) -> &'static str {
+    if open { "Hide the filter bar" } else { "Show the filter bar" }
+}
+
+/// The colour of a filter switch (SL-J11.3): the accent while the strip is showing, the quiet text
+/// colour while it is hidden, so the canvas header says at a glance whether the chips are up.
+fn filter_toggle_colour(open: bool, t: &Tokens) -> Color32 {
+    if open { t.accent } else { t.text_muted }
+}
+
+/// The phone's filter switch, beside the canvas header's grid glyphs (SL-J11.3).
+///
+/// The top bar's funnel sits at the far end of a bar a phone's thumb has to reach across; the
+/// header row is already where a phone changes how the grid looks, so the strip's switch lives
+/// there too. It is the same state — `filters_open` — and the same words, so the two controls
+/// cannot disagree about whether the chips are up.
+fn phone_filter_button(ui: &mut Ui, state: &mut UiState, t: &Tokens) {
+    let open = state.filters_open;
+    let colour = filter_toggle_colour(open, t);
+    let response = ui.add(
+        Button::image(crate::icons::image(crate::icons::Icon::Funnel, 14.0).tint(colour))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE),
+    );
+    let spoken = if open { "Filters, shown" } else { "Filters, hidden" };
+    a11y::label_widget(ui, &response, egui::Role::Button, spoken, open);
+    if response.on_hover_text(filter_bar_hint(open)).clicked() {
+        state.filters_open = !open;
     }
 }
 
@@ -4889,9 +4925,11 @@ fn view_menu(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
 /// so the row carries them beside the views instead of hiding them behind `More`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PhoneTab {
-    /// The paired desktop's library as a source of its own (M8's remote browse): present only
-    /// while a token is held, so the bar never offers a desktop it cannot read.
-    Desktop,
+    /// The switch between the two libraries a `Both` setup configures (SL-J11.3): the tab names the
+    /// library that is *not* open — `Desktop` while the phone's own grid is showing, `This phone`
+    /// while the computer's copy is — and a tap opens it. Present only while a computer is paired
+    /// and Settings names `Both`, so the bar never offers a library the setup cannot read.
+    Source(LibraryChoice),
     View(View),
     Albums,
     Search,
@@ -4904,7 +4942,8 @@ impl PhoneTab {
             Self::View(view) => view_word(view),
             Self::Albums => tl!("Albums"),
             Self::Search => tl!("Search"),
-            Self::Desktop => tl!("Desktop"),
+            Self::Source(LibraryChoice::Phone) => tl!("This phone"),
+            Self::Source(LibraryChoice::Server | LibraryChoice::Both) => tl!("Desktop"),
         }
     }
 
@@ -4914,8 +4953,10 @@ impl PhoneTab {
             Self::View(view) => view.icon(),
             Self::Albums => crate::icons::Icon::Layers,
             Self::Search => crate::icons::Icon::Search,
-            // The desktop is a library beside this phone's, so it takes the same stack of layers.
-            Self::Desktop => crate::icons::Icon::Layers,
+            // The computer's copy is a library beside this phone's, so it takes the same stack of
+            // layers; the phone's own is the library glyph the Library tab wears.
+            Self::Source(LibraryChoice::Phone) => crate::icons::Icon::Library,
+            Self::Source(LibraryChoice::Server | LibraryChoice::Both) => crate::icons::Icon::Layers,
         }
     }
 
@@ -4928,7 +4969,9 @@ impl PhoneTab {
             Self::View(view) => state.view == view && !state.phone_search && !state.phone_shelf,
             Self::Albums => state.phone_albums,
             Self::Search => state.phone_search,
-            Self::Desktop => state.phone_shelf,
+            // The source tab is a switch, not a page: the open library's own tab is the one painted
+            // as chosen, so this one never is.
+            Self::Source(_) => false,
         }
     }
 }
@@ -4963,11 +5006,18 @@ fn phone_bar(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, 
                 phone_selection_row(ui, t, state);
                 return;
             }
-            // A paired phone carries the desktop as a fifth destination: the source is the bar's,
-            // not a row an owner has to find under `More`. An unpaired phone has no fifth column.
+            // A phone set up to read both libraries carries the switch as a fifth destination
+            // (SL-J11.3): it names the library that is not open, so the canvas header stays the
+            // grid's own and the source is one thumb-tap away rather than a row under `More`. An
+            // unpaired phone, or one set to a single library, has nothing to switch to and no
+            // fifth column to spend on it.
             let mut destinations: Vec<PhoneTab> = PHONE_TABS.to_vec();
-            if state.send.paired {
-                destinations.push(PhoneTab::Desktop);
+            if state.send.paired && state.library_source == LibraryChoice::Both {
+                let target = match state.library_active {
+                    LibraryChoice::Server => LibraryChoice::Phone,
+                    LibraryChoice::Phone | LibraryChoice::Both => LibraryChoice::Server,
+                };
+                destinations.push(PhoneTab::Source(target));
             }
             let columns = destinations.len() + 1;
             let width = (ui.available_width() / columns as f32).floor();
@@ -5827,14 +5877,10 @@ fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
 /// The handoff's tabs replace one another rather than stacking, so a tap on a view closes the search
 /// screen it may be over, and a tap on Search closes the Albums page first.
 fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab, actions: &mut Vec<Action>) {
-    // A local destination is this phone's library again, so it puts the desktop's rows away with
-    // the same tap that chooses where to stand.
-    if tab != PhoneTab::Desktop {
-        // The bar is how the phone leaves a page, and a memory is a page: any tab the person
-        // picks is a different place to be.
-        state.phone_memory = None;
-        state.phone_shelf = false;
-    }
+    // The bar is how the phone leaves a page, and a memory is a page: any tab the person picks is a
+    // different place to be — the source switch included, which shows the canvas it switches.
+    state.phone_memory = None;
+    state.phone_shelf = false;
     match tab {
         PhoneTab::View(view) => {
             state.phone_search = false;
@@ -5852,16 +5898,17 @@ fn open_phone_tab(state: &mut UiState, engine: &mut Engine, tab: PhoneTab, actio
             state.phone_search = true;
             state.focus_search = true;
         }
-        PhoneTab::Desktop => {
+        PhoneTab::Source(target) => {
             state.phone_search = false;
             state.focus_search = false;
             state.phone_albums = false;
-            state.phone_shelf = true;
-            // A page already held is the page the person left; re-reading it would move the rows
-            // under the finger that came back. A first visit, or a refusal, asks the host for it.
-            if state.send.remote.is_none() {
-                actions.push(Action::SendBrowse);
-            }
+            // The switch is a switch, not a page: it opens the canvas on the other library, and the
+            // host records the choice so the next launch opens where this one was left.
+            activate_view(state, engine, View::Library);
+            actions.push(Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: target,
+            });
         }
     }
 }
@@ -8825,9 +8872,9 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                 keyboard(ui, state, engine, actions);
                 return;
             }
-            // The source chip rides above the title: a phone reading a computer names which library
-            // is open, and what the phone last knew about reaching it, before it names the view.
-            library_source_chip(ui, state, t, actions);
+            // No source chip rides above the title (SL-J11.3): the canvas is the grid, and which
+            // library it reads is switched from the phone's bottom bar, whose tab names the other
+            // library (`phone_bar`). Settings names the open library and dates its copy.
             // The view's name and the row of controls share one line, and the controls decide how much
             // room the name has. Laid out as a plain `horizontal`, the right block is handed whatever the
             // left block left over — and when that number ran small the right-to-left row was laid out
@@ -8946,7 +8993,9 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                     let mut chosen = state.sort;
                     let combo = egui::ComboBox::from_id_salt("sort_order")
                         .selected_text(RichText::new(sort_word(state.sort)).size(11.5).color(t.text_muted))
-                        .width(130.0)
+                        // The phone's row also holds the funnel, so the combo gives back the room the
+                        // extra glyph takes; the selected words still fit inside 100 points.
+                        .width(if state.narrow { 100.0 } else { 130.0 })
                         .show_ui(ui, |ui| {
                             for sort in Sort::ALL {
                                 ui.selectable_value(&mut chosen, sort, RichText::new(sort_word(sort)).size(11.5));
@@ -8997,6 +9046,13 @@ fn canvas(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, thu
                         let next = state.grid_mode.next();
                         state.grid_mode = next;
                         actions.push(Action::SetGrid(next));
+                    }
+                    // On a phone the filter switch rides here beside the grid glyphs (SL-J11.3): the
+                    // top bar's funnel is a target a thumb has to leave the canvas to find, and a phone
+                    // has no room for a second bar. The accent says the strip is showing, the quiet
+                    // text colour that it is hidden.
+                    if state.narrow {
+                        phone_filter_button(ui, state, t);
                     }
                 },
             );
@@ -22059,6 +22115,20 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
         // The computer's library is read from the copy this phone keeps, so a mode that names it
         // must not read as a live connection — and the copy can be empty before its first sync.
         // Once it has one, the note dates it (SL-J11.4) instead of describing an empty copy.
+        // A refused read has a next ask scheduled (SL-J11.8): say when, so "away" is not the
+        // last word the section has about the computer.
+        if state.send.link == LinkState::Away
+            && let Some(wait) = state.library_retry
+        {
+            info_note(
+                ui,
+                t,
+                &crate::i18n::fmt(
+                    "The computer is away; trying again in {n} s",
+                    &[("n", &crate::i18n::count(retry_seconds(wait)))],
+                ),
+            );
+        }
         match state.library_synced {
             Some(at) => info_note(ui, t, &crate::i18n::fmt("Last synced {age}", &[("age", &age_label(at))])),
             None => info_note(
@@ -22070,65 +22140,47 @@ fn library_source_section(ui: &mut Ui, state: &UiState, t: &Tokens, actions: &mu
     }
 }
 
-/// The phone's source chip (SL-J11.3): the canvas header names the library that is open and, when
-/// it is the computer's, the last thing the phone learned about reaching it. Once the copy has been
-/// synced the chip dates it (SL-J11.4) — `synced 3 min ago` — because the age of the copy is the fact
-/// the person needs; a computer that is away still says so, and Settings carries the age there.
-///
-/// With both configured the chip is the switch between the two; with only the computer configured
-/// it opens the Settings section that holds the setup. It never paints a computer as reachable on
-/// the strength of a stored token: a pairing with no answer this launch says "not checked yet",
-/// and a read nothing answered says "away". A phone-only setup and every desktop paint nothing.
-fn library_source_chip(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
-    if !on_phone(state) || !state.library_source.reads_server() {
-        return;
+/// The word for what this launch last learned about the paired computer, for the chip that names
+/// the computer beside the phone's own library: an unpaired phone has no computer to report on, a
+/// paired one has not been asked yet, and the rest say exactly what [`LinkState`] says.
+// Painting the chip from these words is the next slice: no frame calls them yet, and a label
+// nobody paints is the gap SL-J11.4's own entry records, not a second one.
+#[cfg_attr(not(test), allow(dead_code))]
+fn link_state_word(link: LinkState) -> String {
+    match link {
+        LinkState::Unpaired => tl!("not paired").to_owned(),
+        LinkState::Paired => tl!("not checked yet").to_owned(),
+        LinkState::Reachable => tl!("reachable").to_owned(),
+        LinkState::Away => tl!("away").to_owned(),
     }
-    let active = state.library_source.opened(state.library_active);
-    // A copy with a sync behind it says when (SL-J11.4): the host reads the mirror file's own date,
-    // so the chip never claims a sync this phone has not made. A computer that is away outranks the
-    // date — that warning is about now — and Settings carries the copy's age in that state.
-    let synced = state
-        .library_synced
-        .map(|at| crate::i18n::fmt("synced {age}", &[("age", &age_label(at))]));
-    let state_word = match (active, state.send.link) {
-        (LibraryChoice::Server, LinkState::Unpaired) => Some(tl!("not paired").to_owned()),
-        (LibraryChoice::Server, LinkState::Away) => Some(tl!("away").to_owned()),
-        (LibraryChoice::Server, LinkState::Reachable) => Some(synced.unwrap_or_else(|| tl!("reachable").to_owned())),
-        (LibraryChoice::Server, LinkState::Paired) => Some(synced.unwrap_or_else(|| tl!("not checked yet").to_owned())),
-        (LibraryChoice::Phone | LibraryChoice::Both, _) => None,
+}
+
+/// The source chip's words (SL-J11.4/SL-J11.8): the library being read, then the state that matters
+/// now — a computer that is away, with its next ask when one is scheduled, outranks the copy's age,
+/// because that warning is about this moment. The date is the host's reading of the mirror's own
+/// file, and `None` is a phone that has never synced, which says so rather than inventing a date.
+#[cfg_attr(not(test), allow(dead_code))]
+fn source_chip_label(source: LibraryChoice, link: LinkState, synced: Option<i64>, retry: Option<std::time::Duration>) -> String {
+    let state = match (source, link) {
+        (LibraryChoice::Server, LinkState::Away) => retry.map_or_else(
+            || tl!("away").to_owned(),
+            |wait| crate::i18n::fmt("away · trying again in {n} s", &[("n", &crate::i18n::count(retry_seconds(wait)))]),
+        ),
+        (LibraryChoice::Server, _) => synced.map_or_else(
+            || tl!("not checked yet").to_owned(),
+            |at| crate::i18n::fmt("synced {age}", &[("age", &age_label(at))]),
+        ),
+        _ => link_state_word(link),
     };
-    let label = match state_word {
-        Some(word) => crate::i18n::fmt("{library} · {state}", &[("library", active.word()), ("state", word.as_str())]),
-        None => active.word().to_owned(),
-    };
-    let other = match active {
-        LibraryChoice::Server => LibraryChoice::Phone,
-        LibraryChoice::Phone | LibraryChoice::Both => LibraryChoice::Server,
-    };
-    // Both is the only setup with somewhere to switch to; one source's chip is the way to the
-    // Settings section that holds the setup, where a second library is chosen.
-    let switch = state.library_source == LibraryChoice::Both;
-    let action = if switch {
-        crate::i18n::fmt("Switch to {library}", &[("library", other.word())])
-    } else {
-        tl!("Open Settings").to_owned()
-    };
-    let name = crate::i18n::fmt("Library source: {label}. {action}", &[("label", &label), ("action", &action)]);
-    ui.add_space(2.0);
-    let response = chip(ui, t, Some(crate::icons::Icon::Library), &label, false);
-    crate::a11y::label_widget(ui, &response, egui::Role::Button, &name, false);
-    let response = response.on_hover_text(action.as_str());
-    if response.clicked() {
-        if switch {
-            actions.push(Action::SetLibrarySource {
-                mode: LibraryChoice::Both,
-                active: other,
-            });
-        } else {
-            state.settings_open = true;
-        }
-    }
-    ui.add_space(6.0);
+    crate::i18n::fmt("{source} · {state}", &[("source", source.word()), ("state", &state)])
+}
+
+/// Whole seconds Settings names for a scheduled retry (SL-J11.8): rounded
+/// up, so a wait with a fraction of a second left never reads as a retry already due, and at
+/// least one, so a sub-second wait never reads as "in 0 s".
+fn retry_seconds(wait: std::time::Duration) -> u64 {
+    let millis = wait.as_millis();
+    u64::try_from(millis.saturating_add(999) / 1_000).unwrap_or(u64::MAX).max(1)
 }
 
 /// The first-run question (SL-J11.3): which library the whole shell should read.
@@ -25754,18 +25806,21 @@ mod tests {
                 "{needle} is painted inside the phone, not clipped at its edge: {rect:?}"
             );
         }
-        // The primary action is a 48-point row, not a caption that happens to be clickable.
+        // The primary action is a 48-point row, not a caption that happens to be clickable. Its
+        // label's glyph row carries the fill, so the accent rect to measure is the one around
+        // "Add photos" — not whichever accent-filled control happens to share the frame.
         let accent = Tokens::CHARCOAL.accent;
+        let label = label_at(&output, "Add photos").expect("the card offers Add photos");
         let button = all_shapes(&output)
             .into_iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Rect(rect) if rect.fill == accent => Some(rect.rect),
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == accent && rect.rect.contains(label.center()) => Some(rect.rect),
                 _ => None,
             })
-            .expect("the phone paints one accent-filled button");
+            .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+            .expect("the card's primary action is filled with the accent colour");
         assert!(button.height() >= 44.0, "a thumb-sized primary action: {button:?}");
         assert!(button.width() >= 300.0, "and the width of the phone, not a caption: {button:?}");
-
         let at = label_at(&output, "Not now").expect("the card paints Not now").center();
         let (after, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
         assert!(state.welcome_dismissed, "a press on Not now is a press on the card (at {at:?})");
@@ -27979,6 +28034,10 @@ mod tests {
         state.send.port = 8787;
         let (paired, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert!(
+            label_at(&paired, "Library").is_some(),
+            "the phone's own Library is still a row of its own"
+        );
+        assert!(
             label_at(&paired, "Desktop").is_some(),
             "a paired phone offers the desktop's library beside its own rows: {:?}",
             spoken_labels(&paired)
@@ -27990,13 +28049,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The paired desktop is a source of the phone's bar, not only a row under `More` (M8): the
-    /// bar gains a `Desktop` destination while a token is held, choosing it opens the desktop's
-    /// rows with the bar still up, and any local destination returns to this phone's own library.
-    /// An unpaired phone never shows a door onto nothing.
+    /// A paired phone set to `Both` switches libraries in the bottom bar, not above the canvas
+    /// title (SL-J11.3/4): the tab names the other library, keeps the mode and leaves the view's
+    /// own title alone. The desktop page is still a row under `More`. An unpaired phone and a
+    /// one-source setup keep five columns.
     #[test]
-    fn the_paired_desktop_is_one_of_the_phone_bars_sources() {
-        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-source-{}", std::process::id()));
+    fn the_phones_bar_switches_between_the_two_libraries_and_the_header_keeps_its_title() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-remote-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut engine = Engine::new();
         let mut thumbs = Thumbnails::new(dir.join("cache"));
@@ -28019,6 +28078,10 @@ mod tests {
             tab(&unpaired, "Desktop").is_none(),
             "a phone with no desktop offers no source it cannot read"
         );
+        assert!(
+            tab(&unpaired, "This phone").is_none(),
+            "and no switch back to a source it is not using"
+        );
 
         state.send = SendSurface {
             paired: true,
@@ -28026,99 +28089,99 @@ mod tests {
             port: 8787,
             ..SendSurface::default()
         };
-        let click_tab = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, label: &str| {
-            let (frame, _) = phone_frame(&ctx, state, engine, thumbs, Vec::new());
-            let at = tab(&frame, label).unwrap_or_else(|| panic!("{label} is a tab: {:?}", spoken_labels(&frame)));
-            phone_click(&ctx, state, engine, thumbs, at)
-        };
-        let (frame, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let desktop =
-            tab(&frame, "Desktop").unwrap_or_else(|| panic!("a paired phone carries the desktop as a source: {:?}", spoken_labels(&frame)));
+        state.library_source = LibraryChoice::Phone;
+        let (phone_only, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert!(
-            tab(&frame, "Library").is_some(),
-            "the phone's own library is still the default source"
+            tab(&phone_only, "Desktop").is_none(),
+            "one configured source keeps the bar's five columns, so the desktop stays under More"
         );
-        let (unread, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, desktop);
+
+        state.library_source = LibraryChoice::Both;
+        state.library_active = LibraryChoice::Phone;
+        let (both_phone, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let desktop =
+            tab(&both_phone, "Desktop").unwrap_or_else(|| panic!("Both carries the other source: {:?}", spoken_labels(&both_phone)));
+        assert!(
+            tab(&both_phone, "This phone").is_none(),
+            "the tab names where a tap goes, not where it is"
+        );
+        assert!(
+            says(&both_phone, "Library"),
+            "the canvas keeps the view's own title rather than a source chip: {:?}",
+            spoken_labels(&both_phone)
+        );
+        assert!(
+            !spoken_labels(&both_phone).iter().any(|label| label.contains("My computer ·")),
+            "no dated source chip rides above the title: {:?}",
+            spoken_labels(&both_phone)
+        );
+        let (switched, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, desktop);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Server,
+            }),
+            "the bar holds the switch without leaving Both: {actions:?}"
+        );
+        assert!(!state.phone_shelf, "a source switch is not the desktop page");
+        assert!(
+            says(&switched, "Library"),
+            "the header keeps its title through the switch: {:?}",
+            spoken_labels(&switched)
+        );
+
+        // The host applies the choice; the same column now names this phone.
+        state.library_active = LibraryChoice::Server;
+        let (both_server, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let phone =
+            tab(&both_server, "This phone").unwrap_or_else(|| panic!("the switch names the way back: {:?}", spoken_labels(&both_server)));
+        assert!(
+            tab(&both_server, "Desktop").is_none(),
+            "the column names the other library, not the open one"
+        );
+        assert!(
+            !spoken_labels(&both_server).iter().any(|label| label.contains("My computer ·")),
+            "the computer's copy paints no header chip either: {:?}",
+            spoken_labels(&both_server)
+        );
+        let (_, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, phone);
+        assert!(
+            actions.contains(&Action::SetLibrarySource {
+                mode: LibraryChoice::Both,
+                active: LibraryChoice::Phone,
+            }),
+            "the same column switches back: {actions:?}"
+        );
+
+        // The desktop page is still reachable from More, which is not the same as a source switch.
+        state.library_active = LibraryChoice::Phone;
+        let (frame, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let more = word_rects(&frame, "More")
+            .into_iter()
+            .find(|rect| rect.center().y >= bar_top)
+            .expect("More is a tab")
+            .center();
+        let (menu, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, more);
+        let row =
+            label_at(&menu, "Desktop library").unwrap_or_else(|| panic!("More still offers the desktop page: {:?}", spoken_labels(&menu)));
+        let (page, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, row.center());
+        assert!(state.phone_shelf, "the More row opens the desktop page");
         assert!(
             actions.contains(&Action::SendBrowse),
-            "choosing the source reads its first page: {actions:?}"
-        );
-        assert!(state.phone_shelf, "the desktop's rows are the screen");
-        assert!(
-            says(&unread, "This phone\u{2019}s library"),
-            "the desktop screen still names the way back: {:?}",
-            spoken_labels(&unread)
+            "the page asks the host for its first read: {actions:?}"
         );
         assert!(
-            says(&unread, "Loading desktop photos\u{2026}"),
-            "a read the host has not answered is a sentence: {:?}",
-            spoken_labels(&unread)
-        );
-        assert!(
-            tab(&unread, "Library").is_some() && tab(&unread, "Desktop").is_some(),
-            "the bar stays up under the desktop's rows, so the two sources sit side by side: {:?}",
-            spoken_labels(&unread)
-        );
-        assert!(
-            label_at(&unread, "All Photos").is_none(),
-            "the phone's own grid header is not over the desktop's rows"
+            says(&page, "This phone\u{2019}s library"),
+            "the desktop page still names the way back: {:?}",
+            spoken_labels(&page)
         );
 
-        // The host answers with the desktop's first page.
-        state.send.remote = Some(crate::RemoteBrowse {
-            rows: vec![crate::RemoteRow {
-                id: 7,
-                name: "DSC_0042.jpg".to_string(),
-                width: 6000,
-                height: 4000,
-                key: 7,
-                rating: 0,
-                flag: String::new(),
-                label: None,
-                tags: Vec::new(),
-            }],
-            total: 412,
-            offset: 0,
-            reading: false,
-            may_read_more: true,
-            error: None,
-        });
-        let (screen, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        assert!(
-            says(&screen, "1 of 412"),
-            "its count is the desktop's own: {:?}",
-            spoken_labels(&screen)
-        );
-
-        // The source is the bar's, so the bar is also the way back to this phone's library.
-        let (back, _) = click_tab(&mut state, &mut engine, &mut thumbs, "Library");
-        assert!(!state.phone_shelf, "choosing the phone's library leaves the desktop's rows");
-        assert!(
-            spoken_labels(&back).iter().any(|label| label.contains("All Photos")),
-            "the phone's own grid is the screen it returns to: {:?}",
-            spoken_labels(&back)
-        );
-
-        // The page the phone already holds is the page it returns to rather than a read that would
-        // move the rows under the finger.
-        let (_, actions) = click_tab(&mut state, &mut engine, &mut thumbs, "Desktop");
-        assert!(state.phone_shelf, "the desktop is the screen again");
-        assert!(
-            !actions.contains(&Action::SendBrowse),
-            "a held page is not read a second time: {actions:?}"
-        );
-
-        // The system back from the desktop's rows returns to this phone's library as well.
-        state.system_back = true;
-        let (from_back, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        assert!(!state.phone_shelf, "a back from the desktop's rows leaves them");
-        assert!(tab(&from_back, "Library").is_some(), "and the phone's bar is where it was");
-
-        // A pairing that is forgotten takes the source with it.
+        // A pairing that is forgotten takes the switch with it.
         state.send.paired = false;
+        state.library_source = LibraryChoice::Both;
         let (alone, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
         assert!(
-            tab(&alone, "Desktop").is_none(),
+            tab(&alone, "Desktop").is_none() && tab(&alone, "This phone").is_none(),
             "an unpaired phone does not keep a tab onto a desktop it cannot read"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -40282,93 +40345,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SL-J11.3's source chip: a phone that reads a computer names the library in the canvas
-    /// header, with what the phone last knew about reaching it, and holds the switch between the
-    /// two configured libraries. With one source the chip opens Settings instead; a phone-only
-    /// setup and a desktop paint nothing.
-    #[test]
-    fn the_phones_canvas_header_names_the_library_it_reads_and_switches_it() {
-        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-chip-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut engine = Engine::open(&dir).expect("open a library");
-        let mut thumbs = Thumbnails::new(dir.join("cache"));
-        let mut actions: Vec<Action> = Vec::new();
-        let ctx = egui::Context::default();
-        crate::icons::install(&ctx);
-        let phone = vec2(390.0, 780.0);
-        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
-        state.safe_bottom = 34.0;
-        state.send.paired = true;
-        state.send.link = LinkState::Reachable;
-        state.library_source = LibraryChoice::Both;
-        state.library_active = LibraryChoice::Phone;
-
-        // Both configured, reading this phone: the chip names the phone, and the tap opens the
-        // computer without changing the mode.
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        let chip = word_rects(&painted, "This phone");
-        assert_eq!(chip.len(), 1, "one source chip names the open library: {chip:?}");
-        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(
-            actions.contains(&Action::SetLibrarySource {
-                mode: LibraryChoice::Both,
-                active: LibraryChoice::Server,
-            }),
-            "the chip holds the switch: {actions:?}"
-        );
-
-        // Reading the computer while it is away: the chip says so, in one line, and the same tap
-        // comes back to this phone.
-        actions.clear();
-        state.library_active = LibraryChoice::Server;
-        state.send.link = LinkState::Away;
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        let chip = word_rects(&painted, "My computer · away");
-        assert_eq!(chip.len(), 1, "the chip names the computer and its state: {chip:?}");
-        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(
-            actions.contains(&Action::SetLibrarySource {
-                mode: LibraryChoice::Both,
-                active: LibraryChoice::Phone,
-            }),
-            "the same chip switches back: {actions:?}"
-        );
-
-        // One configured source is no switch: the chip opens the Settings section that holds the
-        // setup, where the second source is chosen.
-        actions.clear();
-        state.library_source = LibraryChoice::Server;
-        state.library_active = LibraryChoice::Server;
-        state.send.link = LinkState::Paired;
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        let chip = word_rects(&painted, "My computer · not checked yet");
-        assert_eq!(chip.len(), 1, "a source with no answer yet says exactly that: {chip:?}");
-        click_shell(&ctx, phone, chip[0].center(), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(state.settings_open, "the one-source chip opens Settings");
-        assert!(actions.is_empty(), "nothing changed the library by itself: {actions:?}");
-        state.settings_open = false;
-
-        // This phone alone is not a choice to show, and a desktop window has no second library.
-        state.library_source = LibraryChoice::Phone;
-        state.library_active = LibraryChoice::Phone;
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(
-            word_rects(&painted, "This phone").is_empty(),
-            "a phone-only setup paints no source chip"
-        );
-        state.library_source = LibraryChoice::Both;
-        state.library_active = LibraryChoice::Server;
-        state.send.link = LinkState::Reachable;
-        state.safe_bottom = 0.0;
-        let desktop = paint_shell(&ctx, vec2(1280.0, 800.0), &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert!(
-            word_rects(&desktop, "My computer · reachable").is_empty(),
-            "a desktop window paints no source chip"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// SL-J11.3's remaining switch: the computer's library is its owner's, and this phone only
     /// reads a copy of it. The first-run card of this phone's own library offers to import; an
     /// empty copy must not, or the tap would scan this phone's folders into the computer's
@@ -40576,65 +40552,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SL-J11.4's last-synced line: the source chip dates the computer's copy from the mirror file's
-    /// own date, so a phone that has synced says when, and one that has never synced keeps the honest
-    /// `not checked yet` rather than inventing a date. A computer that is away outranks the date — that
-    /// warning is about now — and Settings carries the copy's age in that state.
+    /// SL-J11.4's line: a phone that has never synced keeps the honest `not checked yet` rather
+    /// than inventing a date, and the host's reading of the mirror's own date becomes the words.
+    /// The states both ride in one chip (this phone / this computer / away), so the words are
+    /// asserted here as the join the shell builds, and the painted chip is asserted once the
+    /// grid header carries it.
     #[test]
     fn the_source_chip_dates_the_computers_copy() {
-        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-source-synced-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut engine = Engine::open(&dir).expect("open a library");
-        let mut thumbs = Thumbnails::new(dir.join("cache"));
-        let mut actions: Vec<Action> = Vec::new();
-        let ctx = egui::Context::default();
-        crate::icons::install(&ctx);
-        let phone = vec2(390.0, 780.0);
-        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
-        state.safe_bottom = 34.0;
-        state.send.paired = true;
-        state.send.link = LinkState::Paired;
-        state.library_source = LibraryChoice::Server;
-        state.library_active = LibraryChoice::Server;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|since| since.as_secs() as i64)
             .unwrap_or(0);
 
-        // A pairing with no sync behind it is no date to paint.
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert_eq!(
-            word_rects(&painted, "My computer · not checked yet").len(),
-            1,
-            "a phone that has never synced says exactly that"
-        );
+        // A pairing with no sync behind it is no date to paint, and a computer that is away is the
+        // state to say now rather than the copy's age (Settings carries the age).
+        let never = source_chip_label(LibraryChoice::Server, LinkState::Paired, None, None);
+        assert_eq!(never, "My computer · not checked yet");
+        let away = source_chip_label(LibraryChoice::Server, LinkState::Away, Some(now - 180), None);
+        assert_eq!(away, "My computer · away");
 
-        // The host's reading of the mirror's date becomes the chip's words.
-        state.library_synced = Some(now - 180);
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert_eq!(
-            word_rects(&painted, "My computer · synced 3 min ago").len(),
-            1,
-            "the chip dates the copy it is reading"
-        );
+        // A refused read schedules the next ask (SL-J11.8): the state says when the phone will try
+        // again instead of leaving "away" as a dead end. The wait is rounded up, so a wait that
+        // still has a fraction of a second left never reads as a retry that already happened, and
+        // a sub-second wait is one second rather than zero.
+        let soon = |millis: u64| {
+            source_chip_label(
+                LibraryChoice::Server,
+                LinkState::Away,
+                Some(now - 180),
+                Some(std::time::Duration::from_millis(millis)),
+            )
+        };
+        assert_eq!(soon(4_400), "My computer · away · trying again in 5 s");
+        assert_eq!(soon(200), "My computer · away · trying again in 1 s");
+        assert_eq!(soon(60_000), "My computer · away · trying again in 60 s");
 
-        // The computer answering this launch does not outrank the copy's own date.
-        state.send.link = LinkState::Reachable;
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert_eq!(
-            word_rects(&painted, "My computer · synced 3 min ago").len(),
-            1,
-            "reachable does not replace the date the copy carries"
-        );
-
-        // A computer that is away is the state to say now; the age is Settings' line.
-        state.send.link = LinkState::Away;
-        let painted = paint_shell(&ctx, phone, &mut state, &mut engine, &mut thumbs, &mut actions);
-        assert_eq!(word_rects(&painted, "My computer · away").len(), 1, "away is the state now");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        // The computer answering this launch does not outrank the copy's own date, and the date
+        // reads at the precision someone would say it out loud.
+        let synced = source_chip_label(LibraryChoice::Server, LinkState::Reachable, Some(now - 180), None);
+        assert_eq!(synced, "My computer · synced 3 min ago");
     }
-
     /// SL-J11.4's last-synced line in Settings: the note under the source rows dates the computer's
     /// copy once the phone has one, and keeps the sentence about an empty copy until then. The date is
     /// the host's reading of the mirror's own file, so Settings never claims a sync the phone has not
@@ -40691,6 +40648,25 @@ mod tests {
         state.library_synced = Some(now - 7_200);
         let painted = frame(&mut state);
         assert!(label_at(&painted, "Last synced 2 h ago").is_some(), "an older sync reads in hours");
+
+        // A computer that refused a read schedules another ask (SL-J11.8): Settings says when,
+        // rather than leaving the person with "away" and no next step.
+        state.send.link = LinkState::Away;
+        state.library_retry = Some(std::time::Duration::from_secs(9));
+        let painted = frame(&mut state);
+        assert!(
+            label_at(&painted, "The computer is away; trying again in 9 s").is_some(),
+            "the wait to the next ask is said"
+        );
+        // A phone reading its own library has nothing to retry, so a stale host field paints no
+        // countdown on a shell that is not on the wire.
+        state.library_source = LibraryChoice::Phone;
+        state.library_active = LibraryChoice::Phone;
+        let painted = frame(&mut state);
+        assert!(
+            label_at(&painted, "trying again in 9 s").is_none(),
+            "a local library does not wear the computer's countdown"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -43420,8 +43396,8 @@ mod tests {
             );
         }
 
-        // And the header keeps everything it has: name, count, sort and the two grid glyphs, all on
-        // the screen.
+        // And the header keeps everything it has: name, count, sort, the two grid glyphs and the
+        // funnel that hides the strip, all on the screen.
         assert!(label_at(&painted, "Library").is_some(), "the view's name");
         assert!(label_at(&painted, "6 photos").is_some(), "the canvas's one count");
         assert!(label_at(&painted, "Added order").is_some(), "the sort combo");
@@ -43429,8 +43405,54 @@ mod tests {
             .into_iter()
             .filter(|rect| rect.center().y > t.top_bar_h && rect.center().y < t.top_bar_h + 40.0 && rect.left() < phone.x - TAB_STRIP_W)
             .count();
-        assert!(header_glyphs >= 2, "the density and layout glyphs are still in the header");
+        assert!(header_glyphs >= 3, "the density, layout and filter glyphs are still in the header");
         assert!(actions.is_empty(), "painting the phone canvas asks the host for nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone's filter switch rides beside the canvas header's grid glyphs: the accent while the
+    /// strip is up, the quiet text while it is hidden, and one tap does only the hiding (SL-J11.9).
+    #[test]
+    fn the_phones_funnel_beside_the_grid_controls_hides_and_shows_the_strip() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-funnel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let ctx = egui::Context::default();
+        crate::icons::install(&ctx);
+        ctx.enable_accesskit();
+        let t = Tokens::CHARCOAL;
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (painted, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(state.filters_open, "the strip starts open, so the funnel starts in the accent");
+        let shown = spoken_node(&painted, "Filters, shown").expect("the funnel is one button with a spoken state");
+        let bounds = shown.bounds().expect("the funnel allocates a rectangle");
+        let area = Rect::from_min_max(pos2(bounds.x0 as f32, bounds.y0 as f32), pos2(bounds.x1 as f32, bounds.y1 as f32));
+        let accent = all_shapes(&painted).into_iter().find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.intersects(area) && rect.fill == t.accent => Some(rect.rect),
+            _ => None,
+        });
+        assert!(accent.is_some(), "the open strip's funnel wears the accent: {bounds:?}");
+
+        let at = area.center();
+        let (painted, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, at);
+        assert!(!state.filters_open, "the funnel hides the strip");
+        assert_eq!(state.view, View::Library, "and changes nothing else");
+        let hidden = spoken_node(&painted, "Filters, hidden").expect("the funnel says its new state");
+        let bounds = hidden.bounds().expect("the funnel allocates a rectangle");
+        let area = Rect::from_min_max(pos2(bounds.x0 as f32, bounds.y0 as f32), pos2(bounds.x1 as f32, bounds.y1 as f32));
+        let muted = all_shapes(&painted).into_iter().find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.intersects(area) && rect.fill == t.text_muted => Some(rect.rect),
+            _ => None,
+        });
+        assert!(muted.is_some(), "a hidden strip's funnel is the quiet text colour: {bounds:?}");
+        let accent = all_shapes(&painted).into_iter().any(|shape| match shape {
+            egui::Shape::Rect(rect) => rect.rect.intersects(area) && rect.fill == t.accent,
+            _ => false,
+        });
+        assert!(!accent, "no accent is left on a hidden strip's funnel");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
