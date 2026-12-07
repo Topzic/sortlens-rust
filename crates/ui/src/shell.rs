@@ -3829,11 +3829,7 @@ fn caption_glyph(painter: &egui::Painter, rect: Rect, caption: Caption, ink: Col
 fn palette_hint() -> String {
     // The key cap is the product's name for a keystroke, not prose: it stays as the platform spells
     // it in every language, and only the sentence that carries it is a catalogue row.
-    let key = if craft_keymap::Platform::current().is_mac() {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    };
+    let key = if crate::keymap::platform().is_mac() { "⌘K" } else { "Ctrl+K" };
     crate::i18n::fmt("Search photos or {keys}", &[("keys", key)])
 }
 
@@ -24538,11 +24534,7 @@ mod tests {
     #[test]
     fn the_search_hint_and_the_selection_count_speak_the_interface_language() {
         let previous = crate::i18n::current();
-        let key = if craft_keymap::Platform::current().is_mac() {
-            "⌘K"
-        } else {
-            "Ctrl+K"
-        };
+        let key = if crate::keymap::platform().is_mac() { "⌘K" } else { "Ctrl+K" };
         assert_eq!(palette_hint(), format!("Search photos or {key}"));
         assert_eq!(selection_count_text(0), "No selection");
         assert_eq!(selection_count_text(3), "3 selected");

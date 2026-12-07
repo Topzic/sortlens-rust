@@ -25,7 +25,9 @@
 #![forbid(unsafe_code)]
 
 use crate::fonts;
-use craft_keymap::{Bindable, Binding as CraftBinding, Chord, CommandRef, Key, Keymap, Overrides, Platform, Scope, Scopes, Trigger};
+use craft_keymap::{Bindable, Binding as CraftBinding, Chord, CommandRef, Key, Keymap, Overrides, Scope, Scopes, Trigger};
+
+pub use craft_keymap::Platform;
 use serde::{Deserialize, Serialize};
 
 /// Where a binding applies. The shell is modal in a few places, and saying so is most of the help.
@@ -326,9 +328,53 @@ pub fn fixed_rows() -> Vec<craft_keymap::ui::FixedRow> {
 /// A user's first rebinding becomes the `Custom` set the dialog saves.
 pub static BUILTINS: &[(&str, Overrides)] = &[("Default", Overrides::new())];
 
-/// The runtime keymap: the catalog under the user's overrides, on this platform.
+/// The platform whose keyboard a frame spells for.
+///
+/// The window's own machine by default. The screenshot harness pins Linux, because the committed
+/// frames were painted on CI's Linux keyboard: a Mac developer must paint `Ctrl+K` where its own
+/// window paints `⌘K`, or every frame carrying a shortcut reads as a difference.
+static PINNED_PLATFORM: std::sync::Mutex<Option<Platform>> = std::sync::Mutex::new(None);
+
+/// Answer [`platform`] as the frame painted against the reference set's keyboard: Linux's.
+///
+/// What `crates/ui/tests/screenshots.rs` calls before a scene, so a paint is the same on any
+/// machine — the same rule as [`crate::fonts::install_builtin`], applied to the keycaps.
+pub fn pin_reference_platform() {
+    pin(Platform::Linux);
+}
+
+/// Spell for one named platform from here on, until [`unpin`].
+pub fn pin(platform: Platform) {
+    if let Ok(mut guard) = PINNED_PLATFORM.lock() {
+        *guard = Some(platform);
+    }
+}
+
+/// Go back to the platform this machine's keyboard has.
+pub fn unpin() {
+    if let Ok(mut guard) = PINNED_PLATFORM.lock() {
+        *guard = None;
+    }
+}
+
+/// The platform this frame spells for: the pinned one, else [`Platform::current`].
+pub fn platform() -> Platform {
+    PINNED_PLATFORM
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .unwrap_or_else(Platform::current)
+}
+
+/// The runtime keymap: the catalog under the user's overrides, on the frame's platform.
 pub fn build(overrides: Overrides) -> Keymap {
-    Keymap::new(catalog(), Scopes::new(), Platform::current()).with_overrides(overrides)
+    build_for(overrides, platform())
+}
+
+/// [`build`] against a named platform, so a test can paint both keyboards without pinning one
+/// for the whole process.
+pub fn build_for(overrides: Overrides, platform: Platform) -> Keymap {
+    Keymap::new(catalog(), Scopes::new(), platform).with_overrides(overrides)
 }
 
 /// The keys a command's current bindings spell, in the shell's own style: the triangles for the
@@ -366,7 +412,7 @@ const WORDED: &[(char, &str)] = &[
 ///
 /// ⌘ reads first, the way a Mac spells it, and it is the one modifier glyph egui's own faces
 /// carry; the rest are the table's words. A build *with* a symbols face keeps the platform's
-/// keycaps (⌘⇧R) instead, which is what such a face is for.
+/// keycaps (⇧⌘R) instead, which is what such a face is for.
 fn words(chord: Chord) -> String {
     let mods = chord.mods;
     let mut out = String::new();
@@ -390,8 +436,20 @@ fn words(chord: Chord) -> String {
 
 /// One trigger in keycap spelling: the arrows keep their triangles, everything else reads as the
 /// platform spells it (`Ctrl+Shift+R`), the primary modifier folded to the platform's command
-/// key, and — when no symbols face is embedded — the glyphs those faces lack spelled as words.
+/// key, and — when the frame's installed faces have no symbols face — the glyphs they lack spelled
+/// as words.
+///
+/// The symbols face is the installed stack's, not the build's: the screenshot harness installs
+/// egui's own stack on every machine, and a frame there must spell what that stack can draw.
 pub fn spell(trigger: &Trigger, platform: Platform) -> String {
+    spell_for(trigger, platform, fonts::installed_symbols())
+}
+
+/// [`spell`] against a named stack: whether the faces in the frame carry a symbols face.
+///
+/// A pure rule, so the four spellings (`⌘⇧R`, `⌘Shift+R`, `Ctrl+Shift+R` and the triangles) are
+/// testable without painting a frame.
+pub fn spell_for(trigger: &Trigger, platform: Platform, symbols: bool) -> String {
     match trigger.chord.key {
         Key::Left => "◀".to_owned(),
         Key::Right => "▶".to_owned(),
@@ -399,7 +457,7 @@ pub fn spell(trigger: &Trigger, platform: Platform) -> String {
         Key::Down => "▼".to_owned(),
         _ => {
             let chord = on_platform(trigger.chord, platform);
-            if platform.is_mac() && !fonts::symbols() {
+            if platform.is_mac() && !symbols {
                 words(chord)
             } else {
                 chord.display(platform)
@@ -929,14 +987,18 @@ mod tests {
     #[test]
     fn the_platform_spells_the_primary_modifier_its_own_way() {
         let chord = parse_binding("Ctrl+Shift+R").expect("parses").trigger;
-        assert_eq!(spell(&chord, Platform::Windows), "Ctrl+Shift+R");
-        assert_eq!(spell(&chord, Platform::Linux), "Ctrl+Shift+R");
-        let mac = spell(&chord, Platform::Mac);
-        if fonts::symbols() {
-            assert_eq!(mac, "⌘⇧R", "a symbols face draws the platform's own keycaps");
-        } else {
-            assert_eq!(mac, "⌘Shift+R", "the words stand in for glyphs no face has");
-        }
+        assert_eq!(spell_for(&chord, Platform::Windows, true), "Ctrl+Shift+R");
+        assert_eq!(spell_for(&chord, Platform::Linux, false), "Ctrl+Shift+R");
+        assert_eq!(
+            spell_for(&chord, Platform::Mac, true),
+            "⇧⌘R",
+            "a symbols face keeps the platform's own keycaps, in the order it draws them"
+        );
+        assert_eq!(
+            spell_for(&chord, Platform::Mac, false),
+            "⌘Shift+R",
+            "the words stand in for glyphs no face has"
+        );
         assert_eq!(
             spell(&Trigger::single(Chord::plain(Key::Left)), Platform::Mac),
             "◀",
@@ -946,6 +1008,53 @@ mod tests {
             spell(&parse_binding("P").expect("parses").trigger, Platform::Mac),
             "P",
             "a plain key is itself"
+        );
+    }
+
+    /// The harness paints the reference set, and the set was painted on Linux: pinning the
+    /// platform is what makes a Mac frame comparable to it. The window never pins.
+    #[test]
+    fn the_harness_pins_the_reference_platform_and_a_window_does_not() {
+        assert_eq!(platform(), Platform::current(), "a window spells for its own keyboard");
+        let chord = parse_binding("Ctrl+Shift+K").expect("parses").trigger;
+        assert_eq!(
+            spell(&chord, Platform::current()),
+            spell_for(&chord, Platform::current(), fonts::installed_symbols()),
+            "the installed stack alone decides the glyphs"
+        );
+        pin_reference_platform();
+        assert_eq!(platform(), Platform::Linux, "the reference frames were painted on Linux");
+        assert_eq!(build(Overrides::new()).platform(), Platform::Linux, "the keymap follows the pin");
+        assert_eq!(spell(&chord, platform()), "Ctrl+Shift+K", "and spells the key in words");
+        assert_eq!(
+            build_for(Overrides::new(), Platform::Mac).platform(),
+            Platform::Mac,
+            "a named platform paints without pinning the process"
+        );
+        unpin();
+        assert_eq!(platform(), Platform::current(), "the machine gets its keyboard back");
+    }
+
+    /// A frame spells the keycaps the font stack it installed can draw, not the faces this binary
+    /// happened to be built with.
+    ///
+    /// The screenshot harness installs egui's own stack on every machine, so a checkout that builds
+    /// with a craft-fonts symbols face — and therefore spells ⌘⇧R in a window — must still paint the
+    /// committed words frame. Asking the compile-time table instead was what failed 25 of the 31
+    /// baselines on a machine with that checkout.
+    #[test]
+    fn a_frames_keycaps_are_the_ones_its_installed_stack_has() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin(&ctx);
+        assert!(
+            !crate::fonts::installed_symbols(),
+            "the harness stack is egui's own, which has no symbols face"
+        );
+        let chord = parse_binding("Ctrl+Shift+K").expect("parses").trigger;
+        assert_eq!(
+            spell(&chord, Platform::Mac),
+            "⌘Shift+K",
+            "a frame without a symbols face paints the words, whatever this build embedded"
         );
     }
 }

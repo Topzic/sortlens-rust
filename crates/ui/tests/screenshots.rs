@@ -390,6 +390,10 @@ fn shoot_at(kind: ThemeKind, scene: Scene, name: &str, size: egui::Vec2) -> Engi
 fn context_setup(ctx: &egui::Context, kind: ThemeKind) {
     sortlens_ui::apply(ctx, kind);
     sortlens_ui::fonts::install_builtin(ctx);
+    // The committed frames were painted on CI's Linux keyboard, so the keycaps every scene paints
+    // are Linux's `Ctrl`, not this machine's `⌘` — the platform half of the same rule the stack
+    // follows above.
+    sortlens_ui::keymap::pin_reference_platform();
 }
 
 /// The harness's own font story: the stack it installs draws the Arabic words the RTL scene paints.
@@ -516,15 +520,47 @@ fn every_scene_is_painted_in_both_committed_sets() {
 }
 
 /// The `.png` names directly under one set's directory, sorted so a failure message is stable.
+///
+/// A red run writes its own artifacts beside the frames — `<scene>.new.png` and `<scene>.diff.png`
+/// — and those are not scenes: counting them made the two committed sets disagree the moment one
+/// run found a difference, which is exactly when the comparison has to keep working.
 fn set_frames(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap_or_else(|err| panic!("cannot read {}: {err}", dir.display()))
         .map(|entry| entry.expect("a baseline directory entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
         .map(|path| path.file_name().expect("a file name").to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.') && !name.ends_with(".new.png") && !name.ends_with(".diff.png"))
         .collect();
     names.sort();
     names
+}
+
+/// A run writes each mismatch beside its baseline — `<scene>.new.png` for the paint it handed
+/// over and `<scene>.diff.png` for the difference. Those are a run's artifacts, not scenes, and
+/// counting them made the two committed sets disagree after any red run: the very check that exists
+/// to catch a scene in one set only would fail on the leftovers of the run that found it.
+#[test]
+fn a_baseline_set_counts_frames_and_not_a_runs_own_artifacts() {
+    let dir = std::env::temp_dir().join(format!("sortlens-snapshot-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a directory for the set");
+    for name in [
+        "library-charcoal.png",
+        "library-charcoal.new.png",
+        "library-charcoal.diff.png",
+        // macOS writes an AppleDouble companion for every file on a foreign volume; two of them
+        // in `lavapipe/` were enough to fail this comparison on a clean tree.
+        "._library-charcoal.png",
+    ] {
+        std::fs::write(dir.join(name), b"png").expect("a frame");
+    }
+    assert_eq!(
+        set_frames(&dir),
+        vec!["library-charcoal.png".to_owned()],
+        "one frame, one scene: a mismatch's artifacts and the volume's metadata are never baselines"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A report names every scene that differed, and taking it leaves the thread clean.

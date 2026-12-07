@@ -4120,8 +4120,11 @@ the on-device Files/Documents round trip remains open.
     on the computer and offers no backup or restore row; and the host refuses `PickFolder`, `Rescan`,
     `RemoveRoot`, `Backup`, `BackupNow`, `RestoreBackup`, `RestoreBackupNow` and
     `ReopenRollbackLibrary` with the same words. The code half of this row is complete; the screenshot
-    baseline is the only named item left, and this Mac's renderer fails 24 of 30 scenes and writes no PNG,
-    so CI's committed frames remain that gate. Next: SL-J11.9's verification sweep.
+    baseline is the only named item left. The 24-scene gap was never the rasteriser: the committed frames
+    were painted on CI's Linux keyboard and this Mac spelled its own `⌘K`, so the keymap now pins the
+    reference platform and the harness's installed stack (not the build's) decides the glyphs — 26 of 31
+    scenes match here where 6 did. The missing piece is the first-run question's own frame in both
+    committed sets. Next: SL-J11.9's verification sweep.
   - [x] SL-J11.4 Server read path: background mirror sync (snapshot first, a delta when the wire has one),
     lazy byte-budgeted thumbnails and previews, offline reads from the last mirror with `last synced`.
     **Part landed 2026-12-05:** the trigger and driver — a launch, a switch to the computer's source and

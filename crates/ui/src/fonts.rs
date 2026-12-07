@@ -15,6 +15,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use egui::{FontData, FontDefinitions, FontFamily};
 
 /// A face embedded at build time from a craft-fonts checkout.
@@ -90,6 +92,22 @@ pub fn symbols() -> bool {
     CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Zsym"))
 }
 
+/// Whether the stack installed in the frames being painted carries a symbols face.
+///
+/// [`symbols`] is what this binary was built to be able to install; this is what it did. The
+/// difference is the whole of a paint bug: a checkout build whose harness installs [`stack_builtin`]
+/// would otherwise spell ⌘⇧R — glyphs that stack lacks — against baselines painted from words, so a
+/// frame would depend on the machine's font checkout rather than on the faces in front of it.
+static INSTALLED_SYMBOLS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the faces installed in the frame's context can draw the platform's keycaps.
+///
+/// [`install`] records what it installed; [`install_builtin`] records that this frame paints with
+/// egui's own faces. One process paints with one stack, so one record is the rule.
+pub fn installed_symbols() -> bool {
+    INSTALLED_SYMBOLS.load(Ordering::Relaxed)
+}
+
 /// Which required scripts the embedded faces cover, and which they do not.
 ///
 /// A build without craft-fonts covers nothing, and that is reported as such rather than as a pass:
@@ -119,6 +137,7 @@ pub fn install(ctx: &egui::Context) -> usize {
         .len()
         .saturating_sub(FontDefinitions::default().font_data.len());
     ctx.set_fonts(definitions);
+    INSTALLED_SYMBOLS.store(symbols(), Ordering::Relaxed);
     added
 }
 
@@ -173,6 +192,7 @@ pub fn install_builtin(ctx: &egui::Context) -> usize {
         .len()
         .saturating_sub(FontDefinitions::default().font_data.len());
     ctx.set_fonts(definitions);
+    INSTALLED_SYMBOLS.store(false, Ordering::Relaxed);
     added
 }
 

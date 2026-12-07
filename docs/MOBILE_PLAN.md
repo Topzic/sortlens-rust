@@ -3643,7 +3643,8 @@ this doc and `docs/ROADMAP.md`.
 active source names at launch, and a swap opens the target before adopting it without writing the
 catalog it leaves — and phase 3's code is complete: first run asks where the photos are, Settings and
 the chip switch, and the connect flow pairs. Phase 3 is not ticked because its screenshot baseline
-still has no frame from this Mac (24 of 31 scenes, the known renderer gap). Phase 4's read path landed
+still has no frame from this Mac (the gap was this Mac's `⌘` against frames painted on Linux's
+keyboard; the harness now pins the reference platform, and 26 of 31 scenes match here). Phase 4's read path landed
 2026-12-05: a launch or a switch fills `Server/Library` from the paired snapshot, the copy is dated by
 its own file, the computer's cells and the viewer read the wire and are kept in `Server/Cache/thumbs`
 within a byte budget, the launch after that reads the kept files back instead of asking again, and a
@@ -5278,6 +5279,34 @@ exit 0. Not run: `cargo xtask screenshots` (this Mac's renderer gap stands) and 
 Next: SL-J11.7's last piece, the optional merged timeline behind its own opt-in (a source badge and
 identity by content hash), then SL-J11.8's connectivity hardening; the row stays unticked until
 the timeline's opt-in exists.
+
+**Progress (2026-12-07, a frame's keycaps are the ones its own stack and platform say).** SL-J11.3's
+screenshot baseline was recorded as "this Mac's renderer": `cargo xtask screenshots` failed 25 of 31
+scenes here, each diff a keycap-sized patch in the top bar. Both causes were the machine leaking into a
+paint, not the rasteriser. First, `keymap::spell` asked the compile-time font table (`fonts::symbols()`)
+while the harness installs egui's own stack, so a craft-fonts build spelled glyphs the frame's faces
+could not draw; `fonts` now records the stack `install`/`install_builtin` put on the context
+(`installed_symbols`), the keymap asks that record, and `spell_for` holds the pure rule. Second, the
+search hint and the keymap's platform came from `Platform::current()`, so this Mac painted `⌘K`
+against frames painted on CI's Linux keyboard; `keymap` gained `pin_reference_platform` (the harness's
+call, beside `install_builtin`), `platform()` as the one answer a paint uses, and `build_for` for a named
+platform. `set_frames` also stopped counting a run's own `<scene>.new.png`/`<scene>.diff.png` and
+macOS's `._<scene>.png` companions as baselines, which failed the two-set comparison on a clean tree.
+Red first: the keycap test did not name `spell_for`/`installed_symbols` (`E0425`); the screenshot gate
+failed 25 of 31 scenes with `⌘K` against `Ctrl+K`; and the two-set comparison counted macOS's
+`._settings-sync-*.png` companions as scenes, exactly as it had counted a red run's own artifacts.
+Green: `cargo test -p sortlens-ui --lib keymap::tests` 16 passed (the four spellings, the installed-stack
+rule, the pin and its release, and every catalog row among them); `cargo xtask screenshots` 26 passed,
+5 failed where it was 6 passed and 25 failed — the 20 repaired frames are the keycap class, and the five
+left are another slice's in-flight paint (the phone title and the settings scroll, whose diffs show the
+words changing) plus the map tiles of `places`, not this change; `cargo xtask snapshot` 5 passed. `cargo
+xtask ci`'s fmt and clippy steps are clean, but its workspace tests stop on three `shell::tests` of the
+co-working slice's uncommitted source-chip and welcome card (436 of 439 pass), which is red without this
+change too.
+Files: `crates/ui/src/{fonts,keymap,shell}.rs`, `crates/ui/tests/screenshots.rs`, this section,
+`docs/ROADMAP.md` and `CHECKPOINT.md`.
+Next: paint the first-run question's own scene into both committed sets (a red CI run hands over the
+`lavapipe` frame), then tick SL-J11.3; the row's code is complete.
 
 ## Next slice and execution rules
 

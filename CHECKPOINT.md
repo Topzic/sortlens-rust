@@ -1,5 +1,41 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fiftieth) — a frame's keycaps are the ones its own stack and platform say
+
+- **Slice.** SL-J11.3's screenshot blocker, recorded as "this Mac's renderer": `cargo xtask screenshots`
+  failed 25 of 31 scenes here with keycap-sized diffs. Two machine leaks, not the rasteriser, caused it.
+  `keymap::spell` read the compile-time font table (`fonts::symbols()`) while the harness installs egui's
+  own stack, so a craft-fonts build spelled glyphs the frame's faces did not have; `crates/ui/src/fonts.rs`
+  now records the stack `install`/`install_builtin` put on the context (`installed_symbols`), `spell` asks
+  that record, and `spell_for` holds the pure four-spelling rule. The search hint and the keymap's
+  platform came from `Platform::current()`, so this Mac painted `⌘K` where the committed frames, painted
+  on CI's Linux keyboard, have `Ctrl+K`; `crates/ui/src/keymap.rs` gained `pin_reference_platform()`
+  (Linux, the harness's call beside `install_builtin`), `platform()` as the one answer a paint uses,
+  `pin`/`unpin` for a test, and `build_for` for a named platform. `crates/ui/tests/screenshots.rs` also
+  stopped counting a run's own `<scene>.new.png`/`<scene>.diff.png` and macOS's `._<scene>.png`
+  companions as baselines, which had failed the two-set comparison on a clean tree. `palette_hint` reads
+  `crate::keymap::platform()`, so a pinned frame paints the reference spelling; the app still paints its
+  own keyboard's.
+- **Fail-then-pass.** `a_frames_keycaps_are_the_ones_its_installed_stack_has` was written first and the
+  tree could not name `spell_for`/`installed_symbols` (`E0425`); the pin test names `pin_reference_platform`
+  and its red evidence is the paint itself — `cargo xtask screenshots` red in 25 of 31 scenes, every
+  repaired diff a keycap — while the two-set test had counted `._settings-sync-*.png` as scenes. Green:
+  `cargo test -p sortlens-ui --lib keymap::tests` 16 passed, and the screenshot gate now stands at 26
+  passed, 5 failed (from 6 and 25); the five are the co-working slice's phone title and settings scroll,
+  plus `places`' tiles.
+- **Gates.** `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`
+  clean; `cargo xtask snapshot` exit 0, `every_published_output_is_unchanged` 5 passed. `cargo xtask ci`
+  is red at its workspace tests on three `shell::tests` of the co-working slice's uncommitted source chip
+  and welcome card (`the_source_chip_dates_the_computers_copy`,
+  `the_paired_desktops_library_is_a_screen_with_its_own_rows`,
+  `the_phones_welcome_card_fits_the_window_and_its_not_now_button_dismisses_it`); `sortlens-ui`'s other
+  436 tests pass, and a byte-identical tree without this change fails the same three. Not green: `cargo
+  xtask screenshots`, 5 scenes above, none of them this change.
+- **Files.** `crates/ui/src/{fonts,keymap,shell}.rs`, `crates/ui/tests/screenshots.rs`,
+  `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** Paint the first-run question's own scene into both committed sets (a red CI run hands over the
+  `lavapipe` frame) and tick SL-J11.3; the row's code is complete.
+
 ## 2026-12-06 (two-hundred-and-forty-ninth) — the computer's run leaves the computer only after this phone proves the bytes
 
 - **Slice.** SL-J11.7's move. Beside `Copy to this phone`, the computer's run offers `Move to this
