@@ -134,8 +134,11 @@ mirror and the pairing.
   catalogue instead of losing the pairing, and only then is the token readable by anything that
   can read the app's storage. When a key store refuses to replace a sealed document, that
   document is retired and the secrets it held move into the `0600` file with the newer one, so a
-  re-pair's token is the one read back rather than the sealed token it replaced. The framework
-  calls are not yet exercised on a device (this project has no Android device).
+  re-pair's token is the one read back rather than the sealed token it replaced. Forgetting is the
+  same rule in reverse: when the key store will not replace a document for a revocation, that
+  document is retired and the secrets it still held move into the `0600` file, so a forgotten token
+  is read back from neither copy. The framework calls are not yet exercised on a device (this
+  project has no Android device).
 - Both libraries configured does not mean one merged timeline by default; each keeps its own
   identity and cache, one is active at a time, and the merged view is an owner opt-in.
 

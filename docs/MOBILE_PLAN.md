@@ -3649,7 +3649,7 @@ frame in both committed sets, landed. Phase 4's read path landed
 its own file, the computer's cells and the viewer read the wire and are kept in `Server/Cache/thumbs`
 within a byte budget, the launch after that reads the kept files back instead of asking again, and a
 tier above the route's own edge is asked and filed at the edge. The whole shell therefore reads either
-library today; the writes (rate, flag, label, tag, collection, staged cull) are phase 5. Phase 6's
+library today, and the writes (rate, flag, label, tag, collection, staged cull) landed in phase 5. Phase 6's
 code has landed 2026-12-06: the row a page paints carries the computer's content key, a send asks
 `library.keys` once before its first byte and skips — never removes — the files the computer already
 holds, and the grid badges those cells `On server`. The badge's offline answer is the last mirror: at
@@ -5669,6 +5669,28 @@ xtask ci` stopped at `test --workspace` on another agent's uncommitted `xtask/sr
 was red against the shipped code — `assertion left == right failed: the fallback's newer secret is
 the one read back, left: Some("6f1d2c…") [the stale sealed token], right: Some("f0e1d2…")` — and
 is green after `fall_back`, with the other six `sealed` tests still green.
+
+**Progress (2026-12-07, forgetting outlives a key store that will not replace the document).** The
+fallback rule closed one hole and left its mirror image open. `SealedVault::delete` removed the key
+from the sealed document and, when the key store refused that replacement, still deleted only the
+plaintext copy and reported nothing — so the document that could not be replaced was read back by the
+next `get`, and a revoked or forgotten pairing survived the relaunch it was meant not to. The write
+is now checked: a refused replacement moves the secrets the document still holds into the owner-only
+file, retires the document, and only then deletes the forgotten key from the fallback, so forgetting
+takes the key out of both copies and keeps the other one (the pin in this case). A document that
+cannot be opened at all is still removed, as before, because Revoke must not be a promise the phone
+breaks. Files: `apps/sortlens-mobile/src/sealed.rs`, `docs/REMOTE.md`, this section and
+`docs/ROADMAP.md`; no string, so no catalogue row. Fail-then-pass:
+`sealed::tests::forgetting_outlives_a_key_store_that_would_not_replace_the_document` was red against
+the shipped code — `assertion left == right failed: the token a refused re-seal could not remove from
+the document must not come back, left: Some("6f1d2c…"), right: None` — and green after, with the
+other seven `sealed` tests still green. Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p
+sortlens-mobile --all-targets -- -D warnings` exit 0; `cargo test -p sortlens-mobile sealed` 8 passed;
+`cargo xtask snapshot` 5 passed; `cargo xtask ci` recorded in `CHECKPOINT.md` (it stops on another
+loop's uncommitted `xtask/src/ios.rs` and its untracked `docs/SL-J12_MEDIA_PERF.md`, neither in this
+commit). Not run: `cargo xtask mobile` — no Android NDK here, so the framework calls stay unverified
+on a device. **Next:** the sources loop's phases are all built; the only proof left is the Keystore
+walk on an Android device this machine does not have.
 
 ## Next slice and execution rules
 

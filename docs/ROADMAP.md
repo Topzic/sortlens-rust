@@ -4351,6 +4351,15 @@ the on-device Files/Documents round trip remains open.
       with the newer one, and `migrate` re-reads the sealed copy before taking a key out of the
       file; `docs/REMOTE.md` says the same. Proven by
       `a_fallback_secret_is_not_shadowed_by_a_sealed_copy_the_key_store_would_not_replace`.
+      **Also 2026-12-07:** the same fallback rule had a hole in the other direction — forgetting.
+      `delete` removed the key from the sealed copy and, when the key store refused that
+      replacement, still deleted only the plaintext one; the old document was then read back, so a
+      revoked pairing survived a relaunch. A refused replacement now retires the document after
+      moving the secrets it still holds into the `0600` file, so a forgotten token is in neither
+      copy and the other secret is kept. Proven by
+      `forgetting_outlives_a_key_store_that_would_not_replace_the_document` (red against the
+      shipped code, `Some("6f1d2c…")` where `None` was expected), green after; the seven other
+      `sealed` tests stay green. `docs/REMOTE.md` says the same rule.
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a

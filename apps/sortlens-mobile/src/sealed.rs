@@ -153,8 +153,15 @@ impl<S: Sealer> Vault for SealedVault<S> {
         if self.path.exists() {
             match self.read() {
                 Some(mut values) => {
-                    if values.remove(key).is_some() {
-                        self.write(&values);
+                    if values.remove(key).is_some() && !self.write(&values) {
+                        // A key store that will not replace the document would leave the secret
+                        // this call forgets readable in the copy it outlived, so that copy is
+                        // retired and the other secrets it held move to the fallback first —
+                        // forgetting takes the key out of both copies.
+                        for (held, value) in values {
+                            self.legacy.set(&held, &value);
+                        }
+                        let _ = std::fs::remove_file(&self.path);
                     }
                 }
                 // A document this key can no longer open still has to be forgettable: keeping a
@@ -622,6 +629,43 @@ mod tests {
         assert!(vault.get(TOKEN_KEY).is_none());
         assert_eq!(vault.get(PIN_KEY).as_deref(), Some(PIN), "the other secret stays");
         assert!(FileVault::new(&legacy).get(TOKEN_KEY).is_none());
+    }
+
+    /// Forgetting has to outlive a key store that will read the old document but not replace it:
+    /// the copy that still names the forgotten token is retired rather than read back, and the
+    /// other secret it held moves to the fallback instead of being lost with it.
+    #[test]
+    fn forgetting_outlives_a_key_store_that_would_not_replace_the_document() {
+        let (_fixture, path, legacy) = sealed("phone-sealed-forget-refused-write");
+        let accepts_seals = std::rc::Rc::new(std::cell::Cell::new(true));
+        let vault = SealedVault::new(
+            &path,
+            SwitchableSealer {
+                accepts_seals: accepts_seals.clone(),
+            },
+            FileVault::new(&legacy),
+        );
+        assert!(vault.set(TOKEN_KEY, TOKEN));
+        assert!(vault.set(PIN_KEY, PIN));
+        assert!(path.exists(), "both secrets sealed on the first writes");
+
+        accepts_seals.set(false);
+        vault.delete(TOKEN_KEY);
+        assert_eq!(
+            vault.get(TOKEN_KEY),
+            None,
+            "the token a refused re-seal could not remove from the document must not come back"
+        );
+        assert_eq!(
+            vault.get(PIN_KEY).as_deref(),
+            Some(PIN),
+            "the other secret the retired document held is kept, not lost with it"
+        );
+        assert_eq!(
+            FileVault::new(&legacy).get(TOKEN_KEY),
+            None,
+            "the fallback does not hold the forgotten token either"
+        );
     }
 
     /// The envelope is versioned so a later format cannot be read as this one, and damaged or

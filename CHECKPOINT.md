@@ -1,5 +1,39 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-sixtieth) — a forgotten pairing does not come back from the copy the key store would not replace
+
+- **Slice.** SL-J11.8's Keystore vault, the mirror image of the fallback rule the previous entry
+  fixed. `SealedVault::delete` wrote the document with the key removed, ignored whether that write
+  landed, and then deleted only the plaintext copy. A key store that reads the old document but
+  refuses to replace it (a key the person re-created, a rebooted key chain the framework keeps)
+  therefore left the forgotten token sealed on disk, and the next `get` read it back: a revoked
+  pairing survived the relaunch it was revoked for. A refused replacement now moves the secrets the
+  document still holds into the owner-only file, retires the document, and only then takes the
+  forgotten key out of the fallback, so forgetting takes the key out of both copies and keeps the
+  other one (the pinned fingerprint in this test). A document that cannot be opened at all is still
+  removed, as before, so Revoke stays a promise the phone keeps. `docs/REMOTE.md` says the same rule.
+- **Fail-then-pass.** `sealed::tests::forgetting_outlives_a_key_store_that_would_not_replace_the
+  _document` was red against the shipped code — `assertion left == right failed: the token a
+  refused re-seal could not remove from the document must not come back, left: Some("6f1d2c…"),
+  right: None` — and green after; the other seven `sealed` tests stayed green.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile --all-targets --
+  -D warnings` exit 0; `cargo test -p sortlens-mobile sealed` 8 passed; `cargo xtask snapshot` 5
+  passed; `cargo test --workspace -- --skip ios::tests::a_stopped_app_is_not_a_launch` exit 0, none
+  failed; `cargo xtask mobile ios` checked the phone target. `cargo xtask ci` itself runs `fmt` and
+  `clippy --workspace` clean and then stops at `test --workspace` on another loop's uncommitted
+  `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`, 102 passed, 1 failed), which is
+  not in this commit; every check that step skipped was run on its own — `layers`, `roots`,
+  `assets`, `fonts`, `version`, `attribution`, `a11y`, `templates` and `workflows` each exit 0 —
+  and `cargo xtask docs` fails one item, that loop's untracked `docs/SL-J12_MEDIA_PERF.md`. Not run:
+  the Android half of `cargo xtask mobile` (no NDK here) and `cargo xtask screenshots` (nothing
+  paints). No interface string, so the six catalogues are untouched.
+- **Files.** `apps/sortlens-mobile/src/sealed.rs`, `docs/REMOTE.md`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11 has no buildable rung left: every named deliverable is built, and the one proof
+  outstanding is the Android Keystore walk on hardware this machine does not have. The next tick
+  either records that honestly and closes `SL-J11.8`'s row (and the loop), or ships nothing; a
+  second consecutive empty tick leaves the lease off.
+
 ## 2026-12-07 (two-hundred-and-fifty-ninth) — the old file is the newer secret once the key store refuses to seal
 
 - **Slice.** SL-J11.8's Keystore bridge as shipped had a hole its own fallback rule opens: a seal
