@@ -58,7 +58,10 @@ pub trait Sealer {
 /// The old plaintext file is read as a fallback and drained key by key: the first read of a key
 /// moves it under the key store, so an upgrade does not strand a pairing. A refused seal writes
 /// that key to the old file instead — the honest fallback `docs/REMOTE.md` names — so a key store
-/// failure cannot cost a pairing the person already made.
+/// failure cannot cost a pairing the person already made. Because both copies can then hold a
+/// secret, the fallback is the newer one: a seal the key store refuses retires the document it
+/// would not replace and moves every secret that document held into the fallback, so a re-pair's
+/// token is the one read back, never a sealed token it already replaced.
 pub struct SealedVault<S> {
     path: PathBuf,
     sealer: S,
@@ -101,9 +104,25 @@ impl<S: Sealer> SealedVault<S> {
     fn migrate(&self, key: &str, value: &str) {
         let mut values = self.read().unwrap_or_default();
         values.insert(key.to_owned(), value.to_owned());
-        if self.write(&values) {
+        self.write(&values);
+        // Read the fallback only now: an interrupted seal may have reset the file just read, and the
+        // key must leave this file only if that write carried it.
+        if self.read().and_then(|sealed| sealed.get(key).cloned()) == Some(value.to_owned()) {
             self.legacy.delete(key);
         }
+    }
+
+    /// A seal the key store refused is not a lost secret, but the document it refused to replace
+    /// would still be the one an older, sealed key was read from — so that document is retired and
+    /// every secret it held moves into the fallback, which is the copy this vault then reads.
+    fn fall_back(&self) -> FileVault {
+        if let Some(sealed) = self.read() {
+            for (key, value) in sealed {
+                self.legacy.set(&key, &value);
+            }
+        }
+        let _ = std::fs::remove_file(&self.path);
+        self.legacy.clone()
     }
 }
 
@@ -112,7 +131,9 @@ impl<S: Sealer> Vault for SealedVault<S> {
         if let Some(value) = self.read().and_then(|values| values.get(key).cloned()) {
             return Some(value);
         }
-        let value = self.legacy.get(key)?;
+        // A refused seal moves the rest of the document into the fallback, so the newer secret
+        // then written there is the one this reads back rather than the older sealed one.
+        let value = self.fall_back().get(key)?;
         self.migrate(key, &value);
         Some(value)
     }
@@ -124,7 +145,7 @@ impl<S: Sealer> Vault for SealedVault<S> {
             self.legacy.delete(key);
             true
         } else {
-            self.legacy.set(key, value)
+            self.fall_back().set(key, value)
         }
     }
 
@@ -471,6 +492,25 @@ mod tests {
         }
     }
 
+    /// A sealer whose seal can start refusing while its unseal keeps working, which is the state a
+    /// test needs to reach an older sealed document that the key store will not replace.
+    struct SwitchableSealer {
+        accepts_seals: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Sealer for SwitchableSealer {
+        fn seal(&self, plaintext: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+            if !self.accepts_seals.get() {
+                return None;
+            }
+            Some((b"fakeiv-12by!".to_vec(), plaintext.iter().map(|byte| byte ^ 0x5a).collect()))
+        }
+
+        fn unseal(&self, _iv: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
+            Some(ciphertext.iter().map(|byte| byte ^ 0x5a).collect())
+        }
+    }
+
     fn sealed(name: &str) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
         let fixture = Fixture::new(name);
         let path = fixture.root().join("secrets.sealed");
@@ -522,6 +562,51 @@ mod tests {
         assert!(!path.exists(), "nothing is sealed when the key store refused");
         assert_eq!(FileVault::new(&legacy).get(TOKEN_KEY).as_deref(), Some(TOKEN));
         assert_eq!(vault.get(TOKEN_KEY).as_deref(), Some(TOKEN));
+    }
+
+    /// A key store that refuses to replace an older sealed document must not leave that document
+    /// to be read over the newer secret the fallback just took: the pairing would keep opening with
+    /// the token a re-pair replaced, and the pin would look like the old one.
+    #[test]
+    fn a_fallback_secret_is_not_shadowed_by_a_sealed_copy_the_key_store_would_not_replace() {
+        let (_fixture, path, legacy) = sealed("phone-sealed-fallback-shadow");
+        let accepts_seals = std::rc::Rc::new(std::cell::Cell::new(true));
+        let vault = SealedVault::new(
+            &path,
+            SwitchableSealer {
+                accepts_seals: accepts_seals.clone(),
+            },
+            FileVault::new(&legacy),
+        );
+        assert!(vault.set(TOKEN_KEY, TOKEN));
+        assert!(vault.set(PIN_KEY, PIN));
+        assert!(path.exists(), "both secrets sealed on the first writes");
+
+        accepts_seals.set(false);
+        let renewed = "f0e1d2c3b4a5968778695a4b3c2d1e0f1f0e1d2c3b4a5968778695a4b3c2d1e0f";
+        assert!(
+            vault.set(TOKEN_KEY, renewed),
+            "a refused seal still writes the newer secret to the fallback"
+        );
+        assert_eq!(
+            vault.get(TOKEN_KEY).as_deref(),
+            Some(renewed),
+            "the fallback's newer secret is the one read back"
+        );
+        assert_eq!(
+            vault.get(PIN_KEY).as_deref(),
+            Some(PIN),
+            "the refused seal moves the other secret into the fallback rather than losing it"
+        );
+        assert!(
+            !path.exists(),
+            "the sealed copy the key store would not replace is retired, not left to shadow"
+        );
+        assert_eq!(
+            FileVault::new(&legacy).get(TOKEN_KEY).as_deref(),
+            Some(renewed),
+            "the fallback holds the newer token"
+        );
     }
 
     /// Forgetting takes the key out of both copies, so a re-pair cannot inherit the old token.

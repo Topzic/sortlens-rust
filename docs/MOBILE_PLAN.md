@@ -5646,6 +5646,30 @@ framework calls themselves (key generation, `Cipher` init, GCM) stay **unverifie
 scene can prove it. **Next:** SL-J11.8 is ticked; the sources loop's phases are done except the
 device walk that would exercise the Keystore on real hardware.
 
+**Progress (2026-12-07, the fallback copy is the newer one).** SL-J11.8's Keystore bridge shipped a
+fallback rule whose two copies could disagree. A seal the key store refuses wrote the secret to the
+`0600` file (`secrets.json`) and left the sealed document alone, while a read prefers the sealed
+document — so after the first refused seal the token read back was the older sealed one and the
+newer one sat in the file unseen. A key store that refuses seals but still opens them (a key the
+person re-created, a rebooted key chain the framework keeps) would then keep opening the phone with a
+token its re-pair had replaced, and the pin shown would be the old one. `SealedVault::fall_back` now
+retires the document it could not replace: it moves every secret that document held into the file,
+writes the newer one there, and removes the document, so the fallback is the copy this vault reads
+and the two can no longer disagree. `migrate` re-reads the document before taking a key out of the
+file, because a refused write while draining may already have moved it, and the file loses a key
+only when the sealed copy demonstrably holds it. `docs/REMOTE.md`'s Android paragraph says the same
+rule in the guide a reader trusts. Files: `apps/sortlens-mobile/src/sealed.rs`, `docs/REMOTE.md`,
+this section, `docs/ROADMAP.md`, `CHECKPOINT.md`; no string, so no catalogue row. Gates:
+`cargo fmt --all -- --check` clean, `cargo clippy -p sortlens-mobile --all-targets -- -D warnings`
+exit 0, `cargo test -p sortlens-mobile sealed` 7 passed, `cargo xtask snapshot` 5 passed; `cargo
+xtask ci` stopped at `test --workspace` on another agent's uncommitted `xtask/src/ios.rs`
+(`ios::tests::a_stopped_app_is_not_a_launch`), and `cargo xtask docs` on that loop's untracked
+`docs/SL-J12_MEDIA_PERF.md`; every other gate `ci` lists passes on its own. Fail-then-pass:
+`sealed::tests::a_fallback_secret_is_not_shadowed_by_a_sealed_copy_the_key_store_would_not_replace`
+was red against the shipped code — `assertion left == right failed: the fallback's newer secret is
+the one read back, left: Some("6f1d2c…") [the stale sealed token], right: Some("f0e1d2…")` — and
+is green after `fall_back`, with the other six `sealed` tests still green.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

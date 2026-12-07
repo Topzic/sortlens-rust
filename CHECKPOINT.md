@@ -1,5 +1,31 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-fifty-ninth) — the old file is the newer secret once the key store refuses to seal
+
+- **Slice.** SL-J11.8's Keystore bridge as shipped had a hole its own fallback rule opens: a seal
+  the key store refuses is written to the owner-only file (`secrets.json`) and leaves the sealed
+  document alone, while a read prefers the sealed document — so the token read back was the stale
+  sealed one and the newer one sat in the file unseen. `SealedVault::fall_back` now retires the
+  document it could not replace, moving every secret that document held into the file with the newer
+  one, and `migrate` re-reads the sealed copy before taking a key out of the file. `docs/REMOTE.md`
+  says the same rule.
+- **Fail-then-pass.** `sealed::tests::a_fallback_secret_is_not_shadowed_by_a_sealed_copy_the_key_store
+  _would_not_replace` was red against the shipped code — `assertion left == right failed: the
+  fallback's newer secret is the one read back, left: Some("6f1d2c…") [the stale sealed token],
+  right: Some("f0e1d2…")` — and green after; the other six `sealed` tests stayed green.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-mobile --all-targets --
+  -D warnings` exit 0; `cargo test -p sortlens-mobile sealed` 7 passed; `cargo xtask snapshot` 5
+  passed. `cargo xtask ci` ran to its `test --workspace` step and stopped there on one test of
+  another agent's uncommitted `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`,
+  102 passed, 1 failed), which is not in this commit; re-run on their own, every other step that
+  command lists passes — `layers`, `roots`, `assets`, `fonts`, `version`, `attribution`, `a11y`,
+  `templates` and `workflows` each exit 0, and the CLI gate's 5 goldens are unchanged. `cargo xtask
+  docs` fails one item, the untracked `docs/SL-J12_MEDIA_PERF.md` another agent is writing. `cargo
+  xtask layers` is green. Not run: `cargo xtask mobile` (no Android NDK here, and the framework
+  calls are what it could not prove anyway) and `cargo xtask screenshots` (nothing paints). No
+  interface string, so the six catalogues are untouched.
+- **Next.** SL-J11's phases are all ticked; the only step left is an on-device walk of the Keystore
+  on real hardware, which needs a phone and an NDK this machine does not have.
 ## 2026-12-07 (two-hundred-and-fifty-eighth) — Android seals the pairing behind the AndroidKeyStore
 
 - **Slice.** SL-J11.8's last rung, the Android Keystore bridge: the paired bearer token and the

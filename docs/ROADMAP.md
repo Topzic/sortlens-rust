@@ -4344,7 +4344,13 @@ the on-device Files/Documents round trip remains open.
       `forgetting_removes_the_key_from_both_copies`,
       `an_envelope_from_another_version_or_a_damaged_one_is_refused` and
       `the_keystore_sealer_answers_nothing_where_no_jvm_runs`. The framework calls themselves are
-      still **unverified on a device**: this machine has no NDK and no Android device.
+      still **unverified on a device**: this machine has no NDK and no Android device. **Also
+      2026-12-07:** the fallback rule — a seal the key store refuses writes the secret to the
+      owner-only file, so a later read must not prefer the sealed document it could not replace.
+      `SealedVault::fall_back` retires that document, moving every secret it held into the file
+      with the newer one, and `migrate` re-reads the sealed copy before taking a key out of the
+      file; `docs/REMOTE.md` says the same. Proven by
+      `a_fallback_secret_is_not_shadowed_by_a_sealed_copy_the_key_store_would_not_replace`.
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a
