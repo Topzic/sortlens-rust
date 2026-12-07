@@ -43554,6 +43554,23 @@ mod tests {
         }
 
         // Dismissal: the panel remembers it, the engine stops offering it, and undo brings it back.
+        // The undo is a catalog write, so the answer the panel was holding no longer describes the
+        // library and the next pass runs on the worker again. Wait for that pass instead of trusting
+        // three frames to outrun it: on a busy runner they do not, and the row the click needs is
+        // still a spinner. This is the same reason the first wait above exists.
+        if engine.suggestions_for_all_ready(&ids).is_none() {
+            engine.ask_suggestions_for_all(&ids);
+            for _ in 0..600 {
+                if engine.poll_suggestions_for_all() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(
+            engine.suggestions_for_all_ready(&ids).is_some(),
+            "the panel has the selection's answers back after the undo"
+        );
         let painted = paint_shell(&ctx, screen, &mut state, &mut engine, &mut thumbs, &mut actions);
         // Exactly `×`, not the `3×` beside the proposal: the count and the dismiss button share a glyph.
         let dismiss = exact_label_at(&painted, "×").expect("every row can be dismissed");

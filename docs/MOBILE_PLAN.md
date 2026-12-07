@@ -5369,6 +5369,32 @@ latest ROADMAP milestone rows, the README status and the stale-phrase search aga
 since SL-J11.7's merged timeline stays the owner's opt-in and SL-J11.8's remaining rung needs an Android
 host project this machine cannot build.
 
+**Progress (2026-12-07, main's red shell test waits for the panel instead of trusting the clock).** No
+SL-J11 phase advanced: CI on `main` was red at `ce2bb08` (run `47793541137`, one job reported, `ci
+(ubuntu-latest)`), and repairing that is the slice by the loop's own contract. The failing test is
+`shell::tests::the_suggestions_tab_accepts_and_dismisses_for_the_whole_selection`, which panicked at
+`crates/ui/src/shell.rs:43559` on "every row can be dismissed" with 438 of 439 tests passing. It is not a
+product defect and it is not flaky in the sense of "rerun it": the undo before the dismissal is a catalog
+write, so the answer the Suggestions panel holds no longer describes the library, the panel asks the
+worker again, and the test painted three frames and then looked for the dismiss `×` while the row was
+still a spinner. On this Mac the worker usually answers within those three frames; on CI's runner it does
+not, so the test was a race that happened to be won here. The fix is to wait the way the test already
+waits for the first pass: if the answers are not ready after the undo, ask and poll the engine (up to 600
+5 ms steps, the same budget as the first wait), assert they are ready, and only then paint and click. The
+first wait in the same test was already written this way; the second never had been.
+Fail-then-pass: reproduced deterministically by slowing the `sortlens-suggest-many` worker in
+`crates/engine/src/lib.rs` by 50 ms (a probe, removed before the commit), which produced CI's exact
+failure at the same line; with the wait, the same slowed worker passes. Under the ordinary worker, `cargo
+test -p sortlens-ui` is 439 passed, 0 failed.
+Files: `crates/ui/src/shell.rs` (the test only; no product code and no string changed, so the six
+catalogues are untouched), this section, `docs/ROADMAP.md`'s SL-J11.9 row and `CHECKPOINT.md`.
+Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings`
+(exit 0); `cargo test -p sortlens-ui` (439); `cargo xtask ci` and `cargo xtask snapshot` recorded in
+`CHECKPOINT.md` with the numbers they printed. Not run: `cargo xtask screenshots` (nothing paints) and
+`cargo xtask mobile` (no phone-facing crate changed). **Next:** SL-J11.9's remaining closing sweep — the
+late ROADMAP milestone rows, the README status paragraph and the stale-phrase search against the whole
+tree — then SL-J11.7's merged timeline whenever the owner opts in.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

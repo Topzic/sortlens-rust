@@ -13390,6 +13390,51 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
   Android intent filter and the Keystore bridge) need an Android host project this machine cannot build;
   the note above stands only until that project exists.
 
+## 2026-12-07 (two-hundred-and-fifty-second) — main's red shell test waits for the panel instead of trusting the clock
+
+- **Slice.** Not an SL-J11 phase: CI on `main` was red, which by the sources loop's contract makes
+  repairing it the slice. Run `47793541137` at `ce2bb08` failed on `ci (ubuntu-latest)` alone, on
+  `shell::tests::the_suggestions_tab_accepts_and_dismisses_for_the_whole_selection` panicking at
+  `crates/ui/src/shell.rs:43559` ("every row can be dismissed") with 438 of 439 tests passing. The cause is
+  not the product: the test's undo is a catalog write, so the Suggestions panel's held answer no longer
+  matches `catalog_revision`, the panel asks the `sortlens-suggest-many` worker again, and the test
+  painted three frames and then looked for the dismiss `×` while the row was still a spinner. The same
+  test already waits for its first pass by polling the engine; the second wait had never been written.
+  It now is: after the undo, if the answers are not ready, ask and poll for up to 600 × 5 ms, assert they
+  are ready, and only then paint and click. Everything that follows (three dismissals, one undo) is
+  unchanged.
+- **Fail-then-pass.** Reproduced deterministically, not by luck: a temporary 50 ms sleep in the worker
+  (`crates/engine/src/lib.rs`, removed before the commit; no engine file is staged) turned the test red
+  with CI's own message at CI's own line, and green with the wait under the same sleep. At the ordinary
+  speed `cargo test -p sortlens-ui` is 439 passed, 0 failed.
+- **Also landed here.** `42d0ee5` and `70b94dc` were last tick's SL-J11.8 note and checkpoint entry; they
+  reached the branch `sources/sl-j11-3-screenshot` rather than `main` because that tick ran there, and CI
+  never sees a branch. `git cherry-pick` put them on `main` as `88b3a9a` and `f038370` (the second needed
+  its rerun: the first attempt aborted on a file check and left it unapplied — no work was lost), and this
+  tick's fix rides on top; the branch is untouched.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-ui --all-targets -- -D warnings`
+  (exit 0); `cargo test -p sortlens-ui` (439 lib tests) and `cargo test -p sortlens-mobile` (202 lib tests)
+  twice each, green. `cargo xtask snapshot`: 5 passed, every published output unchanged. `cargo xtask ci`
+  exited 1 twice, and neither exit is this slice's. The first printed no failing suite and no assertion
+  failure across the workspace (1568 tests in 59 suites, `sortlens-mobile`'s discovery test among them,
+  green) and stopped on `xtask: docs: 1 problem(s)`: an untracked `docs/SL-J12_MEDIA_PERF.md` in this
+  shared tree that no README row mentions, another agent's file this tick does not stage, `fmt`, clippy
+  over the workspace, `layers`, `roots`, `assets`, `version`, `attribution` and `a11y` having passed
+  before it. The second was red only on `sortlens-mobile`'s
+  `send::tests::an_announced_desktop_becomes_a_row_that_fills_the_form` ("a later scan starts again"): its
+  own comment allows an occupied discovery port as the one honest reason it cannot run, the case ALT'ed
+  instead of returning and was read as the failure, and that failure did not come back in every serial
+  run or in two later whole-suite runs, so it is this machine's UDP port, not a code defect. The fix above
+  is not in a `ci` job on this Mac, so `main`'s green is CI's own run to prove. Not run: `cargo xtask
+  screenshots` (nothing paints) and `cargo xtask mobile` (no phone-facing crate changed).
+- **Files.** `crates/ui/src/shell.rs` (the test only), `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`,
+  `CHECKPOINT.md`. No product code and no interface string, so the six catalogues are unchanged.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11.9's remaining closing sweep (the late ROADMAP milestone rows, the README status
+  paragraph and the stale-phrase search over the whole tree); SL-J11.7's merged timeline stays the owner's
+  opt-in.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

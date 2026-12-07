@@ -4315,7 +4315,13 @@ the on-device Files/Documents round trip remains open.
     pairing link, the test and pair, `Both`, and the chip switching the shell to the computer's synced
     mirror and back to the phone. The walk's own first runs were red on its assumptions (a Settings-only
     note, and a pairing code whose ten-minute window had passed), not on the product; the 24 executable
-    steps then ran green. Its screenshots stay out of the tree.
+    steps then ran green. Its screenshots stay out of the tree. **Also 2026-12-07:** main's red shell
+    test repaired (run `47793541137` at `ce2bb08`):
+    `shell::tests::the_suggestions_tab_accepts_and_dismisses_for_the_whole_selection` raced the
+    Suggestions worker after its undo — the undo is a catalog write, the panel asks again, and the test
+    looked for the dismiss `×` after three frames while the row was still a spinner. It now waits for the
+    re-asked pass with the same poll budget as its first wait; red under a 50 ms slowed worker at CI's own
+    line, green after, and 439 of 439 `sortlens-ui` tests pass at the ordinary speed.
 
 - [x] 3d. **Fast media on the phone (SL-J12)** — make the phone's grid and viewer fast when the
   computer's originals are large camera raws, let the owner open a full image on explicit request,
