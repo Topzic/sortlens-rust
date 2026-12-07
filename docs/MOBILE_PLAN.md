@@ -5340,6 +5340,35 @@ screenshots` and `cargo xtask ci` are red here on the co-working slice's uncommi
 merged timeline behind its own opt-in, the phase list's last open item; SL-J11.8's Android rungs stay
 blocked (no NDK and no Android project in this tree).
 
+**Progress (2026-12-07, the Android token store's limit is a checked note, not a promise).** SL-J11.8's
+last open half is Android Keystore parity, and its row allows the honest note in place of it. The tree
+cannot keep the promise yet and that is the decision, not a gap nobody looked at: `apps/sortlens-mobile`
+has no Java or Kotlin layer at all (no manifest template, no JNI, and this Mac has no NDK), so the
+phone's secure store opens the iOS Keychain on iOS and its private `0600` file everywhere else, Android
+included. The note already said so in two places, which is exactly the kind of sentence a later edit
+deletes while the code stays the same. `xtask`'s `docs` gate now reads it (`android_token_store`):
+`docs/REMOTE.md` must keep saying Android keeps its token in a `0600` file beside its catalogue, and no
+document may say the token is in the Android Keystore while it is not. Whitespace and punctuation are
+folded, so a rewrapped line or a back-ticked `0600` is the same claim; a progress note that discusses
+the wording cannot stand in for the guide's own sentence.
+
+Fail-then-pass: `xtask`'s `the_android_token_store_note_cannot_be_lost_or_upgraded` was written first
+and was red against the tree with `E0425` (no `android_token_store`); with the checker it is green for
+the shipped wording, for a plan that stops recording the note, for a guide that drops it, and for a
+guide that claims the Keystore. Breaking the real guide's sentence turns `cargo xtask docs` red with
+"docs/REMOTE.md no longer says Android keeps its token in a 0600 file beside its catalogue, the limit
+SL-J11.8 records instead of Keystore parity", and restoring it turns that complaint off.
+
+Files: `xtask/src/main.rs`, this section, `docs/ROADMAP.md` and `CHECKPOINT.md`. Gates: `cargo fmt --all`
+clean; `cargo clippy -p xtask --all-targets -- -D warnings` (exit 0); `cargo test -p xtask` (97 passed);
+`cargo xtask docs` is green for this change and reports exactly one pre-existing problem that is not
+this slice's — an untracked `docs/SL-J12_MEDIA_PERF.md` in the shared tree that no README row mentions.
+Not run: `cargo xtask screenshots` (nothing paints) and the Android half of `cargo xtask mobile` (no NDK
+here). No new interface string, so the six catalogues are unchanged. Next: SL-J11.9's closing sweep (the
+latest ROADMAP milestone rows, the README status and the stale-phrase search against the whole tree),
+since SL-J11.7's merged timeline stays the owner's opt-in and SL-J11.8's remaining rung needs an Android
+host project this machine cannot build.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

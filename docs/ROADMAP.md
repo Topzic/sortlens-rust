@@ -4287,7 +4287,15 @@ the on-device Files/Documents round trip remains open.
       line, and a link too large for a symbol keeps its line rather than half a picture. Proven by
       `crates/remote`'s `a_pairing_link_becomes_a_qr_a_camera_can_locate` and the server's
       `a_terminal_start_paints_the_pairing_link_as_a_qr`. Landed 2026-12-06.
-    - [ ] Still open in this row: Android's intent filter and Android Keystore parity.
+    - [x] The token store's honest note, the half this row allows in place of Keystore parity:
+      `apps/sortlens-mobile` has no Java or Kotlin layer, so the secure store opens the iOS Keychain
+      on iOS and its private `0600` file everywhere else, Android included. `cargo xtask docs` now
+      fails when `docs/REMOTE.md` stops saying that or when any document claims the token is in the
+      Android Keystore, proven by `xtask`'s
+      `the_android_token_store_note_cannot_be_lost_or_upgraded`. Landed 2026-12-07. The Keystore
+      bridge itself waits on an Android host project.
+    - [ ] Still open in this row: Android's intent filter and Android's Keystore bridge (the note
+      above stands only until that host project exists).
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a

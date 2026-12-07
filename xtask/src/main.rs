@@ -1289,6 +1289,8 @@ fn docs() -> Result<(), String> {
     // only while the retired sentence stays out and the sentence that replaced it stays in.
     let mobile_plan = fs::read_to_string("docs/MOBILE_PLAN.md").map_err(|error| format!("docs/MOBILE_PLAN.md: {error}"))?;
     problems.extend(retired_library_claims(&mobile_plan, &architecture));
+    // SL-J11.8's honest note for the token store: the guide states the limit and the plan records it.
+    problems.extend(android_token_store(&remote, std::slice::from_ref(&mobile_plan)));
 
     // Every crate and app in the workspace is named in the layer diagram.
     for entry in fs::read_dir("crates").map_err(|error| format!("crates: {error}"))? {
@@ -1375,6 +1377,50 @@ fn retired_library_claims(plan: &str, architecture: &str) -> Vec<String> {
         problems.push(
             "docs/ARCHITECTURE.md still says the phone uses no network at run time, which the paired mirror makes untrue".to_string(),
         );
+    }
+    problems
+}
+
+/// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
+///
+/// Android has no Java or Kotlin layer in this tree, so it keeps the paired bearer token in a
+/// private file beside its catalogue, and the row allows that in place of the Keystore only while
+/// the limit is stated. `docs/REMOTE.md` has to keep saying it, so a person reading the guide
+/// knows what the phone holds; and the guide may not say the token is kept in the Keystore, because
+/// that sentence would be false until the bridge lands. Reading the plan's note too keeps every
+/// guide that predates M8 honest. The phrases are folded the same way as `retired_library_claims`.
+fn android_token_store(guide: &str, documents: &[String]) -> Vec<String> {
+    // A rewrapped line and a quoted word are the same claim, so the text is folded to letters,
+    // digits and single spaces before a phrase is looked for.
+    let fold = |text: &str| {
+        let spaced = text
+            .to_lowercase()
+            .chars()
+            .map(|character| if character.is_ascii_alphanumeric() { character } else { ' ' })
+            .collect::<String>();
+        spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let claims = "keeps its token in a 0600 file";
+    let mut problems = Vec::new();
+    let kept = fold(guide).contains(claims);
+    // A sentence that says where the token is *not* kept names the Keystore to refuse it, so only a
+    // claim that it is kept there counts as the upgrade this build has not made.
+    let upgraded = fold(guide).contains("token is in the android keystore");
+    if !kept {
+        problems.push(format!(
+            "docs/REMOTE.md no longer says Android {claims} beside its catalogue, the limit SL-J11.8 records instead of Keystore parity"
+        ));
+    }
+    if kept && upgraded {
+        problems.push(
+            "docs/REMOTE.md says the token is kept rather than in the Android Keystore, which no bridge in this tree does".to_string(),
+        );
+    }
+    let said = documents.iter().any(|text| fold(text).contains(claims));
+    if !said {
+        problems.push(format!(
+            "docs/MOBILE_PLAN.md no longer records that Android {claims} rather than the Keystore (SL-J11.8)"
+        ));
     }
     problems
 }
@@ -1618,6 +1664,38 @@ mod tests {
         let missing = retired_library_claims("- `apps/sortlens-mobile/src/lib.rs` nothing about sources", "- Phones.");
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("reads either library"), "{missing:?}");
+    }
+
+    /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
+    ///
+    /// Android has no Java or Kotlin layer in this tree, so it keeps the paired bearer token in a
+    /// private file beside its catalogue, and the row allows that in place of the Keystore only while
+    /// the limit is stated. `docs/REMOTE.md` has to keep saying it, so a person reading the guide
+    /// knows what the phone holds; and the guide may not say the token is kept in the Keystore, because
+    /// that sentence would be false until the bridge lands. Both halves are facts a later edit can
+    /// quietly undo, so they are checked, not left to prose discipline.
+    #[test]
+    fn the_android_token_store_note_cannot_be_lost_or_upgraded() {
+        let guide = "Android keeps its token in a 0600 file beside its catalogue, rather than in the Android Keystore.";
+        let plan = "a plan note that records Android keeps its token in a 0600 file beside the catalogue.";
+        let documents = [plan.to_owned()];
+        assert!(
+            android_token_store(guide, &documents).is_empty(),
+            "the shipped wording passes: {:?}",
+            android_token_store(guide, &documents)
+        );
+
+        let missing = android_token_store(guide, &[]);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].contains("docs/MOBILE_PLAN.md"), "{missing:?}");
+
+        let guide_without_limit = android_token_store("the guide says nothing about the token store", &documents);
+        assert_eq!(guide_without_limit.len(), 1, "{guide_without_limit:?}");
+        assert!(guide_without_limit[0].contains("docs/REMOTE.md"), "{guide_without_limit:?}");
+
+        let upgraded = android_token_store("Android keeps its token in the Android Keystore.", &documents);
+        assert_eq!(upgraded.len(), 1, "{upgraded:?}");
+        assert!(upgraded[0].contains("Keystore"), "{upgraded:?}");
     }
 
     #[test]
