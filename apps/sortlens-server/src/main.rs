@@ -25,7 +25,27 @@ use sortlens_remote::tokens::{Permissions, TokenStore};
 use std::io::IsTerminal;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long an idle keep-alive socket waits for the next request before the server closes it
+/// (SL-J12 S4).
+const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(30);
+
+/// Minimum connection worker count so four concurrent phone thumbnail sockets plus API, preview,
+/// upload, and `/health` never starve each other even on small dual-core machines.
+const MIN_WORKERS: usize = 8;
+
+/// Worker pool size: `max(MIN_WORKERS, cores - 1)` so media decodes scale with cores while keeping
+/// enough concurrent keep-alive slots for an active phone.
+fn worker_pool_size() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2)
+        .saturating_sub(1)
+        .max(MIN_WORKERS)
+}
 
 const USAGE: &str = "\
 sortlens-server --library DIR [options]
@@ -187,10 +207,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
         max_upload,
         pairing_file: None,
     };
-    let mut server = Server::new(engine, token_store, gate, config);
+    let server = Arc::new(Server::new(engine, token_store, gate, config));
 
     let tls_identity = if exposure.tls {
-        Some(identity::load_or_create(&library)?)
+        Some(Arc::new(identity::load_or_create(&library)?))
     } else {
         None
     };
@@ -214,7 +234,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         return Err("--announce needs --bind lan: a loopback start's beacon would name a port the phone cannot reach".into());
     }
     let _announcement = if announce {
-        let beacon = Beacon::new(&name, port, tls_identity.as_ref().map(sortlens_remote::tls::Identity::pin))
+        let beacon = Beacon::new(&name, port, tls_identity.as_deref().map(sortlens_remote::tls::Identity::pin))
             .map_err(|error| format!("--name cannot be announced: {error}"))?;
         let announcer = Announcer::spawn(beacon, DISCOVERY_PORT, std::time::Duration::from_secs(1))
             .map_err(|error| format!("could not announce on UDP: {error}"))?;
@@ -240,6 +260,55 @@ fn run(args: Vec<String>) -> Result<(), String> {
     use std::io::Write;
     let _ = std::io::stdout().flush();
 
+    let workers = worker_pool_size();
+    let busy = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel::<TcpStream>();
+    let rx = Arc::new(Mutex::new(rx));
+    for slot in 0..workers {
+        let rx_w = Arc::clone(&rx);
+        let server_w = Arc::clone(&server);
+        let tls_w = tls_identity.clone();
+        let busy_w = Arc::clone(&busy);
+        let _ = std::thread::Builder::new().name(format!("sortlens-http-{slot}")).spawn(move || {
+            loop {
+                let stream = {
+                    let guard = rx_w.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.recv()
+                };
+                let Ok(stream) = stream else { return };
+                let _guard = BusyGuard::enter(&busy_w);
+                serve(stream, &server_w, tls_w.as_deref(), &busy_w, workers);
+            }
+        });
+    }
+
+    // Background maintenance: collects completed scans, refreshes immutable `PhotoRows`, triggers
+    // idle grid pre-warming, and rotates expired pairing codes even while keep-alive connections
+    // stay open.
+    {
+        let server_p = Arc::clone(&server);
+        let fp_p = fingerprint.clone();
+        let _ = std::thread::Builder::new().name("sortlens-pump".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = server_p.pump_once();
+                if server_p.pairing_expired(unix_now())
+                    && let Ok(entropy) = sortlens_remote::pairing::os_entropy()
+                {
+                    let fresh = sortlens_remote::pairing::generate_code(&entropy);
+                    server_p.rotate_pairing(fresh, unix_now());
+                    println!("pairing {}", server_p.pairing_code());
+                    if let Some(link) = pairing_link(exposure, port, fp_p.as_deref(), &server_p.pairing_code()) {
+                        for line in pairing_lines(&link, std::io::stdout().is_terminal()) {
+                            println!("{line}");
+                        }
+                    }
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        });
+    }
+
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -248,26 +317,26 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 continue;
             }
         };
-        serve(stream, &mut server, tls_identity.as_ref());
-        // The engine owns the scan worker; between connections is where its finished work is
-        // collected, so a phone's rescan actually lands while the process serves and pre-warms
-        // grid derivatives once idle.
-        server.pump();
-        // The pairing code keeps its ten minutes even while nothing is connected.
-        if server.pairing_expired(unix_now()) {
-            let entropy = sortlens_remote::pairing::os_entropy().map_err(|error| error.to_string())?;
-            let fresh = sortlens_remote::pairing::generate_code(&entropy);
-            server.rotate_pairing(fresh, unix_now());
-            println!("pairing {}", server.pairing_code());
-            if let Some(link) = pairing_link(exposure, port, fingerprint.as_deref(), &server.pairing_code()) {
-                for line in pairing_lines(&link, std::io::stdout().is_terminal()) {
-                    println!("{line}");
-                }
-            }
-            let _ = std::io::stdout().flush();
+        if tx.send(stream).is_err() {
+            break;
         }
     }
     Ok(())
+}
+
+struct BusyGuard<'a>(&'a AtomicUsize);
+
+impl<'a> BusyGuard<'a> {
+    fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// How far a start exposes the library: which address it binds and whether the wire is the
@@ -375,9 +444,12 @@ fn lan_address() -> Option<String> {
     }
 }
 
-/// Answer one accepted connection, over TLS when the server was started with it, then let the
-/// other end know the answer ended cleanly. A failed handshake never reaches the HTTP parser.
-fn serve(stream: TcpStream, server: &mut Server, tls: Option<&sortlens_remote::tls::Identity>) {
+/// Answer one accepted connection, keeping it open across HTTP/1.1 requests until the client
+/// closes, asks for `Connection: close`, goes idle past [`KEEP_ALIVE_IDLE`], or the worker pool
+/// is saturated (SL-J12 S4). A failed TLS handshake never reaches the HTTP parser.
+fn serve(stream: TcpStream, server: &Server, tls: Option<&sortlens_remote::tls::Identity>, busy: &AtomicUsize, workers: usize) {
+    let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
+    let _ = stream.set_write_timeout(Some(KEEP_ALIVE_IDLE));
     match tls {
         Some(identity) => match identity.accept(stream) {
             Ok(mut stream) => {
@@ -387,7 +459,7 @@ fn serve(stream: TcpStream, server: &mut Server, tls: Option<&sortlens_remote::t
                     eprintln!("a TLS handshake failed: {error}");
                     return;
                 }
-                answer(&mut stream, server);
+                answer(&mut stream, server, busy, workers);
                 stream.conn.send_close_notify();
                 let _ = std::io::Write::flush(&mut stream);
             }
@@ -395,25 +467,41 @@ fn serve(stream: TcpStream, server: &mut Server, tls: Option<&sortlens_remote::t
         },
         None => {
             let mut stream = stream;
-            answer(&mut stream, server);
+            answer(&mut stream, server, busy, workers);
         }
     }
 }
 
-/// Parse one request and write its answer, over whichever stream carried it.
-fn answer<S: std::io::Read + std::io::Write>(stream: &mut S, server: &mut Server) {
-    let request = http::read_request(stream, server.max_upload);
-    let response = match request {
-        Ok(request) => server.handle(&request, unix_now()),
-        Err(http::ReadError::Bad(reason)) => http::Response::json(400, json!({ "ok": false, "error": reason })),
-        Err(http::ReadError::TooLarge) => http::Response::json(413, json!({ "ok": false, "error": "the head or body is past the limit" })),
-        Err(http::ReadError::Closed) => return,
-        Err(http::ReadError::Io(error)) => {
-            eprintln!("a socket failed: {error}");
-            return;
+/// Serve consecutive HTTP/1.1 requests on one stream until closed, idle timeout, or error.
+fn answer<S: std::io::Read + std::io::Write>(stream: &mut S, server: &Server, busy: &AtomicUsize, workers: usize) {
+    loop {
+        match http::read_request(stream, server.max_upload) {
+            Ok(request) => {
+                // Shed keep-alive if every worker slot is currently occupied so an idle socket
+                // cannot starve new arrivals in the accept queue.
+                let keep_alive = request.keep_alive() && busy.load(Ordering::Acquire) < workers;
+                let response = server.handle(&request, unix_now());
+                if response.write_to_keep_alive(stream, keep_alive).is_err() || !keep_alive {
+                    return;
+                }
+            }
+            Err(http::ReadError::Bad(reason)) => {
+                let response = http::Response::json(400, json!({ "ok": false, "error": reason }));
+                let _ = response.write_to_keep_alive(stream, false);
+                return;
+            }
+            Err(http::ReadError::TooLarge) => {
+                let response = http::Response::json(413, json!({ "ok": false, "error": "the head or body is past the limit" }));
+                let _ = response.write_to_keep_alive(stream, false);
+                return;
+            }
+            Err(http::ReadError::Closed) => return,
+            Err(http::ReadError::Io(error)) => {
+                eprintln!("a socket failed: {error}");
+                return;
+            }
         }
-    };
-    let _ = response.write_to(stream);
+    }
 }
 
 fn server_is_empty(server: &Server) -> bool {

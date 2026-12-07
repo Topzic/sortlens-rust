@@ -9,9 +9,10 @@ use sortlens_remote::allowlist;
 use sortlens_remote::pairing::{PairError, PairingGate};
 use sortlens_remote::tokens::{Permission, Permissions, TokenStore};
 use sortlens_thumbs::derived::{self, DerivativeCache};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The smallest edge a thumbnail request may ask for. Below it a browser is upscaling a
 /// few pixels over a grid cell, which the client can do itself from a bigger answer.
@@ -20,10 +21,44 @@ const THUMB_MIN_EDGE: u32 = 16;
 /// on `/original`.
 const THUMB_MAX_EDGE: u32 = derived::Tier::Full.edge();
 
-/// The whole server: one engine, one token store, one pairing gate, and one derivative cache.
+/// Immutable projection of one catalog photograph used by read-only media routes (`/thumb`,
+/// `/original`) so media workers never need to lock `&mut Engine` (SL-J12 S4).
+#[derive(Debug, Clone)]
+pub struct PhotoRow {
+    pub root: PathBuf,
+    pub rel: String,
+    pub key: u64,
+    #[allow(dead_code)]
+    pub size: u64,
+}
+
+/// Immutable catalog projection swapped atomically after scans or catalog mutations.
+pub type PhotoRows = Arc<HashMap<PhotoId, PhotoRow>>;
+
+fn snapshot_rows(engine: &Engine) -> PhotoRows {
+    let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, usize::MAX);
+    let mut map = HashMap::with_capacity(page.photos.len());
+    for photo in page.photos {
+        map.insert(
+            photo.id,
+            PhotoRow {
+                root: PathBuf::from(&photo.root),
+                rel: photo.rel,
+                key: photo.key,
+                size: photo.size,
+            },
+        );
+    }
+    Arc::new(map)
+}
+
+/// The whole server: one engine behind a mutex for writes/queries, an immutable [`PhotoRows`]
+/// snapshot for lock-free media reads, a token store, a pairing gate, and one derivative cache.
 pub struct Server {
-    engine: Engine,
-    tokens: TokenStore,
+    engine: Mutex<Engine>,
+    rows: RwLock<PhotoRows>,
+    scanning: AtomicBool,
+    tokens: RwLock<TokenStore>,
     gate: Mutex<PairingGate>,
     derivatives: DerivativeCache,
     prewarm: derived::Prewarmer,
@@ -55,10 +90,14 @@ pub struct ServerConfig {
 impl Server {
     /// Assemble from the parts `main` parsed.
     pub fn new(engine: Engine, tokens: TokenStore, gate: PairingGate, config: ServerConfig) -> Self {
+        let rows = snapshot_rows(&engine);
+        let scanning = AtomicBool::new(engine.scan_progress().is_some());
         let prewarm = derived::Prewarmer::spawn(config.derivatives.clone(), derived::PrewarmConfig::default());
         Self {
-            engine,
-            tokens,
+            engine: Mutex::new(engine),
+            rows: RwLock::new(rows),
+            scanning,
+            tokens: RwLock::new(tokens),
             gate: Mutex::new(gate),
             derivatives: config.derivatives,
             prewarm,
@@ -76,53 +115,60 @@ impl Server {
         self.prewarm.pause_for_activity();
     }
 
-    /// Drive the engine's finished background work and trigger grid-tier pre-warming after a
-    /// completed scan whenever the library is idle.
-    pub fn pump(&mut self) {
-        let mut scan_completed = false;
+    /// Run one non-blocking poll of the engine's scan worker: refreshes [`PhotoRows`] and triggers
+    /// grid-tier pre-warming if a scan finished and the library is idle, without sleeping while
+    /// holding the engine lock.
+    pub fn pump_once(&self) -> bool {
+        let (scan_completed, scanning, prewarm_items) = {
+            let mut engine = self.engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut completed = false;
+            while let Some(finished) = engine.poll() {
+                if !finished.cancelled {
+                    completed = true;
+                }
+            }
+            let scanning = engine.scan_progress().is_some();
+            self.scanning.store(scanning, Ordering::Relaxed);
+            if completed {
+                let fresh = snapshot_rows(&engine);
+                if let Ok(mut guard) = self.rows.write() {
+                    *guard = fresh;
+                }
+            }
+            let items = if completed && !scanning && !engine.jobs().iter().any(|job| job.status.is_running()) {
+                Some(collect_prewarm_items(&engine))
+            } else {
+                None
+            };
+            (completed, scanning, items)
+        };
+        if scanning {
+            self.prewarm.pause_for_activity();
+        } else if let Some(items) = prewarm_items {
+            self.prewarm.enqueue_after_scan(items);
+        } else if scan_completed {
+            self.prewarm.pause_for_activity();
+        }
+        scanning
+    }
+
+    /// Drive the engine's finished background work until quiet and trigger grid-tier pre-warming
+    /// after a completed scan whenever the library is idle.
+    #[allow(dead_code)]
+    pub fn pump(&self) {
         let mut quiet = 0u32;
         while quiet < 20 {
-            if let Some(finished) = self.engine.poll() {
-                if !finished.cancelled {
-                    scan_completed = true;
-                }
-                quiet = 0;
-                continue;
-            }
-            if self.engine.scan_progress().is_some() {
-                self.prewarm.pause_for_activity();
+            if self.pump_once() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
+                quiet = 0;
                 continue;
             }
             quiet += 1;
         }
-        if scan_completed {
-            self.enqueue_prewarm_if_idle();
-        }
     }
 
-    fn library_is_idle(&self) -> bool {
-        self.engine.scan_progress().is_none() && !self.engine.jobs().iter().any(|job| job.status.is_running())
-    }
-
-    fn enqueue_prewarm_if_idle(&self) {
-        if !self.library_is_idle() {
-            self.prewarm.pause_for_activity();
-            return;
-        }
-        let page = self
-            .engine
-            .page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Newest, 0, usize::MAX);
-        let items = page
-            .photos
-            .into_iter()
-            .filter(|photo| !photo.missing)
-            .map(|photo| derived::PrewarmItem {
-                key: photo.key,
-                path: PathBuf::from(&photo.root).join(&photo.rel),
-            })
-            .collect();
-        self.prewarm.enqueue_after_scan(items);
+    fn rows_snapshot(&self) -> PhotoRows {
+        Arc::clone(&self.rows.read().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// How many thumbnail derivatives this server instance has decoded and encoded on cache misses.
@@ -133,9 +179,11 @@ impl Server {
     }
 
     /// A fresh pairing code, printed and persisted.
-    pub fn rotate_pairing(&mut self, code: String, now_unix: u64) {
-        let gate = self.gate.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
-        gate.rotate(code, now_unix);
+    pub fn rotate_pairing(&self, code: String, now_unix: u64) {
+        {
+            let mut gate = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            gate.rotate(code, now_unix);
+        }
         self.write_pairing_file();
     }
 
@@ -167,17 +215,18 @@ impl Server {
     /// How many devices are paired.
     #[must_use]
     pub fn paired_devices(&self) -> usize {
-        self.tokens.len()
+        self.tokens.read().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }
 
-    /// The engine, for tests inspecting catalog rows directly.
+    /// Look up one photo's immutable row in tests.
     #[cfg(test)]
-    pub fn engine_mut(&mut self) -> &mut Engine {
-        &mut self.engine
+    #[must_use]
+    pub fn photo_row(&self, id: PhotoId) -> Option<PhotoRow> {
+        self.rows_snapshot().get(&id).cloned()
     }
 
-    /// Serve one request.
-    pub fn handle(&mut self, request: &Request, now_unix: u64) -> Response {
+    /// Serve one request concurrently across workers.
+    pub fn handle(&self, request: &Request, now_unix: u64) -> Response {
         let user_activity = request.path != "/health";
         if user_activity {
             self.prewarm.begin_activity();
@@ -189,7 +238,7 @@ impl Server {
         response
     }
 
-    fn route(&mut self, request: &Request, now_unix: u64) -> Response {
+    fn route(&self, request: &Request, now_unix: u64) -> Response {
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/health") => self.health(),
             ("POST", "/pair") => self.pair(request, now_unix),
@@ -208,15 +257,15 @@ impl Server {
         }
     }
 
-    fn health(&mut self) -> Response {
-        let scanning = self.engine.scan_progress().is_some();
+    fn health(&self) -> Response {
+        let scanning = self.scanning.load(Ordering::Relaxed);
         Response::json(
             200,
             json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "scanning": scanning }),
         )
     }
 
-    fn pair(&mut self, request: &Request, now_unix: u64) -> Response {
+    fn pair(&self, request: &Request, now_unix: u64) -> Response {
         let args: Value = match serde_json::from_slice(&request.body) {
             Ok(args) => args,
             Err(error) => return bad_request(format!("the body is not a JSON object: {error}")),
@@ -256,7 +305,11 @@ impl Server {
         // The token draws 256 bits from the operating system's CSPRNG; the code itself is
         // only a human carrier and is never part of the token.
         let token = sortlens_remote::pairing::generate_token(&entropy);
-        match self.tokens.issue_for_install(token.clone(), device, install, self.grants, now_unix) {
+        let issued = {
+            let mut tokens = self.tokens.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tokens.issue_for_install(token.clone(), device, install, self.grants, now_unix)
+        };
+        match issued {
             Ok(issued) => Response::json(
                 200,
                 json!({
@@ -274,25 +327,32 @@ impl Server {
     /// exactly that row. The bearer names the row; there is no device list here and no field that
     /// could name another token. An unknown token is refused the same way the API refuses it, so
     /// the route cannot be used to ask which tokens exist.
-    fn revoke(&mut self, request: &Request) -> Response {
+    fn revoke(&self, request: &Request) -> Response {
         let Some(token) = request.bearer() else {
             return Response::json(401, json!({ "ok": false, "error": "no bearer token; pair first" }));
         };
-        match self.tokens.revoke(token) {
+        let revoked = {
+            let mut tokens = self.tokens.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            tokens.revoke(token)
+        };
+        match revoked {
             Ok(true) => Response::json(200, json!({ "ok": true, "revoked": true })),
             Ok(false) => Response::json(401, json!({ "ok": false, "error": "unknown token" })),
             Err(error) => Response::json(500, json!({ "ok": false, "error": error.to_string() })),
         }
     }
 
-    fn api(&mut self, request: &Request) -> Response {
+    fn api(&self, request: &Request) -> Response {
         let Some(token) = request.bearer() else {
             return Response::json(401, json!({ "ok": false, "error": "no bearer token; pair first" }));
         };
-        let Some(device) = self.tokens.find(token) else {
-            return Response::json(401, json!({ "ok": false, "error": "unknown token" }));
+        let device = {
+            let tokens = self.tokens.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(device) = tokens.find(token) else {
+                return Response::json(401, json!({ "ok": false, "error": "unknown token" }));
+            };
+            device.clone()
         };
-        let device = device.clone();
         let args: Value = match serde_json::from_slice(&request.body) {
             Ok(args) => args,
             Err(error) => return bad_request(format!("the body is not a JSON object: {error}")),
@@ -325,7 +385,19 @@ impl Server {
             }
         }
         println!("remote {} {} ({})", device.device, method, permission.id());
-        match self.engine.run(method, &params) {
+        let outcome = {
+            let mut engine = self.engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let outcome = engine.run(method, &params);
+            self.scanning.store(engine.scan_progress().is_some(), Ordering::Relaxed);
+            if outcome.is_ok() && may_mutate_rows(method) {
+                let fresh = snapshot_rows(&engine);
+                if let Ok(mut guard) = self.rows.write() {
+                    *guard = fresh;
+                }
+            }
+            outcome
+        };
+        match outcome {
             Ok(result) => Response::json(200, json!({ "ok": true, "result": result })),
             Err(error) => {
                 let status = match &error {
@@ -338,7 +410,7 @@ impl Server {
         }
     }
 
-    fn upload(&mut self, request: &Request) -> Response {
+    fn upload(&self, request: &Request) -> Response {
         let device = match self.authorise(request, Permission::Upload) {
             Ok(device) => device,
             Err(response) => return response,
@@ -355,27 +427,27 @@ impl Server {
             body: &request.body,
             max_upload: self.max_upload,
         };
-        let outcome = upload::ingest(&self.album.clone(), &chunk);
+        let outcome = upload::ingest(&self.album, &chunk);
         println!("remote {} upload {} -> {}", device.device, id, outcome.status);
         Response::json(outcome.status, outcome.body)
     }
 
-    fn upload_status(&mut self, request: &Request, id: &str) -> Response {
+    fn upload_status(&self, request: &Request, id: &str) -> Response {
         if let Err(response) = self.authorise(request, Permission::Upload) {
             return response;
         }
-        let outcome = upload::status(&self.album.clone(), id);
+        let outcome = upload::status(&self.album, id);
         Response::json(outcome.status, outcome.body)
     }
 
     /// One photograph's thumbnail derivative: `GET /thumb/<photo-id>/<edge>` under the paired
     /// token's `read` scope.
     ///
-    /// Maps `edge` (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`) to the smallest quantised [`derived::Tier`]
-    /// that covers it without upscaling past the source image, negotiates lossy WebP (when
-    /// `Accept` includes `image/webp`) or JPEG fallback, checks `If-None-Match` for `304 Not
-    /// Modified`, and caches the encoded bytes on disk keyed by `(photo.key, tier, format)`.
-    fn thumb(&mut self, request: &Request, rest: &str) -> Response {
+    /// Reads the immutable [`PhotoRows`] snapshot without touching the engine mutex, maps `edge`
+    /// (`THUMB_MIN_EDGE..=THUMB_MAX_EDGE`) to the smallest quantised [`derived::Tier`] that covers
+    /// it, negotiates lossy WebP or JPEG fallback, checks `If-None-Match` for `304 Not Modified`,
+    /// and caches the encoded bytes keyed by `(photo.key, tier, format)`.
+    fn thumb(&self, request: &Request, rest: &str) -> Response {
         let device = match self.authorise(request, Permission::Read) {
             Ok(device) => device,
             Err(response) => return response,
@@ -384,7 +456,8 @@ impl Server {
             Ok(target) => target,
             Err(response) => return response,
         };
-        let Some(photo) = self.engine.photo(id) else {
+        let rows = self.rows_snapshot();
+        let Some(photo) = rows.get(&id) else {
             return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
         };
         let tier = derived::tier_for(edge);
@@ -404,7 +477,7 @@ impl Server {
             return Response::not_modified(headers);
         }
 
-        let path = std::path::Path::new(&photo.root).join(&photo.rel);
+        let path = photo.root.join(&photo.rel);
         if std::fs::metadata(&path).is_err() {
             return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
         }
@@ -448,12 +521,9 @@ impl Server {
     }
 
     /// One photograph's own file as the bytes the catalog holds: `GET /original/<photo-id>`
-    /// under the paired token's `read` scope. A thumbnail stops at the detail tier; a copy
-    /// between sources (SL-J11.7) needs the file itself, so this route sends it untouched and
-    /// names its type from the row's own extension. The body is read into memory, which is this
-    /// transport's shape: one file per request, no second protocol. A photo the catalog does not
-    /// hold, or a file that no longer reads, is the same 404 a thumbnail read gives.
-    fn original(&mut self, request: &Request, rest: &str) -> Response {
+    /// under the paired token's `read` scope. Reads the immutable [`PhotoRows`] snapshot without
+    /// locking the engine mutex.
+    fn original(&self, request: &Request, rest: &str) -> Response {
         let device = match self.authorise(request, Permission::Read) {
             Ok(device) => device,
             Err(response) => return response,
@@ -462,10 +532,11 @@ impl Server {
             return Response::json(400, json!({ "ok": false, "error": "the path is /original/<photo-id>" }));
         };
         let id = PhotoId(id_value);
-        let Some(photo) = self.engine.photo(id) else {
+        let rows = self.rows_snapshot();
+        let Some(photo) = rows.get(&id) else {
             return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
         };
-        let path = std::path::Path::new(&photo.root).join(&photo.rel);
+        let path = photo.root.join(&photo.rel);
         let Ok(bytes) = std::fs::read(&path) else {
             return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
         };
@@ -474,11 +545,12 @@ impl Server {
     }
 
     /// The device behind a bearer token with `permission` granted, or the reply to send.
-    fn authorise(&mut self, request: &Request, permission: Permission) -> Result<sortlens_remote::tokens::DeviceToken, Response> {
+    fn authorise(&self, request: &Request, permission: Permission) -> Result<sortlens_remote::tokens::DeviceToken, Response> {
         let Some(token) = request.bearer() else {
             return Err(Response::json(401, json!({ "ok": false, "error": "no bearer token; pair first" })));
         };
-        let Some(device) = self.tokens.find(token) else {
+        let tokens = self.tokens.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(device) = tokens.find(token) else {
             return Err(Response::json(401, json!({ "ok": false, "error": "unknown token" })));
         };
         if !device.permissions.covers(permission) {
@@ -489,6 +561,25 @@ impl Server {
         }
         Ok(device.clone())
     }
+}
+
+fn collect_prewarm_items(engine: &Engine) -> Vec<derived::PrewarmItem> {
+    let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Newest, 0, usize::MAX);
+    page.photos
+        .into_iter()
+        .filter(|photo| !photo.missing)
+        .map(|photo| derived::PrewarmItem {
+            key: photo.key,
+            path: PathBuf::from(&photo.root).join(&photo.rel),
+        })
+        .collect()
+}
+
+fn may_mutate_rows(method: &str) -> bool {
+    matches!(
+        method,
+        "library.addFolder" | "library.removeRoot" | "library.rescan" | "photo.delete" | "cull.apply" | "cull.restore"
+    )
 }
 
 /// The media type a catalogued file's extension names, for the original route. The row keeps
@@ -576,13 +667,14 @@ mod tests {
 
     #[test]
     fn thumb_encodes_counter_stays_at_one_on_cache_hit_and_304() {
-        let (_fixture, mut server, token) = test_server("api-thumb-counter");
-        let photo = server.engine_mut().photo(PhotoId(1)).expect("photo 1");
+        let (_fixture, server, token) = test_server("api-thumb-counter");
+        let photo = server.photo_row(PhotoId(1)).expect("photo 1");
         let expected_etag = derived::etag(photo.key, derived::Tier::Grid, derived::EncodedFormat::WebP);
 
         let req = Request {
             method: "GET".to_string(),
             path: "/thumb/1/320".to_string(),
+            http10: false,
             headers: vec![
                 ("authorization".to_string(), format!("Bearer {token}")),
                 ("accept".to_string(), "image/webp".to_string()),
@@ -601,6 +693,7 @@ mod tests {
         let cond = Request {
             method: "GET".to_string(),
             path: "/thumb/1/320".to_string(),
+            http10: false,
             headers: vec![
                 ("authorization".to_string(), format!("Bearer {token}")),
                 ("accept".to_string(), "image/webp".to_string()),

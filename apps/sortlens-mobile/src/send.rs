@@ -40,14 +40,6 @@ fn link_wire(addr: String, pin: Option<Pin>) -> Result<Wire, String> {
     Wire::new(addr, pin).map_err(|error| error.to_string())
 }
 
-/// The same wire, armed with a cooperative [`Abort`] handle so a cancelled thumbnail closes its
-/// socket without waiting for the response body (SL-J12 S3).
-fn link_wire_abortable(addr: String, pin: Option<Pin>, abort: Abort) -> Result<Wire, String> {
-    Wire::new(addr, pin)
-        .map(|wire| wire.with_abort(abort))
-        .map_err(|error| error.to_string())
-}
-
 /// Seconds since the Unix epoch, for a cache's stamp. A clock that cannot name the epoch reads
 /// zero, which the page cache treats as "no stamp" rather than as a date in 1970.
 fn unix_now() -> u64 {
@@ -213,7 +205,17 @@ impl ThumbnailStats {
 }
 
 /// Fetches raw image bytes for `(id, edge)` while honouring cooperative cancellation via `Abort`.
+#[cfg(test)]
 pub(crate) type ThumbFetch = Arc<dyn Fn(PhotoId, u32, &Abort) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// Per-worker thumbnail client: one instance lives on each pipeline worker thread and reuses its
+/// underlying keep-alive socket across consecutive thumbnails (SL-J12 S4).
+trait ThumbWorkerClient: Send {
+    fn thumbnail(&mut self, id: PhotoId, edge: u32, abort: &Abort) -> Result<Vec<u8>, String>;
+}
+
+/// Factory creating one [`ThumbWorkerClient`] per worker thread when the pipeline spawns.
+type ThumbClientFactory = Arc<dyn Fn() -> Box<dyn ThumbWorkerClient> + Send + Sync>;
 
 /// Decodes raw image bytes into a bounded RGBA thumbnail off the UI thread.
 pub(crate) type ThumbDecode = Arc<dyn Fn(&[u8], u32) -> Result<sortlens_thumbs::Thumbnail, String> + Send + Sync>;
@@ -286,7 +288,7 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    fn spawn(fetch: ThumbFetch, decode: ThumbDecode) -> Self {
+    fn spawn(make_client: ThumbClientFactory, decode: ThumbDecode) -> Self {
         let shared = Arc::new(PipelineShared {
             state: Mutex::new(QueueState::default()),
             wake: Condvar::new(),
@@ -294,11 +296,11 @@ impl Pipeline {
         let mut workers = Vec::with_capacity(THUMB_IN_FLIGHT);
         for slot in 0..THUMB_IN_FLIGHT {
             let shared_w = Arc::clone(&shared);
-            let fetch_w = Arc::clone(&fetch);
+            let factory_w = Arc::clone(&make_client);
             let decode_w = Arc::clone(&decode);
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("sortlens-thumb-{slot}"))
-                .spawn(move || pipeline_worker(shared_w, fetch_w, decode_w))
+                .spawn(move || pipeline_worker(shared_w, factory_w, decode_w))
             {
                 workers.push(handle);
             }
@@ -452,7 +454,8 @@ fn worst_queued_index(queued: &[QueuedJob]) -> Option<usize> {
     queued.iter().enumerate().max_by_key(|(_, job)| job.rank).map(|(idx, _)| idx)
 }
 
-fn pipeline_worker(shared: Arc<PipelineShared>, fetch: ThumbFetch, decode: ThumbDecode) {
+fn pipeline_worker(shared: Arc<PipelineShared>, make_client: ThumbClientFactory, decode: ThumbDecode) {
+    let mut client = make_client();
     loop {
         let (job_key, id, edge, abort) = {
             let mut state = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -480,7 +483,7 @@ fn pipeline_worker(shared: Arc<PipelineShared>, fetch: ThumbFetch, decode: Thumb
             }
         };
 
-        let outcome = run_thumbnail_job(&fetch, &decode, id, edge, &abort);
+        let outcome = run_thumbnail_job(client.as_mut(), &decode, id, edge, &abort);
 
         let mut state = shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let was_cancelled = state.in_flight.remove(&job_key).is_none_or(|entry| entry.cancelled);
@@ -490,11 +493,11 @@ fn pipeline_worker(shared: Arc<PipelineShared>, fetch: ThumbFetch, decode: Thumb
     }
 }
 
-fn run_thumbnail_job(fetch: &ThumbFetch, decode: &ThumbDecode, id: PhotoId, edge: u32, abort: &Abort) -> ThumbOutcome {
+fn run_thumbnail_job(client: &mut dyn ThumbWorkerClient, decode: &ThumbDecode, id: PhotoId, edge: u32, abort: &Abort) -> ThumbOutcome {
     if abort.is_tripped() {
         return ThumbOutcome::Cancelled;
     }
-    let bytes = match fetch(id, edge, abort) {
+    let bytes = match client.thumbnail(id, edge, abort) {
         Ok(_) if abort.is_tripped() => return ThumbOutcome::Cancelled,
         Ok(bytes) => bytes,
         Err(_) if abort.is_tripped() => return ThumbOutcome::Cancelled,
@@ -508,13 +511,55 @@ fn run_thumbnail_job(fetch: &ThumbFetch, decode: &ThumbDecode, id: PhotoId, edge
     }
 }
 
-fn default_thumb_fetch(addr: String, pin: Option<Pin>, token: String) -> ThumbFetch {
-    Arc::new(move |id, edge, abort| {
-        let wire = link_wire_abortable(addr.clone(), pin, abort.clone())?;
-        Client::paired(token.clone(), wire)
-            .thumbnail(id, edge)
-            .map_err(|error| error.to_string())
+/// Production per-worker client holding one persistent [`Client<Wire>`] whose underlying TCP or
+/// TLS socket stays open across thumbnails (SL-J12 S4).
+struct WireThumbClient {
+    addr: String,
+    pin: Option<Pin>,
+    token: String,
+    client: Option<Client<Wire>>,
+}
+
+impl ThumbWorkerClient for WireThumbClient {
+    fn thumbnail(&mut self, id: PhotoId, edge: u32, abort: &Abort) -> Result<Vec<u8>, String> {
+        if self.client.is_none() {
+            let wire = link_wire(self.addr.clone(), self.pin)?;
+            self.client = Some(Client::paired(self.token.clone(), wire));
+        }
+        let client = self
+            .client
+            .as_mut()
+            .ok_or_else(|| "the thumbnail client could not start".to_string())?;
+        client.transport_mut().set_abort(Some(abort.clone()));
+        let answer = client.thumbnail(id, edge).map_err(|error| error.to_string());
+        client.transport_mut().set_abort(None);
+        if abort.is_tripped() {
+            // An aborted request closed the socket; drop it so the worker opens a clean one next.
+            self.client = None;
+        }
+        answer
+    }
+}
+
+fn default_thumb_clients(addr: String, pin: Option<Pin>, token: String) -> ThumbClientFactory {
+    Arc::new(move || {
+        Box::new(WireThumbClient {
+            addr: addr.clone(),
+            pin,
+            token: token.clone(),
+            client: None,
+        })
     })
+}
+
+#[cfg(test)]
+struct ClosureThumbClient(ThumbFetch);
+
+#[cfg(test)]
+impl ThumbWorkerClient for ClosureThumbClient {
+    fn thumbnail(&mut self, id: PhotoId, edge: u32, abort: &Abort) -> Result<Vec<u8>, String> {
+        (self.0)(id, edge, abort)
+    }
 }
 
 fn default_thumb_decode() -> ThumbDecode {
@@ -1667,17 +1712,17 @@ impl DesktopLink {
             let addr = format!("{host}:{port}", host = self.host, port = self.port);
             let pin = self.pin;
             #[cfg(test)]
-            let fetch = self
-                .thumb_fetch_override
-                .clone()
-                .unwrap_or_else(|| default_thumb_fetch(addr, pin, token));
+            let clients: ThumbClientFactory = match self.thumb_fetch_override.clone() {
+                Some(fetch) => Arc::new(move || Box::new(ClosureThumbClient(Arc::clone(&fetch)))),
+                None => default_thumb_clients(addr, pin, token),
+            };
             #[cfg(not(test))]
-            let fetch = default_thumb_fetch(addr, pin, token);
+            let clients = default_thumb_clients(addr, pin, token);
             #[cfg(test)]
             let decode = self.thumb_decode_override.clone().unwrap_or_else(default_thumb_decode);
             #[cfg(not(test))]
             let decode = default_thumb_decode();
-            self.pipeline = Some(Pipeline::spawn(fetch, decode));
+            self.pipeline = Some(Pipeline::spawn(clients, decode));
         }
         self.pipeline.as_ref()
     }
@@ -5756,5 +5801,74 @@ mod tests {
             "painting on the UI thread did not re-decode"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wire_thumb_worker_client_reuses_its_connection_across_thumbnails() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_s = Arc::clone(&accepts);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            accepts_s.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let payloads: [&[u8]; 3] = [
+                b"RIFF\x0c\x00\x00\x00WEBPVP8 1",
+                b"RIFF\x0c\x00\x00\x00WEBPVP8 2",
+                b"RIFF\x0c\x00\x00\x00WEBPVP8 3",
+            ];
+            for body in payloads {
+                let mut req = Vec::new();
+                let mut buf = [0_u8; 256];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).expect("read request");
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).expect("write head");
+                stream.write_all(body).expect("write body");
+                stream.flush().expect("flush");
+            }
+        });
+
+        let mut worker = WireThumbClient {
+            addr,
+            pin: None,
+            token: "tok".to_owned(),
+            client: None,
+        };
+        let abort = Abort::new();
+        assert_eq!(
+            worker.thumbnail(PhotoId(1), 256, &abort).expect("1st"),
+            b"RIFF\x0c\x00\x00\x00WEBPVP8 1"
+        );
+        assert_eq!(
+            worker.thumbnail(PhotoId(2), 256, &abort).expect("2nd"),
+            b"RIFF\x0c\x00\x00\x00WEBPVP8 2"
+        );
+        assert_eq!(
+            worker.thumbnail(PhotoId(3), 256, &abort).expect("3rd"),
+            b"RIFF\x0c\x00\x00\x00WEBPVP8 3"
+        );
+        assert_eq!(
+            worker.client.as_ref().map(|c| c.transport().connect_count()),
+            Some(1),
+            "one pipeline worker reused one TCP socket across three thumbnails"
+        );
+        drop(worker);
+        server.join().expect("server exits cleanly");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
     }
 }

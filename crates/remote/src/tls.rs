@@ -19,7 +19,7 @@
 use std::fmt;
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -133,12 +133,22 @@ impl Identity {
     }
 }
 
-/// The device's transport: a TCP connection whose server must present the pinned certificate.
+struct PooledTls {
+    stream: Box<StreamOwned<ClientConnection, TcpStream>>,
+    last_used: Instant,
+}
+
+/// The device's transport: a persistent keep-alive TLS 1.3 connection whose server must present
+/// the pinned certificate, with an idle timeout and a single reconnect on a clean server EOF
+/// (SL-J12 S4).
 pub struct TlsTransport {
     addr: String,
     pin: Pin,
     timeout: Duration,
+    idle_timeout: Duration,
     abort: Option<client::Abort>,
+    pooled: Option<PooledTls>,
+    connects: u64,
 }
 
 impl TlsTransport {
@@ -148,7 +158,10 @@ impl TlsTransport {
             addr: addr.into(),
             pin,
             timeout: Duration::from_secs(15),
+            idle_timeout: client::IDLE_TIMEOUT,
             abort: None,
+            pooled: None,
+            connects: 0,
         }
     }
 
@@ -159,6 +172,13 @@ impl TlsTransport {
         self
     }
 
+    /// Override how long an idle pooled TLS session stays open before reconnecting fresh.
+    #[must_use]
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
+    }
+
     /// Attach a cooperative abort handle so a cancelled request closes its socket immediately.
     #[must_use]
     pub fn with_abort(mut self, abort: client::Abort) -> Self {
@@ -166,15 +186,81 @@ impl TlsTransport {
         self
     }
 
+    /// Update or clear the cooperative abort handle on a persistent TLS transport without dropping
+    /// its pooled session.
+    pub fn set_abort(&mut self, abort: Option<client::Abort>) {
+        self.abort = abort;
+    }
+
+    /// How many TLS handshakes this transport has initiated (for reuse diagnostics and tests).
+    #[must_use]
+    pub fn connect_count(&self) -> u64 {
+        self.connects
+    }
+
     /// The pin this transport will accept, for a settings field that shows it back.
     #[must_use]
     pub fn pin(&self) -> Pin {
         self.pin
     }
+
+    fn take_live_pooled(&mut self) -> Option<Box<StreamOwned<ClientConnection, TcpStream>>> {
+        let pooled = self.pooled.take()?;
+        if pooled.last_used.elapsed() >= self.idle_timeout {
+            return None;
+        }
+        if !client::socket_still_open(&pooled.stream.sock) {
+            return None;
+        }
+        Some(pooled.stream)
+    }
+
+    fn exchange_on(
+        &mut self,
+        mut stream: Box<StreamOwned<ClientConnection, TcpStream>>,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<Response, client::ExchangeError> {
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream.sock)
+        {
+            return Err(client::ExchangeError::Connection("cancelled".to_string()));
+        }
+        let outcome = client::exchange_keep_alive(stream.as_mut(), method, path, headers, body);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        match outcome {
+            Ok(reply) => {
+                if reply.keep_alive && !self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+                    self.pooled = Some(PooledTls {
+                        stream,
+                        last_used: Instant::now(),
+                    });
+                }
+                Ok(reply.response)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Transport for TlsTransport {
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError> {
+        if self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+            return Err(ClientError::Connection("cancelled".to_string()));
+        }
+        if let Some(stream) = self.take_live_pooled() {
+            match self.exchange_on(stream, method, path, headers, body) {
+                Ok(response) => return Ok(response),
+                Err(client::ExchangeError::IdleClosed(_)) if !self.abort.as_ref().is_some_and(client::Abort::is_tripped) => {
+                    // Clean EOF/close_notify on a reused idle session: reconnect once below.
+                }
+                Err(error) => return Err(ClientError::Connection(error.into_message())),
+            }
+        }
         if self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
             return Err(ClientError::Connection("cancelled".to_string()));
         }
@@ -188,30 +274,25 @@ impl Transport for TlsTransport {
         // here, every address it carries is tried, and the certificate that answers must
         // still be the pinned one — the name never authorises anything.
         let stream = client::connect(&self.addr, self.timeout)?;
-        if let Some(abort) = &self.abort
-            && !abort.attach(&stream)
-        {
-            return Err(ClientError::Connection("cancelled".to_string()));
-        }
+        self.connects += 1;
         stream
             .set_read_timeout(Some(self.timeout))
             .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
-        let mut stream = StreamOwned::new(connection, stream);
-        let outcome = client::exchange(&mut stream, method, path, headers, body);
-        if let Some(abort) = &self.abort {
-            abort.clear();
-        }
-        match outcome {
-            Err(ClientError::Connection(reason)) => match seen.lock().ok().and_then(|slot| *slot) {
-                Some(seen) => Err(ClientError::Identity {
-                    pinned: self.pin.to_string(),
-                    seen: seen.to_string(),
-                    reason,
-                }),
-                None => Err(ClientError::Connection(reason)),
-            },
-            answer => answer,
+        let stream = Box::new(StreamOwned::new(connection, stream));
+        match self.exchange_on(stream, method, path, headers, body) {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                let reason = error.into_message();
+                match seen.lock().ok().and_then(|slot| *slot) {
+                    Some(seen) => Err(ClientError::Identity {
+                        pinned: self.pin.to_string(),
+                        seen: seen.to_string(),
+                        reason,
+                    }),
+                    None => Err(ClientError::Connection(reason)),
+                }
+            }
         }
     }
 }

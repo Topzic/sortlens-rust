@@ -594,7 +594,10 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
 fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<WireReply, String> {
     let mut stream = TcpStream::connect(addr).map_err(|error| format!("connect {addr}: {error}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }

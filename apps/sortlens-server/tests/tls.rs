@@ -286,3 +286,24 @@ fn the_identity_is_its_own_directory() {
         "one certificate and one key, nothing else"
     );
 }
+
+/// A paired TLS client reuses its handshake across consecutive requests to the server
+/// (SL-J12 S4).
+#[test]
+fn a_tls_client_reuses_its_handshake_across_requests() {
+    let library = Library::build("tls-keep-alive");
+    let server = Server::spawn(&library);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("the pairing succeeds over TLS");
+    let before = device.transport().connect_count();
+    assert_eq!(before, 1, "pairing opened one TLS connection");
+    let _health = device.health().expect("health answers over the same TLS session");
+    let _thumb = device
+        .thumbnail(sortlens_core::PhotoId(1), 256)
+        .expect("thumbnail answers over the same TLS session");
+    assert_eq!(
+        device.transport().connect_count(),
+        1,
+        "pair + health + thumbnail reused a single TLS handshake"
+    );
+}

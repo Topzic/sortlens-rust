@@ -156,7 +156,10 @@ impl Client {
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("a read timeout is set");
-        let mut request = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -218,7 +221,10 @@ fn chunk_request(client: &Client, headers: Vec<(String, String)>, body: &[u8], c
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout is set");
-    let mut request = format!("POST /upload HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
+    let mut request = format!(
+        "POST /upload HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
     for (name, value) in header_refs {
         request.push_str(&format!("{name}: {value}\r\n"));
     }

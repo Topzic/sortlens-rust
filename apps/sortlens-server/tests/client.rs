@@ -624,7 +624,7 @@ fn count_files_with_ext(dir: &std::path::Path, ext: &str) -> usize {
 fn raw_thumb(addr: &str, token: &str, id: u64, edge: u32, extra_headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
     use std::io::{Read as _, Write as _};
     use std::net::TcpStream;
-    let mut req = format!("GET /thumb/{id}/{edge} HTTP/1.1\r\nHost: sortlens\r\nAuthorization: Bearer {token}\r\n");
+    let mut req = format!("GET /thumb/{id}/{edge} HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n");
     for (name, value) in extra_headers {
         req.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -677,7 +677,10 @@ fn a_paired_device_reads_an_originals_bytes_over_the_wire() {
         let token = device.token().expect("the device is paired").to_string();
         let mut stream = TcpStream::connect(&server.addr).expect("the server is listening");
         stream
-            .write_all(format!("GET /original/1 HTTP/1.1\r\nHost: sortlens\r\nAuthorization: Bearer {token}\r\n\r\n").as_bytes())
+            .write_all(
+                format!("GET /original/1 HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n")
+                    .as_bytes(),
+            )
             .expect("the request is written");
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).expect("the server answers");
@@ -810,7 +813,7 @@ fn raw_upload(addr: &str, token: &str, name: &str, id: &str, sha: Option<&str>, 
     use std::io::{Read as _, Write as _};
     use std::net::TcpStream;
     let mut head = format!(
-        "POST /upload HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n\
+        "POST /upload HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\nContent-Length: {}\r\n\
          Authorization: Bearer {token}\r\nX-Filename: {name}\r\nX-Upload-Id: {id}\r\n",
         body.len()
     );
@@ -857,4 +860,162 @@ impl Transport for DropAfter {
         self.0 -= 1;
         self.1.request(method, path, headers, body)
     }
+}
+
+/// Read exactly one Content-Length-framed HTTP/1.1 response from an open keep-alive stream without
+/// reading past the end of the response body.
+fn read_framed_response(stream: &mut impl std::io::Read) -> (u16, String, Vec<u8>) {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let n = stream.read(&mut byte).expect("read response head");
+        assert!(n > 0, "stream stayed open for the full response head");
+        head.push(byte[0]);
+    }
+    let head_text = String::from_utf8_lossy(&head[..head.len() - 4]).into_owned();
+    let status: u16 = head_text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("status line");
+    let len = header_value(&head_text, "content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    if status != 304 && len > 0 {
+        stream.read_exact(&mut body).expect("read exact content-length body");
+    }
+    (status, head_text, body)
+}
+
+/// Two HTTP/1.1 requests sent on one TCP stream are both answered without opening a second
+/// connection, and a TLS client also serves two requests over a single TLS handshake (SL-J12 S4).
+#[test]
+fn a_second_request_on_the_same_connection_is_answered_without_a_new_handshake() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+
+    let library = Library::build("client-keep-alive");
+    let server = Server::spawn(&library, &["--code", "424242"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    // Part 1: two requests on a single raw TCP stream, followed by an explicit Connection: close.
+    let mut stream = TcpStream::connect(&server.addr).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: sortlens\r\n\r\n")
+        .expect("write req 1");
+    stream.flush().expect("flush req 1");
+    let (s1, h1, b1) = read_framed_response(&mut stream);
+    assert_eq!(s1, 200, "first request succeeds: {h1}");
+    assert_eq!(
+        header_value(&h1, "connection").as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("keep-alive"),
+        "server keeps HTTP/1.1 connection alive: {h1}"
+    );
+    assert!(String::from_utf8_lossy(&b1).contains("\"ok\":true"));
+
+    let req2 = format!("GET /thumb/1/320 HTTP/1.1\r\nHost: sortlens\r\nAuthorization: Bearer {token}\r\nAccept: image/webp\r\n\r\n");
+    stream.write_all(req2.as_bytes()).expect("write req 2 on same stream");
+    stream.flush().expect("flush req 2");
+    let (s2, h2, b2) = read_framed_response(&mut stream);
+    assert_eq!(s2, 200, "second request on the exact same stream succeeds: {h2}");
+    assert_eq!(
+        header_value(&h2, "connection").as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("keep-alive"),
+        "server still keeps connection alive: {h2}"
+    );
+    assert!(b2.starts_with(b"RIFF") && b2.get(8..12) == Some(b"WEBP".as_slice()));
+
+    // Connection: close is still honoured and closes the stream cleanly.
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: sortlens\r\nConnection: close\r\n\r\n")
+        .expect("write closing req");
+    stream.flush().expect("flush closing req");
+    let (s3, h3, _) = read_framed_response(&mut stream);
+    assert_eq!(s3, 200);
+    assert_eq!(
+        header_value(&h3, "connection").as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("close"),
+        "Connection: close is honoured: {h3}"
+    );
+    let mut eof = [0u8; 1];
+    assert_eq!(stream.read(&mut eof).expect("eof"), 0, "server closed the stream");
+
+    // Part 2: Client<TcpTransport> reuses its single socket across both calls.
+    let mut pooled = Client::paired(token, TcpTransport::new(&server.addr));
+    let _ = pooled.health().expect("health 1");
+    let _ = pooled.thumbnail(sortlens_core::PhotoId(1), 320).expect("thumb 1");
+    let _ = pooled.thumbnail(sortlens_core::PhotoId(2), 320).expect("thumb 2");
+    assert_eq!(
+        pooled.transport().connect_count(),
+        1,
+        "three requests used one keep-alive connection"
+    );
+}
+
+/// A slow cold thumbnail decode on one connection must not block `/health` on another connection
+/// (SL-J12 S4: immutable `PhotoRows` + multi-worker server pool).
+#[test]
+fn a_slow_thumbnail_does_not_delay_health() {
+    let fixture = Fixture::new("client-concurrent-health");
+    // Large detailed still (6000x4000 JPEG) whose cold 2048 px decode+encode takes
+    // hundreds of milliseconds even in optimised test builds.
+    fixture.large_still("Photos/large.jpg");
+    let library_dir = fixture.root().join("library");
+    let photos = fixture.root().join("Photos");
+    let album = fixture.root().join("inbox");
+    {
+        let mut engine = Engine::open(&library_dir).expect("open");
+        engine
+            .run("library.addFolder", &json!({ "path": photos.to_string_lossy() }))
+            .expect("scan");
+        while engine.poll().is_some() || engine.scan_progress().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        engine.close().expect("close");
+    }
+    let library = Library {
+        _fixture: fixture,
+        library: library_dir,
+        album,
+    };
+    let server = Server::spawn(&library, &["--code", "515151"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let addr_slow = server.addr.clone();
+    let token_slow = token.clone();
+    let slow_started = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let slow_started_worker = std::sync::Arc::clone(&slow_started);
+    let slow = std::thread::spawn(move || {
+        let mut client = Client::paired(token_slow, TcpTransport::new(addr_slow));
+        slow_started_worker.wait();
+        let t0 = std::time::Instant::now();
+        let bytes = client.thumbnail(sortlens_core::PhotoId(1), 2048).expect("cold 2048 thumb");
+        (t0, std::time::Instant::now(), bytes.len())
+    });
+
+    slow_started.wait();
+    // Give the slow request a moment to reach the server and begin decoding the 6000x4000 JPEG.
+    std::thread::sleep(Duration::from_millis(15));
+    let mut fast_client = server.device();
+    let health_start = std::time::Instant::now();
+    let health = fast_client.health().expect("health answers concurrently");
+    let health_done = std::time::Instant::now();
+    assert_eq!(health["ok"], true);
+
+    let (_thumb_start, thumb_done, thumb_len) = slow.join().expect("slow worker finishes");
+    assert!(thumb_len > 1024, "real decoded WebP returned");
+    assert!(
+        health_done < thumb_done,
+        "health ({:?}) must finish before the slow cold 2048 decode completes (delta {:?})",
+        health_done.duration_since(health_start),
+        thumb_done.saturating_duration_since(health_done)
+    );
 }

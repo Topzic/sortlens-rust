@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::fmt;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::tls::TlsTransport;
 
@@ -513,11 +513,27 @@ impl Abort {
     }
 }
 
-/// The native transport: a blocking TCP connection per request, over `std::net` only.
+/// How long an idle pooled socket stays open before the client drops it and connects fresh
+/// (SL-J12 S4).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum HTTP response header size accepted from the server.
+const MAX_RESPONSE_HEAD: usize = 64 * 1024;
+
+struct PooledTcp {
+    stream: TcpStream,
+    last_used: Instant,
+}
+
+/// The native transport: a persistent HTTP/1.1 keep-alive TCP connection over `std::net` only,
+/// with an idle timeout and a single automatic reconnect on a clean server EOF (SL-J12 S4).
 pub struct TcpTransport {
     addr: String,
     timeout: Duration,
+    idle_timeout: Duration,
     abort: Option<Abort>,
+    pooled: Option<PooledTcp>,
+    connects: u64,
 }
 
 impl TcpTransport {
@@ -526,8 +542,18 @@ impl TcpTransport {
         Self {
             addr: addr.into(),
             timeout: Duration::from_secs(15),
+            idle_timeout: IDLE_TIMEOUT,
             abort: None,
+            pooled: None,
+            connects: 0,
         }
+    }
+
+    /// Override how long an idle pooled connection is kept before reconnecting fresh.
+    #[must_use]
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
     }
 
     /// Attach a cooperative abort handle so a cancelled request closes its socket immediately.
@@ -536,6 +562,60 @@ impl TcpTransport {
         self.abort = Some(abort);
         self
     }
+
+    /// Replace or clear the cooperative abort handle on a persistent transport without dropping
+    /// its pooled socket.
+    pub fn set_abort(&mut self, abort: Option<Abort>) {
+        self.abort = abort;
+    }
+
+    /// How many TCP connections this transport has opened (for keep-alive reuse diagnostics/tests).
+    #[must_use]
+    pub fn connect_count(&self) -> u64 {
+        self.connects
+    }
+
+    fn take_live_pooled(&mut self) -> Option<TcpStream> {
+        let pooled = self.pooled.take()?;
+        if pooled.last_used.elapsed() >= self.idle_timeout {
+            return None;
+        }
+        if !socket_still_open(&pooled.stream) {
+            return None;
+        }
+        Some(pooled.stream)
+    }
+
+    fn exchange_on(
+        &mut self,
+        mut stream: TcpStream,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<Response, ExchangeError> {
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream)
+        {
+            return Err(ExchangeError::Connection("cancelled".to_string()));
+        }
+        let outcome = exchange_keep_alive(&mut stream, method, path, headers, body);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        match outcome {
+            Ok(reply) => {
+                if reply.keep_alive && !self.abort.as_ref().is_some_and(Abort::is_tripped) {
+                    self.pooled = Some(PooledTcp {
+                        stream,
+                        last_used: Instant::now(),
+                    });
+                }
+                Ok(reply.response)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Transport for TcpTransport {
@@ -543,20 +623,26 @@ impl Transport for TcpTransport {
         if self.abort.as_ref().is_some_and(Abort::is_tripped) {
             return Err(ClientError::Connection("cancelled".to_string()));
         }
-        let mut stream = connect(&self.addr, self.timeout)?;
-        if let Some(abort) = &self.abort
-            && !abort.attach(&stream)
-        {
+        if let Some(stream) = self.take_live_pooled() {
+            match self.exchange_on(stream, method, path, headers, body) {
+                Ok(response) => return Ok(response),
+                Err(ExchangeError::IdleClosed(_)) if !self.abort.as_ref().is_some_and(Abort::is_tripped) => {
+                    // Clean EOF/reset on a reused idle connection: fall through to one reconnect.
+                }
+                Err(error) => return Err(ClientError::Connection(error.into_message())),
+            }
+        }
+        if self.abort.as_ref().is_some_and(Abort::is_tripped) {
             return Err(ClientError::Connection("cancelled".to_string()));
         }
+        let stream = connect(&self.addr, self.timeout)?;
+        self.connects += 1;
         stream
             .set_read_timeout(Some(self.timeout))
+            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
             .map_err(|error| ClientError::Connection(error.to_string()))?;
-        let answer = exchange(&mut stream, method, path, headers, body);
-        if let Some(abort) = &self.abort {
-            abort.clear();
-        }
-        answer
+        self.exchange_on(stream, method, path, headers, body)
+            .map_err(|error| ClientError::Connection(error.into_message()))
     }
 }
 
@@ -597,6 +683,24 @@ impl Wire {
             Self::Pinned(inner) => Self::Pinned(inner.with_abort(abort)),
         }
     }
+
+    /// Update or clear the cooperative abort handle on a persistent wire without dropping its
+    /// pooled connection.
+    pub fn set_abort(&mut self, abort: Option<Abort>) {
+        match self {
+            Self::Plain(inner) => inner.set_abort(abort),
+            Self::Pinned(inner) => inner.set_abort(abort),
+        }
+    }
+
+    /// How many underlying connections this wire has established.
+    #[must_use]
+    pub fn connect_count(&self) -> u64 {
+        match self {
+            Self::Plain(inner) => inner.connect_count(),
+            Self::Pinned(inner) => inner.connect_count(),
+        }
+    }
 }
 
 impl Transport for Wire {
@@ -608,39 +712,198 @@ impl Transport for Wire {
     }
 }
 
-/// Send one fully built request and read one answer over any stream — the plain socket above,
-/// or the authenticated TLS stream `tls` hands it. One implementation, so the two cannot drift.
-pub(crate) fn exchange<S: std::io::Read + std::io::Write>(
+/// One framed HTTP/1.1 response and whether the server left the socket open for reuse.
+pub(crate) struct HttpReply {
+    pub(crate) response: Response,
+    pub(crate) keep_alive: bool,
+}
+
+/// Failure from one HTTP/1.1 request/response exchange on an open stream.
+pub(crate) enum ExchangeError {
+    /// Clean EOF or connection reset before any response byte arrived: safe to reconnect once on
+    /// a reused idle socket.
+    IdleClosed(String),
+    /// Protocol or transport error that should surface directly.
+    Connection(String),
+}
+
+impl ExchangeError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::IdleClosed(reason) | Self::Connection(reason) => reason,
+        }
+    }
+}
+
+/// Probe whether an idle pooled TCP socket is still open (no EOF, error, or unexpected unread
+/// bytes such as a TLS `close_notify` alert).
+pub(crate) fn socket_still_open(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    let alive = matches!(
+        stream.peek(&mut byte),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    );
+    if stream.set_nonblocking(false).is_err() {
+        return false;
+    }
+    alive
+}
+
+fn is_idle_close_io(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
+fn has_connection_token(value: &str, token: &str) -> bool {
+    value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token))
+}
+
+/// Send one fully built HTTP/1.1 request and read exactly one framed response over any stream —
+/// the plain socket above, or the authenticated TLS stream `tls` hands it. Leaves the stream
+/// aligned on the next response boundary when `keep_alive` is true.
+pub(crate) fn exchange_keep_alive<S: std::io::Read + std::io::Write>(
     stream: &mut S,
     method: &str,
     path: &str,
     headers: &[(String, String)],
     body: &[u8],
-) -> Result<Response, ClientError> {
+) -> Result<HttpReply, ExchangeError> {
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    stream
+    if let Err(error) = stream
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body))
         .and_then(|()| stream.flush())
-        .map_err(|error| ClientError::Connection(error.to_string()))?;
-    let mut raw = Vec::new();
-    std::io::Read::read_to_end(stream, &mut raw).map_err(|error| ClientError::Connection(error.to_string()))?;
-    split_response(&raw).ok_or_else(|| ClientError::Connection("the answer had no header terminator".into()))
+    {
+        return if is_idle_close_io(error.kind()) {
+            Err(ExchangeError::IdleClosed(error.to_string()))
+        } else {
+            Err(ExchangeError::Connection(error.to_string()))
+        };
+    }
+
+    let raw_head = read_response_head(stream)?;
+    let parsed = parse_response_head(&raw_head)?;
+    let (body, keep_alive) = read_response_body(stream, &parsed)?;
+    Ok(HttpReply {
+        response: Response {
+            status: parsed.status,
+            body,
+        },
+        keep_alive,
+    })
 }
 
-/// Split a raw response into status and body, on the header terminator.
-fn split_response(raw: &[u8]) -> Option<Response> {
-    let head_end = raw.windows(4).position(|window| window == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
-    let status: u16 = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
-    Some(Response {
+struct ResponseHead {
+    status: u16,
+    content_length: Option<usize>,
+    keep_alive: bool,
+}
+
+fn read_response_head<S: std::io::Read>(stream: &mut S) -> Result<Vec<u8>, ExchangeError> {
+    let mut head = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    loop {
+        if head.len() >= MAX_RESPONSE_HEAD {
+            return Err(ExchangeError::Connection("the response head is past the limit".into()));
+        }
+        match stream.read(&mut byte) {
+            Ok(0) if head.is_empty() => {
+                return Err(ExchangeError::IdleClosed("the server closed an idle connection".into()));
+            }
+            Ok(0) => {
+                return Err(ExchangeError::Connection("the answer had no header terminator".into()));
+            }
+            Ok(_) => {
+                head.push(byte[0]);
+                if head.len() >= 4 && &head[head.len() - 4..] == b"\r\n\r\n" {
+                    return Ok(head);
+                }
+            }
+            Err(error) if head.is_empty() && is_idle_close_io(error.kind()) => {
+                return Err(ExchangeError::IdleClosed(error.to_string()));
+            }
+            Err(error) => return Err(ExchangeError::Connection(error.to_string())),
+        }
+    }
+}
+
+fn parse_response_head(raw_head: &[u8]) -> Result<ResponseHead, ExchangeError> {
+    let text = String::from_utf8_lossy(&raw_head[..raw_head.len().saturating_sub(4)]);
+    let mut lines = text.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| ExchangeError::Connection("missing HTTP status line".into()))?;
+    let mut parts = status_line.split_whitespace();
+    let version = parts
+        .next()
+        .ok_or_else(|| ExchangeError::Connection("missing HTTP version".into()))?;
+    let status: u16 = parts
+        .next()
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| ExchangeError::Connection("invalid HTTP status code".into()))?;
+
+    let mut content_length = None;
+    let mut saw_close = false;
+    let mut saw_keep_alive = false;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.parse::<usize>().ok();
+            } else if name.eq_ignore_ascii_case("connection") {
+                if has_connection_token(value, "close") {
+                    saw_close = true;
+                }
+                if has_connection_token(value, "keep-alive") {
+                    saw_keep_alive = true;
+                }
+            }
+        }
+    }
+    let http10 = version.eq_ignore_ascii_case("HTTP/1.0");
+    let keep_alive = if saw_close {
+        false
+    } else if http10 {
+        saw_keep_alive
+    } else {
+        true
+    };
+    Ok(ResponseHead {
         status,
-        body: raw[head_end + 4..].to_vec(),
+        content_length,
+        keep_alive,
     })
+}
+
+fn read_response_body<S: std::io::Read>(stream: &mut S, head: &ResponseHead) -> Result<(Vec<u8>, bool), ExchangeError> {
+    if head.status == 304 || head.status == 204 || (100..200).contains(&head.status) {
+        return Ok((Vec::new(), head.keep_alive));
+    }
+    if let Some(len) = head.content_length {
+        let mut body = vec![0u8; len];
+        stream
+            .read_exact(&mut body)
+            .map_err(|error| ExchangeError::Connection(error.to_string()))?;
+        return Ok((body, head.keep_alive));
+    }
+    let mut body = Vec::new();
+    stream
+        .read_to_end(&mut body)
+        .map_err(|error| ExchangeError::Connection(error.to_string()))?;
+    Ok((body, false))
 }
 
 /// A photograph the device wants in the host's album.
@@ -760,6 +1023,17 @@ impl<T: Transport> Client<T> {
     /// The device name the server recorded for this client.
     pub fn device(&self) -> Option<&str> {
         self.device.as_deref()
+    }
+
+    /// Borrow the underlying transport (for connection reuse metrics or abort configuration).
+    #[must_use]
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// Mutably borrow the underlying transport (e.g. to arm a cooperative abort handle per request).
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
     }
 
     /// The connection test: `GET /health` takes no token, by design (SL-J07).
@@ -2510,5 +2784,112 @@ mod tests {
             error.to_string().contains("404") && error.to_string().contains("no such photo"),
             "{error}"
         );
+    }
+
+    /// A client with a keep-alive transport reuses a single TCP connection across consecutive
+    /// thumbnail fetches rather than opening a fresh socket per cell (SL-J12 S4).
+    #[test]
+    fn the_client_reuses_its_socket_for_the_next_thumbnail() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_server = Arc::clone(&accepts);
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept single keep-alive socket");
+            accepts_server.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            for n in 1..=4_u8 {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("read req") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let mut body = b"RIFF\x10\x00\x00\x00WEBP".to_vec();
+                body.push(n);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).expect("write head");
+                stream.write_all(&body).expect("write body");
+                stream.flush().expect("flush");
+            }
+        });
+
+        let mut client = Client::paired("tok-reuse", TcpTransport::new(addr));
+        for n in 1..=4_u64 {
+            let bytes = client.thumbnail(sortlens_core::PhotoId(n), 320).expect("thumb succeeds");
+            assert_eq!(bytes.last().copied(), Some(n as u8));
+        }
+        assert_eq!(client.transport().connect_count(), 1, "one TCP connect served all four thumbnails");
+        drop(client);
+        server.join().expect("server finishes");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1, "the server accepted exactly one socket");
+    }
+
+    /// When the server closes an idle keep-alive socket between requests, the client reconnects
+    /// once transparently and succeeds on the retry without surfacing a transient EOF (SL-J12 S4).
+    #[test]
+    fn a_closed_idle_connection_reconnects_once_and_succeeds() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_server = Arc::clone(&accepts);
+
+        let server = std::thread::spawn(move || {
+            for round in 1..=2_u8 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                accepts_server.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("read req") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let mut body = b"RIFF\x10\x00\x00\x00WEBP".to_vec();
+                body.push(round);
+                // Advertise keep-alive, then drop `stream` right after answering round 1 to
+                // simulate an idle server close between requests.
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).expect("write head");
+                stream.write_all(&body).expect("write body");
+                stream.flush().expect("flush");
+            }
+        });
+
+        let mut client = Client::paired("tok-reconnect", TcpTransport::new(addr));
+        let first = client.thumbnail(sortlens_core::PhotoId(1), 320).expect("first thumb");
+        assert_eq!(first.last().copied(), Some(1));
+        assert_eq!(client.transport().connect_count(), 1);
+
+        // Give the server thread a brief beat to close socket #1 cleanly so socket #1 is dead.
+        std::thread::sleep(Duration::from_millis(25));
+
+        let second = client
+            .thumbnail(sortlens_core::PhotoId(2), 320)
+            .expect("second thumb reconnects once after idle EOF");
+        assert_eq!(second.last().copied(), Some(2));
+        assert_eq!(client.transport().connect_count(), 2, "reconnected exactly once");
+        drop(client);
+        server.join().expect("server finishes");
+        assert_eq!(accepts.load(Ordering::SeqCst), 2, "server accepted original plus one reconnect");
     }
 }

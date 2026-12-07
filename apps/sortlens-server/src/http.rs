@@ -18,6 +18,8 @@ pub struct Request {
     pub method: String,
     /// The path without the query string.
     pub path: String,
+    /// Whether the request spoke HTTP/1.0 (where close is the default unless keep-alive is asked).
+    pub http10: bool,
     /// Header name (lowercased) and value, in arrival order.
     pub headers: Vec<(String, String)>,
     /// Exactly `Content-Length` bytes.
@@ -32,6 +34,32 @@ impl Request {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Whether the client permits keeping this connection open after answering (RFC 9112 §9.3).
+    #[must_use]
+    pub fn keep_alive(&self) -> bool {
+        let mut saw_close = false;
+        let mut saw_keep_alive = false;
+        for (name, value) in &self.headers {
+            if name == "connection" {
+                for token in value.split(',') {
+                    let token = token.trim();
+                    if token.eq_ignore_ascii_case("close") {
+                        saw_close = true;
+                    } else if token.eq_ignore_ascii_case("keep-alive") {
+                        saw_keep_alive = true;
+                    }
+                }
+            }
+        }
+        if saw_close {
+            false
+        } else if self.http10 {
+            saw_keep_alive
+        } else {
+            true
+        }
     }
 
     /// The bearer token of an `Authorization: Bearer <token>` header.
@@ -75,6 +103,15 @@ pub fn read_request(stream: &mut impl Read, max_body: u64) -> Result<Request, Re
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock || error.kind() == std::io::ErrorKind::TimedOut => {
                 return Err(ReadError::Closed);
             }
+            Err(error)
+                if head.is_empty()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    ) =>
+            {
+                return Err(ReadError::Closed);
+            }
             Err(error) => return Err(ReadError::Io(error)),
         }
     }
@@ -89,6 +126,7 @@ pub fn read_request(stream: &mut impl Read, max_body: u64) -> Result<Request, Re
     if !version.starts_with("HTTP/1.") {
         return Err(ReadError::Bad("only HTTP/1.x is spoken"));
     }
+    let http10 = version.eq_ignore_ascii_case("HTTP/1.0");
     let path = target.split(['?', '#']).next().unwrap_or("/").to_string();
 
     let mut headers = Vec::new();
@@ -126,6 +164,7 @@ pub fn read_request(stream: &mut impl Read, max_body: u64) -> Result<Request, Re
     Ok(Request {
         method,
         path,
+        http10,
         headers,
         body,
     })
@@ -194,8 +233,8 @@ impl Response {
         &self.body
     }
 
-    /// Write status line, headers, body — and close.
-    pub fn write_to(&self, stream: &mut impl Write) -> std::io::Result<()> {
+    /// Write status line, headers, and body with `Connection: keep-alive` or `Connection: close`.
+    pub fn write_to_keep_alive(&self, stream: &mut impl Write, keep_alive: bool) -> std::io::Result<()> {
         let reason = match self.status {
             200 => "OK",
             304 => "Not Modified",
@@ -221,7 +260,11 @@ impl Response {
         for (name, value) in &self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
-        head.push_str("Connection: close\r\n\r\n");
+        if keep_alive {
+            head.push_str("Connection: keep-alive\r\n\r\n");
+        } else {
+            head.push_str("Connection: close\r\n\r\n");
+        }
         stream.write_all(head.as_bytes())?;
         if self.status != 304 && !self.body.is_empty() {
             stream.write_all(&self.body)?;
