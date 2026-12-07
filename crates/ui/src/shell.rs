@@ -22335,7 +22335,13 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
                 // A finished download is announced through the row's own state; nothing to keep.
             }
         }
+        // Asked every frame until the rows arrive. The answer lands on a later frame and nothing
+        // else wakes this section, so a spinner that only waited for the frame after the first ask
+        // stood for ever when the worker took longer than that frame — the Windows runner's red at
+        // `e9adfb4`. The call now waits a bounded moment for a running worker and answers again, and
+        // a running spinner keeps the frames coming rather than freezing the dialog on the first.
         None if engine.begin_model_verify() => {
+            ui.ctx().request_repaint();
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new(tl!("Checking the models on disk…")).size(10.5).color(t.text_faint));
@@ -37907,6 +37913,75 @@ mod tests {
         assert_eq!(state.unread_notices(), 1, "and the bell carries it after the toast has gone");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings → AI while the store's verification is still running: the section keeps asking the
+    /// worker for its answer rather than painting a spinner that only resolves if the frame happens
+    /// to land after the thread has finished.
+    ///
+    /// This is the race that made the Windows runner red at `e9adfb4`: the rows arrive on a later
+    /// frame and nothing asks again, so on a runner whose spawn is slower than the test's first
+    /// frame the section stands on `Checking the models on disk…` and never lists the manifest.
+    /// Neither a sweep nor a sleep can reproduce it — the window is one thread spawn wide — so the
+    /// frame is given a verification that is held from the start instead, which is the state during
+    /// a real spawn: the ask was made, and no answer has arrived.
+    #[test]
+    fn the_ai_settings_section_waits_for_a_running_verification_rather_than_giving_up() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-models-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open");
+        assert!(engine.begin_model_verify(), "the store's verification is asked for");
+        engine.hold_model_verify();
+        assert!(engine.verifying_models(), "and it is still running after the ask");
+
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let mut painted = Vec::new();
+        for _ in 0..3 {
+            engine.hold_model_verify();
+            painted = paint_settings_ai(&mut state, &mut engine);
+        }
+        assert!(
+            painted.iter().any(|line| line.contains("YOLOS-tiny")),
+            "the frames that read the answer paint its rows: {painted:?}"
+        );
+        assert!(!engine.verifying_models(), "and the answer is taken once, so no spinner stands");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One frame of Settings → AI, returning every line of text it painted.
+    fn paint_settings_ai(state: &mut UiState, engine: &mut Engine) -> Vec<String> {
+        let cell = std::cell::RefCell::new(engine);
+        let actions = std::cell::RefCell::new(Vec::<Action>::new());
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1600.0))),
+            ..Default::default()
+        };
+        let mut output = None;
+        // A window settles over a frame or two before its position and cap are final, and the first
+        // frame of a context paints nothing, so the frame that is read is one the window is settled
+        // on.
+        for _ in 0..5 {
+            let mut frame = ctx.run_ui(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    settings_dialog(ui, state, &tokens, &mut cell.borrow_mut(), &mut actions.borrow_mut());
+                });
+            });
+            // This helper reads text, not pixels; an unhandled texture delta is a crash on drop.
+            frame.textures_delta.clear();
+            output = Some(frame);
+        }
+        let output = output.expect("the frame that was read");
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Settings → AI: the consent checkbox is the gate, and the Install buttons only exist behind

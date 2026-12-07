@@ -4,9 +4,11 @@
 //! [`Engine`], so the source question is answered here rather than in `crates/ui`: a swap replaces
 //! the engine the shell is handed, and no screen learns which library it is looking at.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use craft_settings::SettingsStore;
+use sortlens_core::PhotoId;
 use sortlens_engine::Engine;
 
 use crate::prefs::{self, ActiveSource, LibrarySource, PhonePrefs};
@@ -183,6 +185,162 @@ impl SourceManager {
     }
 }
 
+/// The merged timeline's one row: one photograph, found in one or both libraries.
+///
+/// Identity is the scan's content key, never either library's `PhotoId`: a copy of an original and
+/// the original are one photograph carrying one key, and each library numbers its own rows. Two
+/// books, one row, and the row says which books hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergedRow {
+    /// The photograph's content key, the identity merge is by.
+    pub key: u64,
+    /// How many copies this phone's library holds under that key.
+    pub in_phone: usize,
+    /// How many copies the computer's mirror holds under that key.
+    pub in_server: usize,
+}
+
+impl MergedRow {
+    /// Every library that holds the photograph.
+    #[must_use]
+    pub fn sources(&self) -> Vec<ActiveSource> {
+        let mut sources = Vec::new();
+        if self.in_phone > 0 {
+            sources.push(ActiveSource::Phone);
+        }
+        if self.in_server > 0 {
+            sources.push(ActiveSource::Server);
+        }
+        sources
+    }
+
+    /// The library the row's picture is shown from: this phone's own copy when it has one, because
+    /// the phone's file is read locally and needs no wire, and the computer's otherwise.
+    #[must_use]
+    pub fn shown_from(&self) -> ActiveSource {
+        if self.in_phone > 0 {
+            ActiveSource::Phone
+        } else {
+            ActiveSource::Server
+        }
+    }
+
+    /// Whether the photograph is in both libraries, which is what the badge draws.
+    #[must_use]
+    pub fn in_both(&self) -> bool {
+        self.in_phone > 0 && self.in_server > 0
+    }
+}
+
+/// A library's row as the merge reads it: the content key it was found under and the id the
+/// library paints it by, so a row can name the copy its own library shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Keyed {
+    key: u64,
+    id: PhotoId,
+}
+
+/// Both libraries' rows as one list, the merged timeline (SL-J11.7).
+///
+/// The phase is the owner's opt-in, and no surface opens a timeline yet: this is the merge its
+/// opt-in would draw. It is a pure read of two engines, so drawing it cannot write either library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergedTimeline {
+    rows: Vec<MergedRow>,
+    /// Steady id order per library, so `at` answers one library's own `PhotoId` for a row.
+    ids: BTreeMap<u64, Vec<(PhotoId, ActiveSource)>>,
+}
+
+impl MergedTimeline {
+    /// Read both libraries into one list.
+    ///
+    /// Every keyed row is read, whatever a filter, sort or search would narrow it to: a merged list
+    /// narrowed twice, by two libraries' own rules, is not the timeline the phase describes. The
+    /// rows sort by `key`, which is the scan's identity for a photograph's bytes and not its
+    /// date: the timeline's order is stable across both libraries and needs no date on either
+    /// side to be decided. A side whose library holds no content key (`0` is no identity, a row
+    /// cached before the field existed) is not merged onto another, so two anonymous rows stay
+    /// two rows rather than becoming one.
+    #[must_use]
+    pub fn of(phone: &Engine, server: &Engine) -> Self {
+        let mut timeline = Self::default();
+        timeline.refresh(phone, server);
+        timeline
+    }
+
+    /// Read both libraries again, in place, for the frame that paints after a copy or a sync.
+    ///
+    /// No per-frame caller: both libraries' whole row sets are walked, so a paint that called this
+    /// on every frame would read the catalog more often than it changes.
+    pub fn refresh(&mut self, phone: &Engine, server: &Engine) {
+        let phone_rows = keyed(phone);
+        let server_rows = keyed(server);
+        let mut rows: BTreeMap<u64, MergedRow> = BTreeMap::new();
+        let mut ids: BTreeMap<u64, Vec<(PhotoId, ActiveSource)>> = BTreeMap::new();
+        for (row, source) in phone_rows
+            .iter()
+            .map(|row| (row, ActiveSource::Phone))
+            .chain(server_rows.iter().map(|row| (row, ActiveSource::Server)))
+        {
+            let entry = rows.entry(row.key).or_insert(MergedRow {
+                key: row.key,
+                in_phone: 0,
+                in_server: 0,
+            });
+            match source {
+                ActiveSource::Phone => entry.in_phone += 1,
+                ActiveSource::Server => entry.in_server += 1,
+            }
+            ids.entry(row.key).or_default().push((row.id, source));
+        }
+        for copies in ids.values_mut() {
+            copies.sort_unstable_by_key(|(id, source)| (id.value(), usize::from(*source == ActiveSource::Server)));
+        }
+        self.rows = rows.into_values().collect();
+        self.ids = ids;
+    }
+
+    /// The rows, each photograph once, ordered by content key.
+    #[must_use]
+    pub fn list(&self) -> &[MergedRow] {
+        &self.rows
+    }
+
+    /// How many photographs, not copies, the two libraries hold together.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether neither library holds anything.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// `source`'s own `PhotoId` for the photograph with this key, so a row opens in the right
+    /// library. A key that library does not hold answers `None`.
+    #[must_use]
+    pub fn at(&self, source: ActiveSource, key: u64) -> Option<PhotoId> {
+        self.ids.get(&key)?.iter().find(|(_, from)| *from == source).map(|(id, _)| *id)
+    }
+}
+
+/// Every content-keyed row of one library. `key` 0 is no identity, so a row without one is left
+/// out of the merge rather than merged onto every other anonymous row.
+fn keyed(engine: &Engine) -> Vec<Keyed> {
+    let mut rows: Vec<Keyed> = engine
+        .all_photos()
+        .into_iter()
+        .filter(|photo| photo.key != 0)
+        .map(|photo| Keyed {
+            key: photo.key,
+            id: photo.id,
+        })
+        .collect();
+    rows.sort_unstable_by_key(|row| (row.key, row.id));
+    rows
+}
 /// Apply a library-source choice from Settings (SL-J11.3): open the catalog it names, then write
 /// the choice down.
 ///
@@ -210,7 +368,7 @@ mod tests {
     use sortlens_engine::{Engine, Filter, Sort};
     use sortlens_testkit::Fixture;
 
-    use super::{SourceManager, choose_source};
+    use super::{MergedTimeline, SourceManager, choose_source};
     use crate::prefs::{ActiveSource, LibrarySource};
 
     /// Scan `folder` through the engine's own command and wait for the worker, the way the host's
@@ -652,5 +810,64 @@ mod tests {
         let refused = sources.replace_mirror(&first).expect_err("a held change is not dropped");
         assert!(refused.contains("changes"), "the sentence names the held change: {refused}");
         assert_eq!(photo(sources.engine()).rating, 5, "the change is still the mirror's");
+    }
+
+    /// SL-J11.7's last open piece: both libraries' rows as one list, each row naming the library it
+    /// came from and identifying its photograph by content key rather than by either library's id.
+    /// A copy and its original carry one key, so they are one row and it says which libraries hold it.
+    #[test]
+    fn the_merged_timeline_holds_both_libraries_by_content_key() {
+        let fixture = Fixture::new("phone-source-merge");
+        fixture.jpeg("phone/copy.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("desktop/original.jpg", [190, 70, 30], 48, 48);
+        fixture.jpeg("phone/only-phone.jpg", [30, 190, 70], 48, 48);
+        fixture.jpeg("desktop/only-computer.jpg", [30, 70, 190], 48, 48);
+        let mut phone = Engine::open(fixture.root().join("phone-library")).expect("the phone's library");
+        scan(&mut phone, &fixture.root().join("phone"));
+        let mut server = Engine::open(fixture.root().join("server-library")).expect("the computer's mirror");
+        scan(&mut server, &fixture.root().join("desktop"));
+
+        let mut timeline = MergedTimeline::of(&phone, &server);
+        assert_eq!(timeline.len(), 3, "two libraries and one shared photograph are three rows");
+        let shared = timeline
+            .list()
+            .iter()
+            .find(|row| row.in_phone == 1 && row.in_server == 1)
+            .copied()
+            .expect("the copy and its original are one row");
+        assert_eq!(
+            (shared.in_phone, shared.in_server),
+            (1, 1),
+            "one copy in each library is one row saying it is in both"
+        );
+        assert!(shared.in_both());
+        assert_eq!(shared.shown_from(), ActiveSource::Phone, "the phone's own copy needs no wire");
+        assert_eq!(shared.sources(), vec![ActiveSource::Phone, ActiveSource::Server]);
+        assert!(
+            timeline.at(ActiveSource::Phone, shared.key).is_some(),
+            "the row names this phone's own id for the photograph"
+        );
+        assert!(
+            timeline.at(ActiveSource::Server, shared.key).is_some(),
+            "and the computer's, so the row opens in either library"
+        );
+
+        // The original leaves the computer: the copy is still a row, and it is this phone's alone.
+        std::fs::remove_file(fixture.root().join("desktop/original.jpg")).expect("removed");
+        scan(&mut server, &fixture.root().join("desktop"));
+        timeline.refresh(&phone, &server);
+        assert_eq!(
+            timeline.at(ActiveSource::Server, shared.key),
+            None,
+            "the computer no longer holds it"
+        );
+        assert!(timeline.at(ActiveSource::Phone, shared.key).is_some(), "the phone still does");
+        let row = timeline.list().iter().find(|row| row.key == shared.key).copied().expect("the row");
+        assert_eq!((row.in_phone, row.in_server), (1, 0), "one row, in one library");
+        assert_eq!(
+            timeline.len(),
+            3,
+            "the other three photographs are three rows, each in the library that holds it"
+        );
     }
 }

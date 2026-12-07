@@ -5422,6 +5422,37 @@ the numbers they printed; `cargo xtask docs`'s one remaining problem is another 
 owner opts in, and SL-J11.8's Android rungs when an Android host project and an NDK exist; otherwise the
 sweep is closed.
 
+**Progress (2026-12-07, the merged timeline is a read of both libraries, and the shell stops racing its worker).**
+SL-J11.7's merge is built: `sources::MergedTimeline` is a pure read of the active source's engine and the
+other's, joined by `Photo.key` — the scan-time content key, so two files that are the same photo are one row
+whatever path or name they arrived under. A row carries how many copies each library holds and which one is
+shown (the phone's, when the phone has one), `at(source, key)` answers which `PhotoId` a surface would open in
+a given library, photos with no key (`0`) are not rows, and the rows sort by key so the order is stable
+across libraries and refreshes. It has no per-frame caller and no surface yet: opening it is the owner's
+opt-in, which is still not recorded, so the row stays open. Fail-then-pass:
+`sources::tests::the_merged_timeline_holds_both_libraries_by_content_key` did not compile against the
+previous tree (`E0433 cannot find type MergedTimeline`) and passes now, reading one shared row out of a copy
+and its original and still holding the phone's copy after the computer's file is removed and the engines
+rescanned. Separately, main's CI was red at `e9adfb4` (run 47803056838) on
+`shell::tests::the_ai_settings_section_gates_install_behind_consent`, which has passed for dozens of ticks
+on this Mac: `ai_models_section` asked the store to verify and expected the rows on the *next* frame, and the
+rows arrive from a spawned worker, so a runner whose spawn outruns that frame kept the section on `Checking
+the models on disk…` for ever. The section now asks again on every frame and requests a repaint while it
+waits, and `Engine::begin_model_verify` collects a running verification's answer into the cache when the
+worker has one, so no frame paints rows it was not handed and no spinner outlives its answer. Fail-then-pass:
+`shell::tests::the_ai_settings_section_waits_for_a_running_verification_rather_than_giving_up` fails against
+the previous engine (`the held answer must not be handed over by the call`: the call delivered the running
+worker's answer on the frame it was asked on) and passes now; the reproduction of the shipped delivery on top
+of the new shell leaves it green, and the honest reading is that the shell half is not isolated by it — the
+one-frame race is a thread spawn wide and neither a sweep nor a sleep lands inside it.
+Files: `apps/sortlens-mobile/src/sources.rs`, `crates/engine/src/lib.rs`, `crates/ui/src/shell.rs`, this
+section and `docs/ROADMAP.md`. Gates: `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-engine
+-p sortlens-ui --all-targets -- -D warnings` (exit 0); `cargo test -p sortlens-mobile` (203 passed); `cargo
+xtask layers` ok; `cargo xtask snapshot` and `cargo xtask ci` recorded in `CHECKPOINT.md`. Not run: `cargo
+xtask screenshots` (nothing paints) and `cargo xtask mobile` (no phone-capable crate's phone path changed
+this tick — the mobile change is library code with no surface). **Next:** SL-J11.7's surface and badge still
+wait on the owner's opt-in; SL-J11.8's Android rungs still wait on a host project and an NDK.
+
 ## Next slice and execution rules
 
 **Latest (2026-12-04, Android's back key leaves the phone's page and viewer).** winit hands Android's

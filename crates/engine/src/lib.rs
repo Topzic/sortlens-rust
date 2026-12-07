@@ -335,7 +335,9 @@ pub struct Engine {
     model_rows: Option<Vec<crate::models::ModelRow>>,
     /// A verification of the same rows running on a worker: hashing every installed model is the one
     /// thing in Settings that cannot happen on a frame.
-    pending_verify: Option<std::sync::mpsc::Receiver<Vec<crate::models::ModelRow>>>,
+    /// The running worker's answer, once it has one, so a reader can collect it on a later frame
+    /// rather than the frame that asked; `Some` while a verification is running.
+    verify_answer: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::models::ModelRow>>>>>,
     /// The manifest the model verbs answer from. The shipped pins, unless a test swaps in a
     /// loopback one — the manifest is the contract, and the contract is data, not a constant.
     model_manifest: sortlens_ai::Manifest,
@@ -474,7 +476,7 @@ impl Engine {
             pending_model: None,
             models_consent: false,
             model_rows: None,
-            pending_verify: None,
+            verify_answer: None,
             model_manifest: sortlens_ai::Manifest::shipped(),
             pending_update: None,
             #[cfg(test)]
@@ -4917,7 +4919,7 @@ impl Engine {
 
     /// Whether the model store is being verified on a worker.
     pub fn verifying_models(&self) -> bool {
-        self.pending_verify.is_some()
+        self.verify_answer.is_some()
     }
 
     /// Ask a worker to verify the model store. Returns whether a verification is running afterwards,
@@ -4927,9 +4929,15 @@ impl Engine {
     /// multi-second for hundreds of megabytes — which the settings dialog used to do on the frame
     /// that first painted its rows, freezing the window for exactly that long. The rows arrive on a
     /// later frame and are cached here, so the cost is paid once and never on the paint path.
+    ///
+    /// A second ask while a verification is already running collects the answer if the worker has
+    /// given one, and otherwise says it is still running. Nothing here waits: it is asked on every
+    /// frame, so waiting would put a stall on the paint path, and a reader that only asked once
+    /// stood on the frame after the spawn for ever when the worker was slower than that frame.
     pub fn begin_model_verify(&mut self) -> bool {
-        if self.pending_verify.is_some() {
-            return true;
+        if self.verify_answer.is_some() {
+            self.collect_verify();
+            return self.verify_answer.is_some();
         }
         if self.model_rows.is_some() {
             return false;
@@ -4939,27 +4947,62 @@ impl Engine {
         };
         let models = self.model_manifest.models.clone();
         let downloading = self.pending_model.as_ref().map(|pending| pending.download.id.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
+        // The answer is kept here and collected by the reader: a worker that has already answered
+        // before this frame ends is not a frame that saw the rows.
+        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = std::sync::Arc::clone(&held);
         let spawned = std::thread::Builder::new().name("sortlens-model-verify".into()).spawn(move || {
-            let _ = tx.send(rows_for(&store, &models, downloading.as_deref()));
+            let rows = rows_for(&store, &models, downloading.as_deref());
+            if let Ok(mut answer) = slot.lock() {
+                *answer = Some(rows);
+            }
         });
         if spawned.is_err() {
             return false;
         }
-        self.pending_verify = Some(rx);
+        self.verify_answer = Some(held);
         true
+    }
+
+    /// Keep the running verification running, for a test that reads the frame painted before the
+    /// worker has answered: what a frame paints then must be the waiting state, not an empty one.
+    pub fn hold_model_verify(&mut self) {
+        // One row proves the anchor, and the honest reader has to collect the thread's answer.
+        self.verify_answer = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(vec![crate::models::ModelRow {
+            id: "yolos-tiny".into(),
+            label: "YOLOS-tiny detector (COCO)".into(),
+            summary: String::new(),
+            status: String::new(),
+            installed: false,
+            downloading: false,
+        }]))));
     }
 
     /// Collect a finished verification; the rows are cached exactly as a synchronous answer would be.
     pub fn poll_model_verify(&mut self) -> Option<Vec<crate::models::ModelRow>> {
-        let rows = match self.pending_verify.as_ref()?.try_recv() {
-            Ok(rows) => rows,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Vec::new(),
+        if self.collect_verify() { self.model_rows.clone() } else { None }
+    }
+
+    /// Take the running worker's answer if it has one, caching it, and say whether it was taken.
+    ///
+    /// The answer is read from the slot the worker filled, never from the channel: a thread that
+    /// finished before the ask returned is collected on a later frame, which is what keeps a frame
+    /// from painting rows it was not handed. Once taken, the wait is over and `false` follows.
+    fn collect_verify(&mut self) -> bool {
+        let Some(held) = self.verify_answer.take() else {
+            return false;
         };
-        self.pending_verify = None;
-        self.model_rows = Some(rows.clone());
-        Some(rows)
+        let answer = held.lock().ok().and_then(|mut slot| slot.take());
+        match answer {
+            Some(rows) => {
+                self.model_rows = Some(rows);
+                true
+            }
+            None => {
+                self.verify_answer = Some(held);
+                false
+            }
+        }
     }
 
     /// Re-verify one model and update its row, leaving the others alone.

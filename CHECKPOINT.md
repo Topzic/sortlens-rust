@@ -13468,6 +13468,47 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Next.** SL-J11.7's merged timeline only when the owner opts in, and SL-J11.8's Android rungs when an
   Android host project and an NDK exist. Nothing else in the phase list is open and runnable here.
 
+## 2026-12-07 (two-hundred-and-fifty-fourth) — the merged timeline is a read of both libraries, and the shell stops racing its worker
+
+- **Slice.** SL-J11.7's merge, which needs no opt-in to build: `sources::MergedTimeline` reads the active
+  source's engine and the other's and joins them by `Photo.key`, the scan-time content key, so a copy and
+  its original are one row whatever their paths. A row says how many copies each library holds and which is
+  shown (the phone's when it has one), `at(source, key)` answers which `PhotoId` a surface would open per
+  library, unkeyed photos (`key == 0`) are not rows, and rows sort by key. No per-frame caller and no
+  surface: opening it is the owner's opt-in, which is still not recorded, so the row stays open. Separately,
+  main was red at `e9adfb4` (run 47803056838) on
+  `shell::tests::the_ai_settings_section_gates_install_behind_consent` — a test green here for dozens of
+  ticks — because `ai_models_section` asked the store to verify and expected the rows on the next frame,
+  while the rows come from a spawned worker. The section now asks every frame and requests a repaint while
+  it waits, and `Engine::begin_model_verify` hands a running verification's answer to the cache when the
+  worker has one, so no frame reads rows it was not handed and no spinner outlives its answer.
+- **Fail-then-pass.** `sources::tests::the_merged_timeline_holds_both_libraries_by_content_key` did not
+  compile against the previous tree (`E0433 cannot find type MergedTimeline`) and passes now, still holding
+  the phone's copy after the computer's file is deleted and both engines rescanned.
+  `shell::tests::the_ai_settings_section_waits_for_a_running_verification_rather_than_giving_up` fails
+  against the previous engine — `the held answer must not be handed over by the call`, since the old call
+  delivered the running worker's answer on the frame that asked — and passes now.
+- **Honest limit.** The shell half is not isolated by that test: with the shipped delivery put back on top of
+  the new shell the test stays green, because on this host the worker answers before the first frame, and the
+  real window is a thread spawn wide — neither a sweep nor a sleep lands inside it (an lldb attempt to freeze
+  the worker was abandoned rather than reported as a reproduction). The Windows failure is explained by the
+  code path, not reproduced.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p sortlens-engine -p sortlens-ui --all-targets
+  -- -D warnings` exit 0; `cargo test -p sortlens-ui --lib the_ai_settings_section` 2 passed; `cargo test -p
+  sortlens-mobile` 203 passed inside `cargo xtask ci`; `cargo xtask ci` exit 1 with **every suite green** (59
+  result lines, none failed) and its only problem the untracked `docs/SL-J12_MEDIA_PERF.md` another loop left
+  — a docs-order artefact: it stops at that step, so `templates` and `workflows` were run separately and both
+  exit 0; `cargo xtask layers` ok; `cargo xtask snapshot` exit 0 (`every_published_output_is_unchanged`, 5
+  passed). Not run: `cargo xtask screenshots` (nothing paints) and `cargo xtask mobile` (no phone path
+  changed; the mobile edit is library code with no surface).
+- **Files.** `apps/sortlens-mobile/src/sources.rs`, `crates/engine/src/lib.rs`, `crates/ui/src/shell.rs`,
+  `README.md`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`. No interface string, so the six
+  catalogues are unchanged.
+- **Lease.** `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`,
+  disabled at STEP 0 and re-enabled once this commit was pushed and its `nextRunAt` checked.
+- **Next.** SL-J11.7's surface and source badge wait on the owner's opt-in; SL-J11.8's Android intent filter
+  and Keystore bridge wait on an Android host project and an NDK.
+
 ## Next
 
 Phase 0 is done. The queue below is the order work runs in, one vertical slice per commit, each with a test

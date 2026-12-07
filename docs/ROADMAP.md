@@ -4247,7 +4247,11 @@ the on-device Files/Documents round trip remains open.
     computer's Trash — and `DesktopLink::move_photos` then removes exactly the rows this phone
     proved, in the Trash mode, after the catalog read them; a row whose name already holds another
     photograph is refused rather than suffixed, so a move never removes a row it did not write.
-    The opt-in merged timeline is what remains.
+    **The merge landed 2026-12-07:** `apps/sortlens-mobile/src/sources.rs` reads both libraries
+    into one `MergedTimeline` — a row per content key, whichever library holds it, each row saying
+    which libraries hold it and which library's own `PhotoId` opens it, a photograph in both shown
+    once from this phone's own copy. It is a pure read of two engines and no surface opens it, so
+    the owner's opt-in — the screen that shows the list and its source badge — remains.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.
