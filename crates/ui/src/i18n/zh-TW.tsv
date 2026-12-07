@@ -1364,6 +1364,16 @@
 	Add photos on the computer; they arrive here on the next sync.	在電腦上新增照片，下次同步時就會送到這裡。
 	Its backups are made on the computer.	備份是在電腦上建立的。
 	Copy to this phone	複製到此手機
+	Move to this phone	移到這支手機
+	Move	移動
+	Move {n} photo off the computer?	要從電腦移走 {n} 張照片嗎？
+	Move {n} photos off the computer?	要從電腦移走 {n} 張照片嗎？
+	Their files go to the computer's Trash.	檔案會移到電腦的垃圾桶。
+	Only the photos whose bytes this phone verified are removed.	只會移除這支手機已驗證位元組的照片。
+	Moving {n} photo(s) off the computer…	正在從電腦移走 {n} 張照片…
+	Moved {n} photo(s) off the computer	已從電腦移走 {n} 張照片
+	The computer removed none of the photos; they are still on it	電腦沒有移除任何照片，照片仍在電腦上
+	Copied to this phone, but the computer did not remove them: {reason}	已複製到這支手機，但電腦沒有移除：{reason}
 	Copying {n} photo(s) from the computer…	正在從電腦複製 {n} 張照片…
 	Copied {n} photo(s) to this phone	已將 {n} 張照片複製到此手機
 	Those photos are already on this phone	這些照片已在這支手機上

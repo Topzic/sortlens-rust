@@ -3667,7 +3667,9 @@ forgets the pair here only after the desktop says the row is gone. `Both` means 
 one active at a time (product decision 2 above: never silently merge identities). Since 2026-12-06 the
 computer's run can also come home: `Copy to this phone` on its selection page reads each row's own
 bytes over `/original` into `From computer` beside this phone's library, dedupes on the content key,
-and reads the folder into the phone's catalog.
+and reads the folder into the phone's catalog. Since 2026-12-06 a run can also move off the computer:
+`Move to this phone` asks first, names the computer's Trash, and removes exactly the rows this phone
+verified — only after its catalog read them.
 
 The in-repo contract is [`docs/scheduled_prompts/sortlens-sources-loop.md`](scheduled_prompts/sortlens-sources-loop.md);
 the `SL-J11.x` rows of [`docs/ROADMAP.md`](ROADMAP.md) are the queue. Each tick ships one bounded slice
@@ -5227,6 +5229,55 @@ unchanged) and `cargo xtask mobile ios` (exit 0). Not run: `cargo xtask screensh
 renderer gap stands) and the Android half of `cargo xtask mobile` (no NDK here). Next: SL-J11.7's
 move (the computer's copy removed after the phone's ingest, under its own opt-in) and the optional
 merged timeline behind its own opt-in; the row stays unticked until then.
+
+**Progress (2026-12-06, the computer's run can move off the computer, one proved photo at a time).**
+SL-J11.7's move. Beside `Copy to this phone`, the computer's run offers `Move to this phone`, and
+that row is a question before it is anything else: `Move {n} photos off the computer?`,
+`Their files go to the computer's Trash.` and `Only the photos whose bytes this phone verified are
+removed.` — the run, the destination and the rule, with `Move` and `Cancel`. Only the answer
+raises `Action::MoveToPhone(ids)`.
+`copy::shift_all` is the order the move owes: `copy_all` first, and the computer is asked for a
+removal only when the landing rows are non-empty, with exactly those ids — a row whose bytes did
+not match its key, or whose name already held another photograph, stays where it is. `CopyReport`
+grew `landed`, the ids whose bytes this phone can prove, and the copy now refuses a name collision
+instead of suffixing it (a second `holiday.jpg` is `failed`, not `holiday-1.jpg`), so a removal
+can never name a file this phone rewrote under a name the computer never gave it. The copy note's
+older `holiday-1.jpg` sentence is superseded by this. `DesktopLink::move_photos` runs the copy on
+the same worker and, only after the catalog read the folder, calls `photo.delete` with the landed
+ids and `mode: "trash"`; `CopyAnswer` carries `removed: Option<Result<Removal, String>>`, and the
+host says `Moved {n} photo(s) off the computer` (or `…, {n} failed`), `The computer removed none of
+the photos; they are still on it`, or `Copied to this phone, but the computer did not remove them:
+{reason}` — the bytes are here either way, and a cancelled run removes nothing. The desktop's own
+build answers the action with nothing, as it does the copy. Ten strings gained rows in all six
+catalogues.
+Red first: the two `copy.rs` move tests were written before `shift_all`, `ShiftReport` and
+`CopyReport.landed` existed, and the run that followed failed to compile them (`E0425` on exactly
+those names, then `E0308` where the removal was a bare `Removal` before the wire's refusal became a
+`Result`); the shell test was written before `Action::MoveToPhone` and `PhoneSelectionPage::Move`
+existed, and the tree could not name them until the row, the question and the action were added.
+Green: a move removes from the computer only the ids that landed, a mismatched-key row staying on
+the computer; a move whose copy landed nothing asks the computer nothing, and a computer that will
+not remove still leaves the copy here and is said as such; one name keeps one photograph and the
+second answers rather than being suffixed; a fake desktop is asked for exactly one `photo.delete`
+naming the landing id in the Trash mode, after its bytes landed here and this phone's catalog read
+them, and the batch it files is the answer's; the computer's run asks `Move 2 photos off the
+computer?` naming the Trash, the tap raises exactly `MoveToPhone(ids)`, and this phone's own run
+offers no such row.
+Files: `apps/sortlens-mobile/src/{copy,send,lib}.rs`, `apps/sortlens/src/main.rs`,
+`crates/ui/src/shell.rs`, `crates/ui/src/i18n/*.tsv` (six), this section, `docs/ROADMAP.md` and
+`CHECKPOINT.md`.
+Gates: `cargo fmt --all -- --check` and `cargo clippy -p sortlens-ui -p sortlens-mobile
+--all-targets -- -D warnings` clean; `cargo test -p sortlens-mobile --lib copy` 11 passed (both move
+tests and the rewritten collision test among them) and `the_phones_move` 1 passed;
+`cargo test -p sortlens-ui --lib the_computers_run_asks`, `every_painted_literal` and
+`catalogs_load` 1 passed each; `cargo xtask ci` exit 0 (fmt, clippy, the workspace's tests, layers,
+roots, assets, fonts, version, attribution, a11y, docs, templates, workflows), `cargo xtask
+snapshot` exit 0 with `every_published_output_is_unchanged` 5 passed, and `cargo xtask mobile ios`
+exit 0. Not run: `cargo xtask screenshots` (this Mac's renderer gap stands) and the Android half of
+`cargo xtask mobile` (no NDK here: `aarch64-linux-android-clang` is missing).
+Next: SL-J11.7's last piece, the optional merged timeline behind its own opt-in (a source badge and
+identity by content hash), then SL-J11.8's connectivity hardening; the row stays unticked until
+the timeline's opt-in exists.
 
 ## Next slice and execution rules
 

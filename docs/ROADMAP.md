@@ -4235,8 +4235,12 @@ the on-device Files/Documents round trip remains open.
     offers `Copy to this phone`, `apps/sortlens-mobile/src/copy.rs` writes the bytes into `From
     computer` beside this phone's library by content key (idempotent, no overwrite of a different
     file, a mismatched key refused) and `ingest` reads the folder into the phone's catalog, and
-    `DesktopLink::copy` runs it on a worker over the same pinned door. The move between sources and
-    the opt-in merged timeline are what remain.
+    `DesktopLink::copy` runs it on a worker over the same pinned door. **The move landed
+    2026-12-06:** `Move to this phone` sits beside the copy and asks first — the run and the
+    computer's Trash — and `DesktopLink::move_photos` then removes exactly the rows this phone
+    proved, in the Trash mode, after the catalog read them; a row whose name already holds another
+    photograph is refused rather than suffixed, so a move never removes a row it did not write.
+    The opt-in merged timeline is what remains.
   - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.

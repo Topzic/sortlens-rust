@@ -1364,6 +1364,16 @@
 	Add photos on the computer; they arrive here on the next sync.	사진은 컴퓨터에서 추가하세요. 다음 동기화 때 여기에 도착합니다.
 	Its backups are made on the computer.	백업은 컴퓨터에서 만들어집니다.
 	Copy to this phone	이 휴대폰으로 복사
+	Move to this phone	이 휴대폰으로 이동
+	Move	이동
+	Move {n} photo off the computer?	컴퓨터에서 사진 {n}장을 옮길까요?
+	Move {n} photos off the computer?	컴퓨터에서 사진 {n}장을 옮길까요?
+	Their files go to the computer's Trash.	파일은 컴퓨터 휴지통으로 이동합니다.
+	Only the photos whose bytes this phone verified are removed.	이 휴대폰이 바이트를 확인한 사진만 제거합니다.
+	Moving {n} photo(s) off the computer…	컴퓨터에서 사진 {n}장을 옮기는 중…
+	Moved {n} photo(s) off the computer	컴퓨터에서 사진 {n}장을 옮겼습니다
+	The computer removed none of the photos; they are still on it	컴퓨터가 사진을 하나도 제거하지 않았습니다. 사진은 그대로 있습니다
+	Copied to this phone, but the computer did not remove them: {reason}	이 휴대폰에 복사했지만 컴퓨터가 제거하지 않았습니다: {reason}
 	Copying {n} photo(s) from the computer…	컴퓨터에서 사진 {n}장을 복사하는 중…
 	Copied {n} photo(s) to this phone	사진 {n}장을 이 휴대폰으로 복사했습니다
 	Those photos are already on this phone	해당 사진은 이미 이 휴대폰에 있습니다

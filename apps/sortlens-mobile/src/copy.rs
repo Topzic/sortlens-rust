@@ -8,9 +8,11 @@
 //!
 //! The copy is idempotent on content, not on names. A destination file whose cheap key already
 //! equals the computer's is the same bytes and is left alone; a different file that happens to
-//! carry the same name is given a suffix instead of being overwritten.
+//! carry the same name is refused instead of overwritten. One name holds one photograph, which
+//! is what lets a move remove exactly the rows this phone wrote rather than a run it only
+//! half-proved (SL-J11.7).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sortlens_core::PhotoId;
@@ -47,6 +49,10 @@ pub struct CopyReport {
     pub already_here: usize,
     /// How many the wire refused, or whose bytes did not match the computer's key.
     pub failed: usize,
+    /// The rows whose bytes this phone holds when the run ends — written now or verified here
+    /// already. A move off the computer removes exactly these (SL-J11.7), never a row the run
+    /// could not prove.
+    pub landed: Vec<PhotoId>,
 }
 
 impl CopyReport {
@@ -118,15 +124,24 @@ where
         if already_here(dir, &leaf, key) {
             let _ = std::fs::remove_file(&temp);
             report.already_here += 1;
+            report.landed.push(item.id);
             continue;
         }
-        let target = free_name(dir, &leaf, key);
+        let target = dir.join(&leaf);
+        // Two files of one name with one computer on the other side is a wiring mistake, not a
+        // photograph: the run answers rather than renaming this one over honest bytes it would
+        // then call its own (SL-J11.7's move removes exactly what landed).
+        if target.exists() {
+            let _ = std::fs::remove_file(&temp);
+            report.failed += 1;
+            continue;
+        }
         std::fs::rename(&temp, &target).map_err(|error| format!("{}: {error}", target.display()))?;
-        let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(leaf);
         report.copied.push(Copied {
-            name,
+            name: leaf,
             bytes: bytes.len() as u64,
         });
+        report.landed.push(item.id);
     }
     let _ = std::fs::remove_dir(&staging);
     Ok(report)
@@ -159,26 +174,6 @@ fn already_here(dir: &Path, leaf: &str, key: u64) -> bool {
         return false;
     };
     sortlens_scan::content_key(&path, size).is_ok_and(|held| held == key)
-}
-
-/// A path under `dir` for a file whose bytes are `key`: `leaf` when it is free or holds the same
-/// bytes, and `stem-1`, `stem-2`… when another photograph already carries that name.
-fn free_name(dir: &Path, leaf: &str, key: u64) -> PathBuf {
-    let first = dir.join(leaf);
-    if !first.exists() || already_here(dir, leaf, key) {
-        return first;
-    }
-    let (stem, extension) = match leaf.rsplit_once('.') {
-        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
-        _ => (leaf, String::new()),
-    };
-    for n in 1..=9999 {
-        let candidate = dir.join(format!("{stem}-{n}{extension}"));
-        if !candidate.exists() || already_here(dir, &format!("{stem}-{n}{extension}"), key) {
-            return candidate;
-        }
-    }
-    first
 }
 
 /// Outcome of verifying and committing one downloaded temporary file into the Downloads folder.
@@ -233,14 +228,19 @@ pub fn verify_and_commit(dir: &Path, temp: &Path, item: &Item) -> Result<CommitO
         cleanup(temp);
         return Ok(CommitOutcome::AlreadyHere);
     }
-    let target = free_name(dir, &leaf, key);
+    let target = dir.join(&leaf);
+    // A different file already carrying this name is not this photograph: answer rather than
+    // overwrite the bytes here under a name that would then claim them.
+    if target.exists() {
+        cleanup(temp);
+        return Err(format!("{} already holds another file", target.display()));
+    }
     if let Err(error) = std::fs::rename(temp, &target) {
         cleanup(temp);
         return Err(format!("{}: {error}", target.display()));
     }
     let _ = std::fs::remove_file(part_path(temp));
-    let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(leaf);
-    Ok(CommitOutcome::Copied(Copied { name, bytes: len }))
+    Ok(CommitOutcome::Copied(Copied { name: leaf, bytes: len }))
 }
 
 /// Verify one downloaded temp file against `item.key`, publish it into `downloads_dir`, and
@@ -273,13 +273,20 @@ where
         // Skip hitting the wire when the verified bytes are already on disk.
         if item.key != 0 && already_here(dir, &leaf, item.key) {
             report.already_here += 1;
+            report.landed.push(item.id);
             continue;
         }
         let temp = staging.join(format!("{}-{index}.tmp", item.id.0));
         match fetch_to(item, index, total, &temp) {
             Ok(_) => match verify_and_commit(dir, &temp, item) {
-                Ok(CommitOutcome::Copied(copied)) => report.copied.push(copied),
-                Ok(CommitOutcome::AlreadyHere) => report.already_here += 1,
+                Ok(CommitOutcome::Copied(copied)) => {
+                    report.copied.push(copied);
+                    report.landed.push(item.id);
+                }
+                Ok(CommitOutcome::AlreadyHere) => {
+                    report.already_here += 1;
+                    report.landed.push(item.id);
+                }
                 Err(_) => report.failed += 1,
             },
             Err(_) => {
@@ -298,6 +305,90 @@ where
     }
     let _ = std::fs::remove_dir(&staging);
     Ok(report)
+}
+
+/// What moving a run off the computer came to (SL-J11.7's owner opt-in): the copy that landed
+/// here, and the computer's answer to the removal that follows it.
+///
+/// A move is a copy and then a removal, in that order and never the other way round: the
+/// computer's files leave only after this phone holds bytes that hash to the key it recorded,
+/// so an interrupted run leaves the originals where they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShiftReport {
+    /// The copy into this phone's library.
+    pub copy: CopyReport,
+    /// Why the copy could not even start, when it could not.
+    pub start_error: Option<String>,
+    /// The computer's answer to the removal, once it was asked: files it moved, files its disk
+    /// refused, and the batch it filed for its own bin. `None` when nothing had confirmed bytes
+    /// to remove, so the computer was never asked; `Err` when it would not answer, which leaves
+    /// the bytes here and the originals where they are.
+    pub removed: Option<Result<Removal, String>>,
+}
+
+/// The computer's answer to removing a batch this phone now holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    /// How many files the computer moved.
+    pub applied: u64,
+    /// How many the computer's disk refused.
+    pub failed: u64,
+    /// The batch the computer filed, which is what its bin restores (`None` from a build that
+    /// answers the delete without a batch).
+    pub batch: Option<u64>,
+}
+
+impl ShiftReport {
+    /// The copy that landed here, written or verified already.
+    #[must_use]
+    pub fn landed(&self) -> usize {
+        self.copy.landed.len()
+    }
+
+    /// Whether this run removed anything from the computer. Only a removal is a move; a copy that
+    /// landed and a removal that did not is still a copy, and it is said as one.
+    #[must_use]
+    pub fn moved(&self) -> bool {
+        self.removed
+            .as_ref()
+            .is_some_and(|removed| removed.as_ref().is_ok_and(|removed| removed.applied > 0))
+    }
+}
+
+/// Copy `items` here and then ask the computer to remove exactly the rows this phone now holds
+/// (SL-J11.7).
+///
+/// `fetch` answers each file's own bytes, the way [`copy_all`] is given them, and `remove` asks
+/// the computer for one removal of the landed ids: it runs only when at least one row landed, and
+/// it is given the ids rather than the run, so a row whose bytes did not land stays on the
+/// computer. This is the whole move; the caller owns the wire and the library.
+pub fn shift_all<F, R>(dir: &Path, items: &[Item], mut fetch: F, remove: R) -> ShiftReport
+where
+    F: FnMut(PhotoId) -> Result<Vec<u8>, String>,
+    R: FnOnce(&[PhotoId]) -> Result<Removal, String>,
+{
+    let copy = match copy_all(dir, items, &mut fetch) {
+        Ok(report) => report,
+        Err(error) => {
+            return ShiftReport {
+                copy: CopyReport::default(),
+                start_error: Some(error),
+                removed: None,
+            };
+        }
+    };
+    let removed = if copy.landed.is_empty() {
+        None
+    } else {
+        // The computer's refusal is carried, not thrown: the bytes are here either way, and the
+        // answer has to say that the move happened and the removal did not.
+        Some(remove(&copy.landed))
+    };
+    ShiftReport {
+        copy,
+        start_error: None,
+        removed,
+    }
 }
 
 /// Total size in bytes of downloaded copies stored in `dir` (excluding internal staging files).
@@ -444,7 +535,8 @@ mod tests {
     }
 
     /// Two different photographs can carry one name on two computers, or in two folders of one.
-    /// The copy keeps both rather than letting the second overwrite the first.
+    /// The copy never overwrites the first; it answers that the second could not land, and a move
+    /// therefore never removes a row it did not write.
     #[test]
     fn two_different_files_with_one_name_do_not_overwrite_each_other() {
         let fixture = sortlens_testkit::Fixture::new("copy-collision");
@@ -464,9 +556,122 @@ mod tests {
             },
         ];
         let report = copy_all(&dir, &items, |id| Ok(if id == PhotoId(1) { shade.clone() } else { sun.clone() })).expect("the copy runs");
-        assert_eq!(report.copied.len(), 2);
+        assert_eq!(report.copied.len(), 1, "one name holds one photograph: {report:?}");
+        assert_eq!(report.failed, 1, "the other answers rather than overwriting");
+        assert_eq!(report.landed, vec![PhotoId(1)], "and only the first is proved here");
         assert_eq!(std::fs::read(dir.join("holiday.jpg")).expect("the first lands"), shade);
-        assert_eq!(std::fs::read(dir.join("holiday-1.jpg")).expect("the second lands"), sun);
+        assert!(!dir.join("holiday-1.jpg").exists(), "no second name is invented for one file");
+    }
+
+    /// SL-J11.7's move: the bytes land here first and the computer removes exactly the rows that
+    /// did. A row whose bytes did not match the key stays on the computer, and a run that lands
+    /// nothing asks the computer to remove nothing.
+    #[test]
+    fn a_move_removes_from_the_computer_only_what_landed_here() {
+        let fixture = sortlens_testkit::Fixture::new("copy-move");
+        let dir = fixture.root().join("From computer");
+        let good = jpeg(&fixture, "IMG_0005.jpg", [90, 40, 10]);
+        let other = jpeg(&fixture, "IMG_0006.jpg", [10, 40, 90]);
+        let items = vec![
+            Item {
+                id: PhotoId(4),
+                name: "IMG_0005.jpg".to_owned(),
+                key: key_of(&good),
+            },
+            Item {
+                id: PhotoId(5),
+                name: "IMG_0006.jpg".to_owned(),
+                key: key_of(&other),
+            },
+        ];
+        let mut asked: Vec<PhotoId> = Vec::new();
+        let report = shift_all(
+            &dir,
+            &items,
+            |id| {
+                asked.push(id);
+                // Both rows are answered with the first row's bytes, so the second cannot match
+                // the key the computer recorded for it.
+                Ok(good.clone())
+            },
+            |landed| {
+                assert_eq!(landed, [PhotoId(4)], "the computer hears of the row that landed, only");
+                Ok(Removal {
+                    applied: 1,
+                    failed: 0,
+                    batch: Some(21),
+                })
+            },
+        );
+        assert_eq!(report.start_error, None);
+        assert_eq!(report.copy.landed, vec![PhotoId(4)]);
+        assert_eq!(report.copy.failed, 1, "the mismatched row is refused");
+        assert_eq!(asked, vec![PhotoId(4), PhotoId(5)], "both rows were asked for");
+        assert_eq!(
+            report.removed,
+            Some(Ok(Removal {
+                applied: 1,
+                failed: 0,
+                batch: Some(21)
+            }))
+        );
+        assert!(report.moved());
+        assert_eq!(report.landed(), 1);
+        assert_eq!(std::fs::read(dir.join("IMG_0005.jpg")).expect("the one good file lands"), good);
+        assert!(!dir.join("IMG_0006.jpg").exists());
+    }
+
+    /// A move whose copy landed nothing asks the computer nothing, and a computer that will not
+    /// remove still leaves the bytes here: the answer says both rather than losing either.
+    #[test]
+    fn a_move_asks_the_computer_only_when_something_landed() {
+        let fixture = sortlens_testkit::Fixture::new("copy-move-refused");
+        let dir = fixture.root().join("From computer");
+        let bytes = jpeg(&fixture, "IMG_0007.jpg", [12, 34, 56]);
+        let items = vec![Item {
+            id: PhotoId(7),
+            name: "IMG_0007.jpg".to_owned(),
+            key: key_of(&bytes),
+        }];
+        let mut asked = false;
+        let refused = shift_all(
+            &dir,
+            &items,
+            |_| Ok(bytes.clone()),
+            |landed| {
+                asked = true;
+                assert_eq!(landed, [PhotoId(7)]);
+                Err("the computer's bin is read-only".to_owned())
+            },
+        );
+        assert!(asked, "the landing row is what the removal names");
+        assert_eq!(refused.copy.copied.len(), 1);
+        assert_eq!(refused.removed, Some(Err("the computer's bin is read-only".to_owned())));
+        assert!(!refused.moved(), "nothing left the computer, so nothing moved");
+        assert_eq!(std::fs::read(dir.join("IMG_0007.jpg")).expect("the copy still landed"), bytes);
+
+        let mut asked = false;
+        let nothing = shift_all(
+            &dir,
+            &[Item {
+                id: PhotoId(9),
+                name: "IMG_9999.jpg".to_owned(),
+                key: 7,
+            }],
+            |_| Err("the wire is away".to_owned()),
+            |_| {
+                asked = true;
+                Ok(Removal {
+                    applied: 1,
+                    failed: 0,
+                    batch: None,
+                })
+            },
+        );
+        assert!(!asked, "no landed row means no removal to ask for");
+        assert_eq!(nothing.removed, None);
+        assert_eq!(nothing.copy.failed, 1);
+        assert!(!nothing.moved());
     }
 
     /// A file name is the leaf, with what a foreign folder cannot hold removed and the ends

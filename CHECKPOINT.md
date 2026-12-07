@@ -1,5 +1,52 @@
 # Checkpoint
 
+## 2026-12-06 (two-hundred-and-forty-ninth) — the computer's run leaves the computer only after this phone proves the bytes
+
+- **Slice.** SL-J11.7's move. Beside `Copy to this phone`, the computer's run offers `Move to this
+  phone`; the row opens a question that names the run and the destination — `Move {n} photos off the
+  computer?`, `Their files go to the computer's Trash.`, `Only the photos whose bytes this phone
+  verified are removed.` — and only its `Move` answer raises `Action::MoveToPhone(ids)`
+  (`crates/ui/src/shell.rs`, `PhoneSelectionPage::Move`). `apps/sortlens-mobile/src/copy.rs` gained
+  `CopyReport.landed` (the ids whose bytes this phone can prove), `Removal` and `ShiftReport`, and
+  `shift_all`, which runs `copy_all` and only then asks the computer, with exactly the landed ids.
+  The copy now refuses a name collision instead of suffixing one, so a removal can never name a file
+  this phone rewrote under a name the computer never gave it (`holiday-1.jpg` is gone; a second
+  `holiday.jpg` is `failed`). `DesktopLink::move_photos` runs the copy on the same worker and, after
+  `copy::ingest` read the folder into this phone's catalog, calls `photo.delete` with the landed ids
+  and `mode: "trash"`; `CopyAnswer` carries `removed: Option<Result<Removal, String>>` and the host
+  says `Moved {n} photo(s) off the computer` (or `…, {n} failed`), `The computer removed none of the
+  photos; they are still on it`, or `Copied to this phone, but the computer did not remove them:
+  {reason}`, leaving `RemoteReceipt` for the batch. A cancelled run, a catalog that could not read
+  the folder, or an empty landing set removes nothing. Ten strings gained rows in all six
+  catalogues; the desktop answers the action with nothing, as it does the copy. SL-J11.7's row stays
+  unticked until the opt-in merged timeline lands.
+- **Fail-then-pass.** The two `copy::tests::*` move tests were written before `shift_all`,
+  `ShiftReport` and `CopyReport.landed` existed and the first run of them was red (`E0425`,
+  then `E0308` where the answer typed the removal as a bare `Removal` before the wire's refusal
+  became a `Result`); `shell::tests::the_computers_run_asks_before_it_moves_off_the_computer` was
+  written before `Action::MoveToPhone` and `PhoneSelectionPage::Move` existed, which the tree could
+  not name. Green: `a_move_removes_from_the_computer_only_what_landed_here`,
+  `a_move_asks_the_computer_only_when_something_landed`,
+  `two_different_files_with_one_name_do_not_overwrite_each_other` (rewritten to the refusal),
+  `send::tests::the_phones_move_removes_the_rows_it_verified_on_the_computer` (a fake desktop is
+  asked for one `photo.delete` naming only the landing id, in the Trash mode, and answers the batch)
+  and the shell test.
+- **Gates.** `cargo fmt --all -- --check` and `cargo clippy -p sortlens-ui -p sortlens-mobile
+  --all-targets -- -D warnings` clean; `cargo test -p sortlens-mobile --lib copy` 11 passed (both move
+  tests and the rewritten collision test among them) and `the_phones_move` 1 passed; `cargo test -p
+  sortlens-ui --lib the_computers_run_asks`, `every_painted_literal` and `catalogs_load` 1 passed
+  each; `cargo xtask ci` exit 0 (fmt, clippy, the workspace's tests, layers, roots, assets, fonts,
+  version, attribution, a11y, docs, templates, workflows), `cargo xtask snapshot` exit 0 with
+  `every_published_output_is_unchanged` 5 passed, and `cargo xtask mobile ios` exit 0. Not run:
+  `cargo xtask screenshots` (this Mac's renderer gap stands) and the Android half of `cargo xtask
+  mobile` (no NDK here: `aarch64-linux-android-clang` is missing).
+- **Files.** `apps/sortlens-mobile/src/{copy,send,lib}.rs`, `apps/sortlens/src/main.rs`,
+  `crates/ui/src/shell.rs`, `crates/ui/src/i18n/{ar,ja,ko,th,vi,zh-TW}.tsv`, `docs/MOBILE_PLAN.md`,
+  `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Next.** SL-J11.7's last piece, the optional merged timeline behind its own opt-in (source badge,
+  identity by content hash), then SL-J11.8's connectivity hardening; SL-J11.3's screenshot baseline
+  (renderer gap) and SL-J11.8's Android rungs (NDK) stay unverified on this machine.
+
 ## 2026-12-06 (two-hundred-and-forty-eighth) — the computer's run comes home as files this phone owns
 
 - **Slice.** SL-J11.7's owner-facing half: copying selected photographs from the computer's Server

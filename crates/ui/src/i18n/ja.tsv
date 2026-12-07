@@ -1365,6 +1365,16 @@
 	Add photos on the computer; they arrive here on the next sync.	写真はコンピュータで追加してください。次回の同期でここに届きます。
 	Its backups are made on the computer.	バックアップはコンピュータで作成されます。
 	Copy to this phone	このスマートフォンにコピー
+	Move to this phone	このスマートフォンへ移動
+	Move	移動
+	Move {n} photo off the computer?	コンピューターから {n} 枚の写真を移動しますか？
+	Move {n} photos off the computer?	コンピューターから {n} 枚の写真を移動しますか？
+	Their files go to the computer's Trash.	ファイルはコンピューターのゴミ箱へ移動します。
+	Only the photos whose bytes this phone verified are removed.	このスマートフォンがバイトを検証した写真だけを削除します。
+	Moving {n} photo(s) off the computer…	コンピューターから {n} 枚の写真を移動しています…
+	Moved {n} photo(s) off the computer	コンピューターから {n} 枚の写真を移動しました
+	The computer removed none of the photos; they are still on it	コンピューターは写真を一つも削除しませんでした。写真はまだそこにあります
+	Copied to this phone, but the computer did not remove them: {reason}	このスマートフォンにコピーしましたが、コンピューターは削除しませんでした: {reason}
 	Copying {n} photo(s) from the computer…	コンピューターから {n} 枚の写真をコピーしています…
 	Copied {n} photo(s) to this phone	{n} 枚の写真をこのスマートフォンにコピーしました
 	Those photos are already on this phone	その写真はすでにこのスマートフォンにあります

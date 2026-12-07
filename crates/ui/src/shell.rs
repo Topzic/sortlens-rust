@@ -360,6 +360,10 @@ pub enum Action {
     /// Copy these rows of the computer's library into this phone's own library (SL-J11.7). The
     /// host asks the paired wire for each file's own bytes and reads the folder into its catalog.
     CopyToPhone(Vec<PhotoId>),
+    /// Move these rows off the computer (SL-J11.7): the same copy lands here first, and only the
+    /// rows whose bytes this phone verified are then removed from the computer's library. The
+    /// page has asked its question — the run and the Trash — before this is raised.
+    MoveToPhone(Vec<PhotoId>),
     /// The person picked one of the three renditions in the phone's remote share sheet (SL-J12 S7b).
     ShareChooseRendition {
         photo_id: PhotoId,
@@ -1548,6 +1552,9 @@ pub enum PhoneSelectionPage {
     /// changed-on-disk warning, with one answer that runs the cull batch's executor and leaves the
     /// receipt the rejects bin restores from.
     Delete,
+    /// The question a `Move to this phone` asks (SL-J11.7): the run it would take off the
+    /// computer, the computer's Trash as where the files go, and one answer that names the rows.
+    Move,
 }
 
 /// Which view the phone grid's album menu is showing: the handoff's ellipsis over the scope.
@@ -3403,6 +3410,7 @@ fn dismiss_top_window(state: &mut UiState) -> bool {
             PhoneSelectionPage::Actions => None,
             PhoneSelectionPage::Collections => Some(PhoneSelectionPage::Actions),
             PhoneSelectionPage::Delete => Some(PhoneSelectionPage::Actions),
+            PhoneSelectionPage::Move => Some(PhoneSelectionPage::Actions),
         };
         return true;
     }
@@ -5005,6 +5013,7 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     let mut add_to = None;
     let mut share = false;
     let mut copy_to_phone = false;
+    let mut move_to_phone = false;
     let mut delete = false;
     match step {
         PhoneSelectionPage::Actions => {
@@ -5025,6 +5034,11 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                     ui.add_space(6.0);
                     if selection_page_row(ui, t, tl!("Copy to this phone")) {
                         copy_to_phone = true;
+                    }
+                    // The move is the copy's own run with the removal after it, so it sits beside
+                    // it and asks first (SL-J11.7).
+                    if selection_page_row(ui, t, tl!("Move to this phone")) {
+                        next = Some(PhoneSelectionPage::Move);
                     }
                 }
                 ui.add_space(6.0);
@@ -5059,6 +5073,35 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
                     }
                     ui.add_space(6.0);
                 }
+            });
+        }
+        PhoneSelectionPage::Move => {
+            dialog_page(ui, t, tl!("Move to this phone"), "phone_selection_move", &mut open, |ui| {
+                ui.label(RichText::new(move_question(ids.len())).size(13.0).strong());
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tl!("Their files go to the computer's Trash."))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tl!("Only the photos whose bytes this phone verified are removed."))
+                        .size(10.5)
+                        .color(t.text_faint),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!ids.is_empty(), Button::new(RichText::new(tl!("Move")).size(12.0)))
+                        .clicked()
+                    {
+                        move_to_phone = true;
+                    }
+                    if ui.button(RichText::new(tl!("Cancel")).size(12.0)).clicked() {
+                        next = Some(PhoneSelectionPage::Actions);
+                    }
+                });
             });
         }
         PhoneSelectionPage::Delete => {
@@ -5116,6 +5159,12 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
         actions.push(Action::CopyToPhone(ids.clone()));
         state.phone_selection_page = None;
     }
+    if move_to_phone {
+        // The copy lands first and the removal follows only the rows it proved, so the host owes
+        // the ordering and this page only owes the run (SL-J11.7).
+        actions.push(Action::MoveToPhone(ids.clone()));
+        state.phone_selection_page = None;
+    }
     if let Some(stars) = favorite {
         rate_selection(state, engine, stars);
         state.phone_selection_page = None;
@@ -5131,6 +5180,17 @@ fn phone_selection_menu_page(ui: &mut Ui, state: &mut UiState, t: &Tokens, engin
     if let Some(collection) = add_to {
         add_to_collection(state, engine, actions, &ids, collection);
         state.phone_selection_page = None;
+    }
+}
+
+/// The question a move off the computer asks (SL-J11.7): it names the run, because the answer
+/// takes those rows away from their library and nothing else.
+fn move_question(count: usize) -> String {
+    let n = format_count(count as u64);
+    if count == 1 {
+        crate::i18n::fmt("Move {n} photo off the computer?", &[("n", &n)])
+    } else {
+        crate::i18n::fmt("Move {n} photos off the computer?", &[("n", &n)])
     }
 }
 
@@ -49155,6 +49215,78 @@ mod tests {
         assert!(
             !says(&page, "Copy to this phone"),
             "the phone's own run offers no copy: {:?}",
+            spoken_labels(&page)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J11.7's move: the computer's run can leave the computer, but only through a question
+    /// that names the run and the computer's Trash, and the answer names exactly those rows.
+    #[test]
+    fn the_computers_run_asks_before_it_moves_off_the_computer() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-move-run");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        assert_eq!(ids.len(), 3, "the fixture's three photos");
+
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let (held, _) = phone_hold(&ctx, &mut state, &mut engine, &mut thumbs, first);
+        let second = middle(&held, "IMG_0002.jpg");
+        let (_two, _) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, second);
+        assert_eq!(state.selection.len(), 2);
+
+        // The computer's library is the one open: its run's page carries the row, and the row
+        // asks before a file leaves the computer.
+        state.library_source = LibraryChoice::Server;
+        state.library_active = LibraryChoice::Server;
+        state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+        let (menu, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            says(&menu, "Move to this phone"),
+            "the computer's run offers the move beside the copy: {:?}",
+            spoken_labels(&menu)
+        );
+        let (question, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&menu, "Move to this phone"));
+        assert!(actions.is_empty(), "the row asks before it moves anything");
+        assert!(
+            says(&question, "Move 2 photos off the computer?"),
+            "the question names the run: {:?}",
+            spoken_labels(&question)
+        );
+        assert!(
+            says(&question, "Their files go to the computer's Trash."),
+            "and where the files go: {:?}",
+            spoken_labels(&question)
+        );
+        assert!(
+            says(&question, "Only the photos whose bytes this phone verified are removed."),
+            "and what it will leave behind: {:?}",
+            spoken_labels(&question)
+        );
+        let (closed, actions) = phone_click(&ctx, &mut state, &mut engine, &mut thumbs, middle(&question, "Move"));
+        assert_eq!(
+            actions,
+            vec![Action::MoveToPhone(vec![ids[0], ids[1]])],
+            "the answer names exactly the run that came here"
+        );
+        assert_eq!(state.phone_selection_page, None, "the move closes both pages behind it");
+        assert!(state.phone_selecting, "the run stays in its mode");
+        assert_eq!(state.selection.len(), 2, "and keeps both frames");
+        assert!(says(&closed, "2 selected"), "the bar still counts it: {:?}", spoken_labels(&closed));
+
+        // This phone's own run has no such row: a file already here has not moved off a computer.
+        state.library_active = LibraryChoice::Phone;
+        state.phone_selection_page = Some(PhoneSelectionPage::Actions);
+        let (page, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        assert!(
+            !says(&page, "Move to this phone"),
+            "the phone's own run offers no move: {:?}",
             spoken_labels(&page)
         );
 

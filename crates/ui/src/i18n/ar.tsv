@@ -1365,6 +1365,16 @@
 	Add photos on the computer; they arrive here on the next sync.	أضف الصور على الحاسوب؛ ستصل إلى هنا عند المزامنة التالية.
 	Its backups are made on the computer.	تُنشأ نسخها الاحتياطية على الحاسوب.
 	Copy to this phone	نسخ إلى هذا الهاتف
+	Move to this phone	نقل إلى هذا الهاتف
+	Move	نقل
+	Move {n} photo off the computer?	نقل {n} صورة من الحاسوب؟
+	Move {n} photos off the computer?	نقل {n} صور من الحاسوب؟
+	Their files go to the computer's Trash.	تنتقل ملفاتها إلى سلة محذوفات الحاسوب.
+	Only the photos whose bytes this phone verified are removed.	لا تُحذف إلا الصور التي تحقّق هذا الهاتف من بايتاتها.
+	Moving {n} photo(s) off the computer…	نقل {n} صورة من الحاسوب…
+	Moved {n} photo(s) off the computer	نقلت {n} صورة من الحاسوب
+	The computer removed none of the photos; they are still on it	لم يحذف الحاسوب أي صورة؛ ما زالت عليه
+	Copied to this phone, but the computer did not remove them: {reason}	نُسخت إلى هذا الهاتف لكن الحاسوب لم يحذفها: {reason}
 	Copying {n} photo(s) from the computer…	جارٍ نسخ {n} من الصور من الحاسوب…
 	Copied {n} photo(s) to this phone	نُسخت {n} من الصور إلى هذا الهاتف
 	Those photos are already on this phone	تلك الصور موجودة على هذا الهاتف بالفعل

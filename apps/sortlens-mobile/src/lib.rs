@@ -1172,6 +1172,17 @@ impl App {
     /// own and a worker reads that folder into its catalog; the library on screen stays the
     /// computer's, because that is the library the run was chosen in.
     fn copy_to_phone(&mut self, ids: &[sortlens_core::PhotoId]) {
+        self.copy_to_phone_run(ids, false);
+    }
+
+    /// The computer's photographs moved off it into this phone's own library (SL-J11.7's owner
+    /// opt-in). The copy lands first and the computer then removes exactly the rows this phone
+    /// proved; the page has already named the run and the computer's Trash.
+    fn move_to_phone(&mut self, ids: &[sortlens_core::PhotoId]) {
+        self.copy_to_phone_run(ids, true);
+    }
+
+    fn copy_to_phone_run(&mut self, ids: &[sortlens_core::PhotoId], remove: bool) {
         if self.sources.active() != ActiveSource::Server {
             // Only the computer's rows have somewhere to come from, and a stale action must not
             // pretend this phone's own library is a source.
@@ -1204,12 +1215,15 @@ impl App {
             return;
         }
         let n = i18n::count(items.len() as u64);
-        self.ui.notice(i18n::fmt("Copying {n} photo(s) from the computer…", &[("n", &n)]));
-        self.link.copy(
-            items,
-            places::documents_downloads_dir(&self.data_dir),
-            backup::open_library(&self.data_dir),
-        );
+        let dir = places::documents_downloads_dir(&self.data_dir);
+        let library = backup::open_library(&self.data_dir);
+        if remove {
+            self.ui.notice(i18n::fmt("Moving {n} photo(s) off the computer…", &[("n", &n)]));
+            self.link.move_photos(items, dir, library);
+        } else {
+            self.ui.notice(i18n::fmt("Copying {n} photo(s) from the computer…", &[("n", &n)]));
+            self.link.copy(items, dir, library);
+        }
         self.ui.download_progress = self.link.copy_progress();
     }
 
@@ -1402,6 +1416,7 @@ impl App {
             Action::ReopenRollbackLibrary => self.reopen_rollback_library(),
             Action::SharePhotos(ids) => self.share_photos(&ids),
             Action::CopyToPhone(ids) => self.copy_to_phone(&ids),
+            Action::MoveToPhone(ids) => self.move_to_phone(&ids),
             Action::ViewOriginal(id) => self.start_view_original(ctx, id),
             Action::CancelViewOriginal(id) => self.cancel_view_original(ctx, id),
             Action::ShareChooseRendition { photo_id, kind } => self.share_choose_rendition(photo_id, kind),
@@ -2200,9 +2215,43 @@ impl App {
                 report,
                 library_error,
                 cancelled,
+                removed,
             }) => {
                 if cancelled {
                     self.ui.notice(i18n::tr("Download cancelled"));
+                } else if let Some(removal) = removed {
+                    // A move says what the computer did with the rows this phone proved, not what
+                    // the copy did: the copy landing is what the removal was allowed to name.
+                    match removal {
+                        Ok(removal) => {
+                            let moved = i18n::count(removal.applied);
+                            if removal.applied == 0 {
+                                self.ui
+                                    .notice_problem(i18n::tr("The computer removed none of the photos; they are still on it"));
+                            } else {
+                                let mut line = i18n::fmt("Moved {n} photo(s) off the computer", &[("n", &moved)]);
+                                if removal.failed > 0 {
+                                    let failed = i18n::count(removal.failed);
+                                    line.push_str(&i18n::fmt(", {n} failed", &[("n", &failed)]));
+                                }
+                                self.ui.notice(line);
+                            }
+                            // The batch is the computer's own receipt (SL-J11.7): its bin names
+                            // exactly this move, and the receipt says the Trash it went to.
+                            if let Some(batch) = removal.batch {
+                                self.ui.remote_receipt = Some(sortlens_ui::shell::RemoteReceipt {
+                                    batch,
+                                    mode: "trash".to_owned(),
+                                    applied: removal.applied,
+                                    failed: removal.failed,
+                                });
+                            }
+                        }
+                        Err(reason) => self.ui.notice_problem(i18n::fmt(
+                            "Copied to this phone, but the computer did not remove them: {reason}",
+                            &[("reason", &reason)],
+                        )),
+                    }
                 } else if report.failed > 0 {
                     let copied = i18n::count(report.copied.len() as u64);
                     let n = i18n::count(report.total() as u64);

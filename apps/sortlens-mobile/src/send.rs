@@ -124,6 +124,10 @@ pub struct CopyAnswer {
     pub library_error: Option<String>,
     /// Whether the person cancelled the download run before completion.
     pub cancelled: bool,
+    /// What a move then asked the computer for (SL-J11.7): the removal of exactly the rows this
+    /// phone verified, or the computer's reason for not removing them. A copy run carries `None`,
+    /// and so does a move that landed nothing.
+    pub removed: Option<Result<copy::Removal, String>>,
 }
 
 /// One copy from the computer into this phone's own library in flight.
@@ -1705,6 +1709,21 @@ impl DesktopLink {
     /// A copy with no token behind it starts nothing: an unpaired phone has no computer to copy
     /// from, and the host says so rather than promising an empty run.
     pub fn copy(&mut self, items: Vec<copy::Item>, dir: PathBuf, library: PathBuf) {
+        self.copy_run(items, dir, library, false);
+    }
+
+    /// Move the named photographs off the paired computer into this phone's own library
+    /// (SL-J11.7's owner opt-in).
+    ///
+    /// This is [`DesktopLink::copy`] and then one `photo.delete` over exactly the rows the copy
+    /// proved on this phone, in the computer's Trash mode the page named. The removal is asked
+    /// only after the folder has been read into this phone's catalog, so an interrupted run
+    /// leaves the computer's originals where they are; the answer carries both halves.
+    pub fn move_photos(&mut self, items: Vec<copy::Item>, dir: PathBuf, library: PathBuf) {
+        self.copy_run(items, dir, library, true);
+    }
+
+    fn copy_run(&mut self, items: Vec<copy::Item>, dir: PathBuf, library: PathBuf, remove: bool) {
         if self.copying.is_some() {
             return;
         }
@@ -1769,10 +1788,31 @@ impl DesktopLink {
                             } else {
                                 None
                             };
+                            // A move removes only what this phone can prove: the landing rows,
+                            // after the catalog read them, in the Trash mode the page named. A
+                            // cancelled run or a folder the catalog could not read removes
+                            // nothing — the computer keeps its originals until this phone is sure.
+                            let removed = if remove && !cancelled && library_error.is_none() && !report.landed.is_empty() {
+                                let ids: Vec<u64> = report.landed.iter().map(|id| id.0).collect();
+                                let params = serde_json::json!({ "ids": ids, "mode": "trash" });
+                                Some(
+                                    client
+                                        .call("photo.delete", &params)
+                                        .map(|answer| copy::Removal {
+                                            applied: answer.get("applied").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                                            failed: answer.get("failed").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                                            batch: answer.get("batch").and_then(serde_json::Value::as_u64),
+                                        })
+                                        .map_err(|error| error.to_string()),
+                                )
+                            } else {
+                                None
+                            };
                             Ok(CopyAnswer {
                                 report,
                                 library_error,
                                 cancelled,
+                                removed,
                             })
                         }
                         Err(error) => Err(error),
@@ -6316,6 +6356,118 @@ mod tests {
         let engine = Engine::open(&library).expect("the phone's library opens");
         let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, 10);
         assert_eq!(page.photos.len(), 1, "the copied photograph is the library's: {page:?}");
+    }
+
+    /// SL-J11.7's move: the bytes land here first, then the computer is asked to remove exactly
+    /// the rows this phone verified — one id, the run's own Trash mode — and the batch it files
+    /// is the receipt's.
+    #[test]
+    fn the_phones_move_removes_the_rows_it_verified_on_the_computer() {
+        use std::io::{Read as _, Write as _};
+        fn read_head(stream: &mut std::net::TcpStream) -> String {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).expect("the request head") == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            String::from_utf8_lossy(&head).into_owned()
+        }
+        let fixture = Fixture::new("phone-move-wire");
+        let photo = std::fs::read(fixture.jpeg("IMG_0101.jpg", [30, 90, 150], 64, 48)).expect("the fixture's jpeg");
+        let key = {
+            let path = fixture.root().join("key.jpg");
+            std::fs::write(&path, &photo).expect("the key's file writes");
+            sortlens_scan::content_key(&path, photo.len() as u64).expect("the key reads")
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the move port binds");
+        let addr = listener.local_addr().expect("local addr");
+        let answer = photo.clone();
+        let heard = Arc::new(Mutex::new(None::<serde_json::Value>));
+        let heard_worker = Arc::clone(&heard);
+        let server = std::thread::spawn(move || {
+            // The copy asks for the file's own route, once.
+            let (mut stream, _) = listener.accept().expect("the copy client connects");
+            let head = read_head(&mut stream);
+            assert!(head.starts_with("GET /original/1 "), "the file's own route: {head}");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the answer head");
+            stream.write_all(&answer).expect("the answer body");
+            drop(stream);
+
+            // The move then asks the registry for one delete, naming the landing row only.
+            let (mut stream, _) = listener.accept().expect("the move client connects");
+            let head = read_head(&mut stream);
+            assert!(head.starts_with("POST /api "), "the registry's one route: {head}");
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .and_then(|length| length.trim().parse::<usize>().ok())
+                .expect("the delete body's length");
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).expect("the delete body");
+            *heard_worker.lock().expect("the heard slot") = Some(serde_json::from_slice(&body).expect("the delete is JSON"));
+            let answer = br#"{"ok":true,"result":{"applied":1,"failed":0,"batch":31}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the delete answer head");
+            stream.write_all(answer).expect("the delete answer body");
+        });
+        let dir = fixture.root().join("From computer");
+        let library = fixture.root().join("Library");
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-move", DEVICE);
+        link.move_photos(
+            vec![copy::Item {
+                id: PhotoId(1),
+                name: "IMG_0101.jpg".to_owned(),
+                key,
+            }],
+            dir.clone(),
+            library.clone(),
+        );
+        assert!(link.copying(), "the move says it is in flight");
+        let mut got = None;
+        for _ in 0..40_000 {
+            if let Some(answer) = link.poll_copy() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let answer = got.expect("the move answers").expect("the move lands");
+        server.join().expect("the fake desktop finishes");
+        assert_eq!(answer.report.copied.len(), 1);
+        assert_eq!(answer.report.landed, vec![PhotoId(1)], "only the row the phone proved");
+        assert!(
+            answer.library_error.is_none(),
+            "the phone's catalog reads the folder: {:?}",
+            answer.library_error
+        );
+        assert_eq!(
+            answer.removed,
+            Some(Ok(copy::Removal {
+                applied: 1,
+                failed: 0,
+                batch: Some(31)
+            })),
+            "the computer's removal comes back with the move"
+        );
+        let heard = heard.lock().expect("the heard slot").take().expect("the computer heard the delete");
+        assert_eq!(heard["method"], serde_json::json!("photo.delete"));
+        assert_eq!(heard["params"]["ids"], serde_json::json!([1]), "exactly the row that landed here");
+        assert_eq!(heard["params"]["mode"], serde_json::json!("trash"), "the Trash the page named");
+        assert_eq!(std::fs::read(dir.join("IMG_0101.jpg")).expect("the file lands here"), photo);
+        assert!(!link.copying(), "the answer ends the run");
+        let engine = Engine::open(&library).expect("the phone's library opens");
+        let page = engine.page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, 10);
+        assert_eq!(page.photos.len(), 1, "the moved photograph is this phone's: {page:?}");
     }
 
     /// Encode a tiny valid 4x4 WebP thumbnail tagged by `seed` in the red channel so worker-side

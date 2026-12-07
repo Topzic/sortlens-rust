@@ -649,7 +649,9 @@ impl App {
             Action::SharePhotos(_) => self.ui.notice(i18n::tr("Sharing is the phone app's; the desktop exports copies")),
             // A copy between sources is the phone's road: the desktop's library is the only source
             // it reads, so there is no second library to copy a run into and no row paints it.
+            // The move is the same road with the removal after it, and the same answer.
             Action::CopyToPhone(_)
+            | Action::MoveToPhone(_)
             | Action::ShareChooseRendition { .. }
             | Action::ShareCancel
             | Action::DownloadCancel

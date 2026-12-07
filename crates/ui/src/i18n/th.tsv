@@ -1366,6 +1366,16 @@
 	Add photos on the computer; they arrive here on the next sync.	เพิ่มรูปภาพบนคอมพิวเตอร์ แล้วรูปจะมาถึงที่นี่ในการซิงก์ครั้งถัดไป
 	Its backups are made on the computer.	การสำรองข้อมูลทำบนคอมพิวเตอร์
 	Copy to this phone	คัดลอกไปยังโทรศัพท์เครื่องนี้
+	Move to this phone	ย้ายไปยังโทรศัพท์นี้
+	Move	ย้าย
+	Move {n} photo off the computer?	ย้ายรูปภาพ {n} รูปออกจากคอมพิวเตอร์หรือไม่
+	Move {n} photos off the computer?	ย้ายรูปภาพ {n} รูปออกจากคอมพิวเตอร์หรือไม่
+	Their files go to the computer's Trash.	ไฟล์จะไปยังถังขยะของคอมพิวเตอร์
+	Only the photos whose bytes this phone verified are removed.	จะลบเฉพาะรูปภาพที่โทรศัพท์นี้ตรวจสอบไบต์แล้วเท่านั้น
+	Moving {n} photo(s) off the computer…	กำลังย้ายรูปภาพ {n} รูปออกจากคอมพิวเตอร์…
+	Moved {n} photo(s) off the computer	ย้ายรูปภาพ {n} รูปออกจากคอมพิวเตอร์แล้ว
+	The computer removed none of the photos; they are still on it	คอมพิวเตอร์ไม่ได้ลบรูปภาพเลย รูปภาพยังอยู่ที่นั่น
+	Copied to this phone, but the computer did not remove them: {reason}	คัดลอกไปยังโทรศัพท์นี้แล้ว แต่คอมพิวเตอร์ไม่ได้ลบ: {reason}
 	Copying {n} photo(s) from the computer…	กำลังคัดลอกรูป {n} รูปจากคอมพิวเตอร์…
 	Copied {n} photo(s) to this phone	คัดลอกรูป {n} รูปไปยังโทรศัพท์เครื่องนี้แล้ว
 	Those photos are already on this phone	รูปเหล่านั้นอยู่ในโทรศัพท์เครื่องนี้แล้ว

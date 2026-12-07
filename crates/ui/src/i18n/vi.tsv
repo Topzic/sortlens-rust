@@ -1364,6 +1364,16 @@
 	Add photos on the computer; they arrive here on the next sync.	Thêm ảnh trên máy tính; chúng sẽ đến đây trong lần đồng bộ tiếp theo.
 	Its backups are made on the computer.	Bản sao lưu được tạo trên máy tính.
 	Copy to this phone	Sao chép sang điện thoại này
+	Move to this phone	Chuyển sang điện thoại này
+	Move	Chuyển
+	Move {n} photo off the computer?	Chuyển {n} ảnh khỏi máy tính?
+	Move {n} photos off the computer?	Chuyển {n} ảnh khỏi máy tính?
+	Their files go to the computer's Trash.	Các tệp sẽ vào Thùng rác của máy tính.
+	Only the photos whose bytes this phone verified are removed.	Chỉ những ảnh mà điện thoại này đã xác minh byte mới bị xoá.
+	Moving {n} photo(s) off the computer…	Đang chuyển {n} ảnh khỏi máy tính…
+	Moved {n} photo(s) off the computer	Đã chuyển {n} ảnh khỏi máy tính
+	The computer removed none of the photos; they are still on it	Máy tính không xoá ảnh nào; chúng vẫn còn ở đó
+	Copied to this phone, but the computer did not remove them: {reason}	Đã sao chép sang điện thoại này nhưng máy tính không xoá: {reason}
 	Copying {n} photo(s) from the computer…	Đang sao chép {n} ảnh từ máy tính…
 	Copied {n} photo(s) to this phone	Đã sao chép {n} ảnh sang điện thoại này
 	Those photos are already on this phone	Những ảnh đó đã có trên điện thoại này
