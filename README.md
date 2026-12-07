@@ -33,23 +33,23 @@ scripts and AI agents.
 > diagnostics bundle that redacts your paths, and an MCP server — all driven by one command registry
 > that the window, the CLI and an agent share.
 >
-> Two buildable rows stay open in `docs/ROADMAP.md`: **SL-J10**, the phone app's remaining half, and
-> **SL-J11**, the phone's library source. The interface language closed on 2026-11-26, with a
-> whole-source audit that fails on any hand-spelled paint, notice or dialog literal. **SL-J10** is the
-> phone app's remaining half: the crate, the phone layout, pairing and a signed APK are in; a run on a
-> device, the iOS Photos library, an `.ipa`, a Play bundle and a persistent release key are not.
-> **SL-J11** makes the source a choice rather than a fact: the phone's whole shell runs on either its
-> own library or the owner's computer, picked in onboarding and switchable in Settings, with `Both`
-> meaning both configured and one active at a time. Its phases, the design record and what is honestly
-> still missing are in `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section; the computer it
-> reads is the same paired, pinned-TLS one, never a hosted service. The whole first-run passage — the
-> source question, the pairing link, the launch sync and the chip's switch — is walked on the simulator
-> by `scripts/maestro/phone-sources.yaml`. The "Deliberately absent from M10"
-> table holds only work that needs something outside the repository (an Apple signing identity,
-> installer toolchains, a screen-reader session, a chosen palette with a redistribution licence, the
-> owner's 1.0 tag). The backlog holds what is buildable but outside that
-> plan, and `docs/PERF.md` lists the budgets this machine cannot measure. Every bottom-bar destination
-> opens today.
+> One buildable row stays open in `docs/ROADMAP.md`: **SL-J10**, the phone app's remaining half. The
+> interface language closed on 2026-11-26, with a whole-source audit that fails on any hand-spelled
+> paint, notice or dialog literal. **SL-J10** is the phone app's remaining half: the crate, the phone
+> layout, pairing and a signed APK are in; a run on a device, the iOS Photos library, an `.ipa`, a
+> Play bundle and a persistent release key are not. **SL-J11** closed on 2026-12-07: it makes the
+> source a choice rather than a fact — the phone's whole shell runs on either its own library or the
+> owner's computer, picked in onboarding and switchable in Settings, with `Both` meaning both
+> configured and one active at a time. Its phases, the design record and the one proof still
+> outstanding (the AndroidKeyStore calls on a real phone) are in `docs/MOBILE_PLAN.md`'s "Library
+> sources (SL-J11)" section; the computer it reads is the same paired, pinned-TLS one, never a hosted
+> service. The whole first-run passage — the source question, the pairing link, the launch sync and
+> the chip's switch — is walked on the simulator by `scripts/maestro/phone-sources.yaml`. The
+> "Deliberately absent from M10" table holds only work that needs something outside the
+> repository (an Apple signing identity, installer toolchains, a screen-reader session, a chosen
+> palette with a redistribution licence, the owner's 1.0 tag). The backlog holds what is buildable but
+> outside that plan, and `docs/PERF.md` lists the budgets this machine cannot measure. Every bottom-bar
+> destination opens today.
 
 ## Read the plan
 
@@ -168,15 +168,15 @@ thumbnails, the shipped coastline and the tile-folder map have already shipped.
   entry points, a phone layout, settings and Send to desktop. CI compiles both targets, and the release
   workflow produces a signed APK. Still open: a run on a device, the iOS Photos library, an `.ipa`, a
   Play App Bundle, and a release key that lets one APK update another.
-- **Library source (SL-J11).** The phone's shell runs on its own library or the paired computer's,
-  and every phase the contract names is built: onboarding's source question, Settings' switch and
-  the chip, the mirror's sync and reads, the wire's writes and staged cull, the upload's dedupe,
-  and the merged timeline behind the owner's opt-in (`Open both libraries` lists both libraries once
-  by content key, with the badge of the one each row is shown from). Android now seals the token
-  and the pinned fingerprint under an AndroidKeyStore key into a `0600` document rather than the
-  plaintext file (an older build's file is drained on first read, and a key store that refuses the
-  work falls back to it); the framework calls still need an Android device, which this tree has
-  none of, as `docs/REMOTE.md` says.
+- **Library source (SL-J11).** Closed 2026-12-07 on every buildable rung. The phone's shell runs on
+  its own library or the paired computer's: onboarding's source question, Settings' switch and the
+  chip, the mirror's sync and reads, the wire's writes and staged cull, the upload's dedupe, and the
+  merged timeline behind the owner's opt-in (`Open both libraries` lists both libraries once by
+  content key, with the badge of the one each row is shown from). Android seals the token and the
+  pinned fingerprint under an AndroidKeyStore key into a `0600` document rather than the plaintext
+  file (an older build's file is drained on first read, and a key store that refuses the work falls
+  back to it); the framework calls still need an Android device, which this tree has none of, as
+  `docs/REMOTE.md` says.
 - **`craft-ipc`.** Declared and unused. Nothing in the app consumes it yet.
 - **Scale benches.** 100k scroll time, RSS and GPU frame time are listed in `docs/PERF.md` as
   unmeasured on this machine.

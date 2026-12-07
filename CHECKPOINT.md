@@ -1,5 +1,52 @@
 # Checkpoint
 
+## 2026-12-07 (two-hundred-and-sixty-first) — the sources row closes, and the gates stop asking for the limit the bridge removed
+
+- **Slice.** SL-J11.8's closure and, with it, SL-J11. Every sub-rung had already landed; the one
+  proof left is the AndroidKeyStore walk on hardware this tree does not have, which the sub-rung
+  records rather than claims, so the row is ticked with that sentence attached. The closure's own
+  change is the paired gates, which had fallen behind the code. `cargo xtask docs` still demanded
+  the pre-bridge honest note (Android keeps its token "in a `0600` file rather than the Keystore")
+  and would have failed a guide that stopped promising the file, while the guide had already
+  recorded the sealed copy; the token gate now requires the `0600` document sealed under an
+  AndroidKeyStore key *and* the plaintext file as its refused-seal fallback, refuses both the
+  retired limit and the stronger "the token is in the Android Keystore" claim, and requires
+  `docs/MOBILE_PLAN.md` to record the same. The README side was ungated prose: its status
+  paragraph and its "What is still open" list are now read from `docs/ROADMAP.md`'s `3b.`/`3c.`
+  checkboxes, so `One buildable row stays open` names SL-J10, the SL-J11 bullet is a dated
+  `Closed 2026-12-07` note, and the list still refuses the retired "waits on a host project"
+  sentence. ROADMAP's own history is amended where it contradicted itself (the honest-note sub-rung
+  says the bridge landed after it and names the renamed gate; its preamble no longer says a file
+  only). No interface string, so the six catalogues are untouched, and nothing paints, so no
+  screenshot set changed.
+- **Fail-then-pass.** `xtask`'s `the_sweep_reports_a_readme_that_keeps_a_closed_source_row_open`
+  and `the_sweep_reports_a_status_paragraph_that_counts_a_closed_row_as_open` did not compile
+  against the shipped gate (E0425: no function `readme_open_list_names_open_rows` in this scope)
+  and pass now; `the_android_token_store_note_names_the_sealed_copy_and_its_fallback`
+  replaces `the_android_token_store_note_cannot_be_lost_or_upgraded` and red first at
+  `assert_eq!(problems.len(), 3)` (the sample guide was missing the sealed sentence and its
+  fallback), green after; `the_sweep_reports_an_open_list_that_retires_a_built_rung` red first on
+  the sample still saying "waits on a host project", green after.
+- **Gates.** `cargo fmt --all -- --check` clean; `cargo clippy -p xtask --all-targets -- -D
+  warnings` exit 0; `cargo test -p xtask --bin xtask -- --skip
+  ios::tests::a_stopped_app_is_not_a_launch` 103 passed, 1 filtered; `cargo xtask snapshot` 5
+  passed; `cargo xtask layers`, `roots`, `assets`, `version`, `attribution`, `a11y`, `templates`,
+  `workflows` each exit 0. `cargo xtask ci` exit 1 after its `fmt`, `clippy --workspace` and every
+  earlier step passed: it stops at `cargo test --workspace` on another loop's uncommitted
+  `xtask/src/ios.rs` (`ios::tests::a_stopped_app_is_not_a_launch`, 103 passed, 1 failed), which is
+  not in this commit, so the checks that step skipped were run one by one above. `cargo xtask docs`
+  fails exactly one item, that same loop's untracked `docs/SL-J12_MEDIA_PERF.md` ("is not
+  mentioned anywhere in README.md"); every other document check is clean. Not run: `cargo xtask
+  mobile` (no Android NDK here, which is also why the Keystore walk stays open) and `cargo xtask
+  screenshots` (nothing paints).
+- **Files.** `README.md`, `xtask/src/main.rs`, `docs/ROADMAP.md`, `docs/MOBILE_PLAN.md`,
+  `CHECKPOINT.md`.
+- **Next.** SL-J11 is closed: every phase the contract names is built and ticked, and the loop has
+  no buildable rung left — the only remainder is the AndroidKeyStore walk on a real phone, which
+  this machine cannot supply. The sources-loop lease is therefore left disabled (`restore-sortlens-
+  sources-2026-12-04`), as the contract allows once every SL-J11 phase is done: a later tick would
+  have nothing to ship in its own row.
+
 ## 2026-12-07 (two-hundred-and-sixtieth) — a forgotten pairing does not come back from the copy the key store would not replace
 
 - **Slice.** SL-J11.8's Keystore vault, the mirror image of the fallback rule the previous entry

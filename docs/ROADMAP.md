@@ -4269,7 +4269,7 @@ the on-device Files/Documents round trip remains open.
     `Both` badge. A row taps through: the host switches the shell through the shared
     `switch_library` when needed, finds the photograph by content key, and the shell opens it in
     the viewer.
-  - [ ] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
+  - [x] SL-J11.8 Connectivity hardening: QR or deep-link pairing payload (host, port, fingerprint,
     one-time code), reconnect and backoff states, revocation UI, a VPN guide, plaintext refusal off
     loopback and Android Keystore parity or an honest note.
     - [x] The pairing link: `sortlens_remote::link` carries the address, port, pinned certificate and
@@ -4302,9 +4302,9 @@ the on-device Files/Documents round trip remains open.
       VPN/overlay the owner already runs, `--bind lan`'s pinned identity and printed
       `sortlens://pair` line, the retry schedule when the computer is away, and the routes it
       never takes (no port forwarding, no relay, no plaintext link off this machine). It records
-      that Android still keeps its token in a `0600` file rather than the Keystore, which is the
-      honest note this row allows in place of that parity. `cargo xtask docs` now fails when the
-      guide stops naming the link, the flag or the plaintext route. Landed 2026-12-06.
+      the token store honestly with the sealed copy the bridge below makes; the limit it first
+      stated is amended there. `cargo xtask docs` fails when the guide stops naming the link, the
+      flag or the plaintext route. Landed 2026-12-06.
     - [x] A QR code: `sortlens_remote::qr::PairingQr` encodes the same `sortlens://pair` line with
       `qrcodegen` (medium error correction and the specification's four-module quiet zone) and paints
       it black on white in half-block cells, two module rows per character; `sortlens-server` prints it
@@ -4313,12 +4313,17 @@ the on-device Files/Documents round trip remains open.
       `crates/remote`'s `a_pairing_link_becomes_a_qr_a_camera_can_locate` and the server's
       `a_terminal_start_paints_the_pairing_link_as_a_qr`. Landed 2026-12-06.
     - [x] The token store's honest note, the half this row allows in place of Keystore parity:
-      `apps/sortlens-mobile` has no Java or Kotlin layer, so the secure store opens the iOS Keychain
-      on iOS and its private `0600` file everywhere else, Android included. `cargo xtask docs` now
-      fails when `docs/REMOTE.md` stops saying that or when any document claims the token is in the
-      Android Keystore, proven by `xtask`'s
-      `the_android_token_store_note_cannot_be_lost_or_upgraded`. Landed 2026-12-07. The Keystore
-      bridge itself waits on an Android host project.
+      `apps/sortlens-mobile` had no Java or Kotlin layer, so the secure store opened the iOS
+      Keychain on iOS and its private `0600` file everywhere else, Android included. `cargo xtask
+      docs` failed when `docs/REMOTE.md` stopped saying that or when any document claimed the token
+      is in the Android Keystore, proven then by `xtask`'s
+      `the_android_token_store_note_cannot_be_lost_or_upgraded` (renamed in the amendment below).
+      Landed 2026-12-07.
+      **Amended 2026-12-07:** the Keystore bridge below then landed, so the guide records the
+      sealed `0600` document under an AndroidKeyStore key and the plaintext file only as the
+      fallback; the gate is now `the_android_token_store_note_names_the_sealed_copy_and_its_fallback`,
+      which requires that pair and refuses both the retired "file rather than the Keystore" limit
+      and the stronger "the token is in the Android Keystore" claim.
     - [x] Android's intent filter: `cargo xtask android` writes the bundle metadata the way `ios`
       writes its Info.plist — `target/android-bundle/app.sortlens.mobile/` holds the manifest (the
       native `NativeActivity` task with `MAIN`/`LAUNCHER`, and a second `SortlensActivity` carrying
@@ -4360,6 +4365,11 @@ the on-device Files/Documents round trip remains open.
       `forgetting_outlives_a_key_store_that_would_not_replace_the_document` (red against the
       shipped code, `Some("6f1d2c…")` where `None` was expected), green after; the seven other
       `sealed` tests stay green. `docs/REMOTE.md` says the same rule.
+    **Closed 2026-12-07:** every rung above is ticked. The one proof the closure cannot supply is
+    the AndroidKeyStore walk on hardware this tree does not have; the sub-rung records it rather
+    than claiming it. `cargo xtask docs` now holds the guide to the sealed `0600` copy under an
+    AndroidKeyStore key and to the plaintext file as its fallback, and refuses the pre-bridge
+    "a file rather than the Keystore" limit and the retired "waits on a host project" claim.
   - [x] SL-J11.9 Verification and docs sweep: full gates, a fresh toolchain and device probe, an honestly
     recorded walk, ROADMAP ticked, README status, a CHECKPOINT entry and a search for the stale phrases.
     **Part landed 2026-12-06:** the stale-phrase search. Two current sentences still promised a

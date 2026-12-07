@@ -1307,13 +1307,15 @@ fn docs() -> Result<(), String> {
     // only while the retired sentence stays out and the sentence that replaced it stays in.
     let mobile_plan = fs::read_to_string("docs/MOBILE_PLAN.md").map_err(|error| format!("docs/MOBILE_PLAN.md: {error}"))?;
     problems.extend(retired_library_claims(&mobile_plan, &architecture));
-    // SL-J11.8's honest note for the token store: the guide states the limit and the plan records it.
+    // SL-J11.8's closure: the guide names the sealed copy the AndroidKeyStore makes and the file
+    // only as its fallback, and the plan records the same.
     problems.extend(android_token_store(&remote, std::slice::from_ref(&mobile_plan)));
-    // SL-J11.9's open list: the status paragraph calls SL-J11 a buildable row that stays open, and
-    // the list a reader scrolls to has to say what is left of it.
-    problems.extend(readme_open_list_names_sources(&readme));
+    // SL-J11's closing sweep: the status count and the open list are read from the roadmap, so a
+    // ticked row cannot stay described as open and an open row cannot disappear from the list.
+    problems.extend(readme_open_list_names_open_rows(&readme, &roadmap));
+    problems.extend(readme_status_counts_open_rows(&readme, &roadmap));
     // The same list may not name a rung that has shipped as still missing: the merged timeline has
-    // a door and Android opens the pairing link, so only the Keystore bridge is left in that row.
+    // a door, Android opens the pairing link, and the Keystore bridge is in `sealed.rs`.
     problems.extend(retired_sources_limits(&readme));
 
     // Every crate and app in the workspace is named in the layer diagram.
@@ -1424,14 +1426,13 @@ fn readme_open_list(readme: &str) -> Option<&str> {
     Some(body.find("\n### ").or_else(|| body.find("\n## ")).map_or(body, |end| &body[..end]))
 }
 
-/// The rungs the source feature has already shipped, which the open list may not deny (SL-J11.9).
-///
 /// The merged timeline got its door on 2026-12-07 — `Open both libraries` in Settings' library
 /// source section, the page behind it, and a row that opens its photograph in the owning library —
-/// and Android opens the pairing link through the intent filter `cargo xtask android` generates the
-/// same day. The list kept saying the timeline "stays behind the owner's explicit opt-in, since
-/// nothing opens it yet" and named "Android's intent filter and Keystore bridge" as one wait, which
-/// told a reader that two shipped rungs were missing and hid the one that is: the Keystore bridge.
+/// Android opens the pairing link through the intent filter `cargo xtask android` generates the
+/// same day, and `sealed.rs` seals the token under an AndroidKeyStore key. The list once said the
+/// timeline "stays behind the owner's explicit opt-in, since nothing opens it yet" and named the
+/// intent filter and a Keystore bridge that "waits on a host project"; all three rungs shipped, so
+/// naming any of them as missing tells a reader the source row is less finished than it is.
 /// This is a fact a later edit can quietly undo, so it is checked rather than left to prose.
 ///
 /// Only the open list is read: the dated progress notes keep their history, and a note that records
@@ -1450,22 +1451,96 @@ fn retired_sources_limits(readme: &str) -> Vec<String> {
     }
     if folded.contains("intent filter") {
         problems.push(
-            "README.md's \"What is still open\" still names Android's intent filter, which `cargo xtask android` generates since 2026-12-07; the row's remaining limit is the Keystore bridge"
+            "README.md's \"What is still open\" still names Android's intent filter, which `cargo xtask android` generates since 2026-12-07"
+                .to_string(),
+        );
+    }
+    if folded.contains("waits on a host project") {
+        problems.push(
+            "README.md's \"What is still open\" still says Android's Keystore bridge waits on a host project, which `sealed.rs` and `cargo xtask android` supply since 2026-12-07"
                 .to_string(),
         );
     }
     problems
 }
 
-fn readme_open_list_names_sources(readme: &str) -> Vec<String> {
+/// The two buildable rows README's status names, paired with the ROADMAP row that decides each.
+const BUILDABLE_ROWS: [(&str, &str); 2] = [("SL-J10", "3b."), ("SL-J11", "3c.")];
+
+/// Whether `docs/ROADMAP.md`'s `prefix` row is still open (`Some(true)`), ticked (`Some(false)`),
+/// or absent (`None`), read from the checkbox the roadmap already uses.
+fn roadmap_row_open(roadmap: &str, prefix: &str) -> Option<bool> {
+    roadmap.lines().find_map(|line| {
+        // The buildable rows are the top-level ones; indented `3b.`-numbered sub-items under a
+        // phase are a different list, so only a marker at column zero counts.
+        let line = line.trim_end();
+        let (open, row) = if let Some(row) = line.strip_prefix("- [ ] ") {
+            (true, row)
+        } else {
+            (false, line.strip_prefix("- [x] ")?)
+        };
+        row.starts_with(prefix).then_some(open)
+    })
+}
+
+/// The first line of the open list's bullet for `row`, which is where its status word is written.
+fn open_list_bullet<'a>(section: &'a str, row: &str) -> Option<&'a str> {
+    section
+        .lines()
+        .find(|line| line.trim_start().starts_with("- **") && line.contains(&format!("({row})")))
+}
+
+/// The README's "What is still open" list has to agree with `docs/ROADMAP.md`.
+///
+/// Closing SL-J11.8 ticks `3c.` in the roadmap, so the source row may stay in the list only as a
+/// dated "Closed" note; the phone row is still open and may not disappear. This is the fact a
+/// later tick can quietly contradict, so it is read from the roadmap rather than restated.
+fn readme_open_list_names_open_rows(readme: &str, roadmap: &str) -> Vec<String> {
     let Some(section) = readme_open_list(readme) else {
         return vec!["README.md has no \"What is still open\" section, where the open rows are listed".to_string()];
     };
-    ["SL-J10", "SL-J11"]
-        .into_iter()
-        .filter(|row| !section.contains(row))
-        .map(|row| format!("README.md's \"What is still open\" does not name {row}, a row docs/ROADMAP.md leaves open"))
-        .collect()
+    let mut problems = Vec::new();
+    for (row, prefix) in BUILDABLE_ROWS {
+        match roadmap_row_open(roadmap, prefix) {
+            Some(true) => {
+                if open_list_bullet(section, row).is_none() {
+                    problems.push(format!(
+                        "README.md's \"What is still open\" does not name {row}, a row docs/ROADMAP.md leaves open"
+                    ));
+                }
+            }
+            Some(false) => {
+                if open_list_bullet(section, row).is_some_and(|bullet| !bullet.to_lowercase().contains("closed")) {
+                    problems.push(format!(
+                        "README.md's \"What is still open\" still carries {row}, which docs/ROADMAP.md ticks"
+                    ));
+                }
+            }
+            None => problems.push(format!("docs/ROADMAP.md has no {prefix} row for {row}")),
+        }
+    }
+    problems
+}
+
+/// The status paragraph's count is the same fact from the other side: two rows while both are
+/// open, one after the source row closes.
+fn readme_status_counts_open_rows(readme: &str, roadmap: &str) -> Vec<String> {
+    let open = BUILDABLE_ROWS
+        .iter()
+        .filter(|(_, prefix)| roadmap_row_open(roadmap, prefix) == Some(true))
+        .count();
+    let expected = match open {
+        0 => "No buildable row stays open",
+        1 => "One buildable row stays open",
+        _ => "Two buildable rows stay open",
+    };
+    if readme.contains(expected) {
+        Vec::new()
+    } else {
+        vec![format!(
+            "README.md's status does not say \"{expected}\", which is what docs/ROADMAP.md shows ({open} open buildable row(s))"
+        )]
+    }
 }
 
 /// A claim as it reads once the wrapping is gone.
@@ -1481,36 +1556,50 @@ fn fold_claims(text: &str) -> String {
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
+/// The Android token store's note (SL-J11.8).
 ///
-/// Android has no Java or Kotlin layer in this tree, so it keeps the paired bearer token in a
-/// private file beside its catalogue, and the row allows that in place of the Keystore only while
-/// the limit is stated. `docs/REMOTE.md` has to keep saying it, so a person reading the guide
-/// knows what the phone holds; and the guide may not say the token is kept in the Keystore, because
-/// that sentence would be false until the bridge lands. Reading the plan's note too keeps every
-/// guide that predates M8 honest. The phrases are folded the same way as `retired_library_claims`.
+/// The bridge landed: `sealed::SealedVault` seals the paired token and the pinned fingerprint
+/// into one `0600` document under a key the AndroidKeyStore makes. The guide has to say that,
+/// name the plaintext file only as the fallback a refusing key store leaves the secret in, and
+/// not regress to the pre-bridge limit ("a file rather than the Keystore"). The token is sealed
+/// under a Keystore key, not stored in the Keystore, so that stronger claim is still refused.
 fn android_token_store(guide: &str, documents: &[String]) -> Vec<String> {
-    let claims = "keeps its token in a 0600 file";
+    let folded = fold_claims(guide);
+    let retired = "rather than in the android keystore";
+    let upgraded = "token is in the android keystore";
     let mut problems = Vec::new();
-    let kept = fold_claims(guide).contains(claims);
-    // A sentence that says where the token is *not* kept names the Keystore to refuse it, so only a
-    // claim that it is kept there counts as the upgrade this build has not made.
-    let upgraded = fold_claims(guide).contains("token is in the android keystore");
-    if !kept {
-        problems.push(format!(
-            "docs/REMOTE.md no longer says Android {claims} beside its catalogue, the limit SL-J11.8 records instead of Keystore parity"
-        ));
-    }
-    if kept && upgraded {
+    if !(folded.contains("seal") && folded.contains("0600 document") && folded.contains("androidkeystore")) {
         problems.push(
-            "docs/REMOTE.md says the token is kept rather than in the Android Keystore, which no bridge in this tree does".to_string(),
+            "docs/REMOTE.md no longer says Android has sealed its token and the pinned fingerprint into one 0600 document under an AndroidKeyStore key, which the bridge does"
+                .to_string(),
         );
     }
-    let said = documents.iter().any(|text| fold_claims(text).contains(claims));
-    if !said {
-        problems.push(format!(
-            "docs/MOBILE_PLAN.md no longer records that Android {claims} rather than the Keystore (SL-J11.8)"
-        ));
+    if !folded.contains("key store refuses to make the key") {
+        problems.push(
+            "docs/REMOTE.md no longer says a key store that refuses to make the key leaves the token in a 0600 file, the fallback that keeps a pairing".to_string(),
+        );
+    }
+    if folded.contains(retired) {
+        problems.push(
+            "docs/REMOTE.md still says Android keeps its token in a file rather than the Keystore, which the Keystore bridge makes untrue"
+                .to_string(),
+        );
+    }
+    if folded.contains(upgraded) {
+        problems.push(
+            "docs/REMOTE.md says the token is in the Android Keystore; it is sealed in a document under a key the Keystore makes"
+                .to_string(),
+        );
+    }
+    let recorded = documents.iter().any(|text| {
+        let folded = fold_claims(text);
+        folded.contains("seal") && folded.contains("0600 document") && folded.contains("androidkeystore")
+    });
+    if !recorded {
+        problems.push(
+            "docs/MOBILE_PLAN.md no longer records that Android seals its token into one 0600 document under an AndroidKeyStore key (SL-J11.8)"
+                .to_string(),
+        );
     }
     problems
 }
@@ -1756,23 +1845,44 @@ mod tests {
         assert!(missing[0].contains("reads either library"), "{missing:?}");
     }
 
-    /// SL-J11.9's sweep: the README's open list has to name what is left of the source feature, so
-    /// the status paragraph cannot claim a buildable row that the list below never describes.
+    /// SL-J11's closing sweep: a row `docs/ROADMAP.md` has ticked may stay in the README as a
+    /// dated "Closed" note, but it may not still be listed as open; a row the roadmap leaves open
+    /// must be listed. The source row's tick is the fact this moves.
     #[test]
-    fn the_sweep_reports_an_open_list_that_forgets_the_sources_row() {
-        let open = "### What is still open\n\n- **Scale benches.** unmeasured.\n\nWork that needs something.";
-        let problems = readme_open_list_names_sources(open);
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems[0].contains("SL-J10"), "{problems:?}");
-        assert!(problems[1].contains("SL-J11"), "{problems:?}");
+    fn the_sweep_reports_a_readme_that_keeps_a_closed_source_row_open() {
+        let roadmap = "- [ ] 3b. **`apps/sortlens-mobile` (SL-J10)** — the native app.\n- [x] 3c. **Library sources (SL-J11)** — the phone's library source.\n";
+        let stale = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** The phone's shell runs on either library.\n";
+        let problems = readme_open_list_names_open_rows(stale, roadmap);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("SL-J11"), "{problems:?}");
 
-        let kept = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** Still open: Android's Keystore bridge; the token is in a file there.\n\nWork that needs something.";
-        assert!(readme_open_list_names_sources(kept).is_empty(), "the recorded remainder passes");
-        // A mention above the open list is not the list: the status paragraph names SL-J11 already.
-        let elsewhere = "**SL-J11** makes the source a choice.\n\n### What is still open\n\n- **Phone app (SL-J10).**\n";
-        let above = readme_open_list_names_sources(elsewhere);
-        assert_eq!(above.len(), 1, "a mention above the list is not the list: {above:?}");
-        assert!(above[0].contains("SL-J11"), "{above:?}");
+        let closed = "### What is still open\n\n- **Phone app (SL-J10).** Still open: a run on a device.\n- **Library source (SL-J11).** Closed 2026-12-07 on every buildable rung; the Keystore walk needs a phone.\n";
+        assert!(
+            readme_open_list_names_open_rows(closed, roadmap).is_empty(),
+            "the closed wording passes: {:?}",
+            readme_open_list_names_open_rows(closed, roadmap)
+        );
+
+        // A row the roadmap leaves open may not disappear from the list.
+        let missing = "### What is still open\n\n- **Library source (SL-J11).** Closed 2026-12-07.\n";
+        let problems = readme_open_list_names_open_rows(missing, roadmap);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("SL-J10"), "{problems:?}");
+    }
+
+    /// The status paragraph's count is the same fact from the other side: two rows while both are
+    /// open, one after the source row closes. A stale count sends a reader to a list that no longer
+    /// describes it.
+    #[test]
+    fn the_sweep_reports_a_status_paragraph_that_counts_a_closed_row_as_open() {
+        let roadmap = "- [ ] 3b. **`apps/sortlens-mobile` (SL-J10)**.\n- [x] 3c. **Library sources (SL-J11)**.\n";
+        let two = "> Two buildable rows stay open in `docs/ROADMAP.md`: **SL-J10** and **SL-J11**.";
+        let problems = readme_status_counts_open_rows(two, roadmap);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("One buildable row"), "{problems:?}");
+
+        let one = "> One buildable row stays open in `docs/ROADMAP.md`: **SL-J10**.";
+        assert!(readme_status_counts_open_rows(one, roadmap).is_empty());
     }
 
     /// SL-J11.9's open list may not deny a rung that shipped: the merged timeline has a door and
@@ -1786,32 +1896,36 @@ mod tests {
         assert!(problems[0].contains("merged timeline"), "{problems:?}");
         assert!(problems[1].contains("intent filter"), "{problems:?}");
 
-        // The wording this tree ships: only the Keystore bridge is named, and neither retired
-        // sentence is back. The wrapping and the quotes are the reader's, not the gate's.
-        let kept = "### What is still open\n\n- **Library source (SL-J11).** Still open: Android's\n  Keystore bridge, which waits on a host project.\n";
+        // The wording this tree ships: the source row is a dated closed note, and none of the
+        // retired sentences is back. The wrapping and the quotes are the reader's, not the gate's.
+        let kept = "### What is still open\n\n- **Library source (SL-J11).** Closed 2026-12-07: Android seals the\n  token under an AndroidKeyStore key; the walk needs a phone.\n";
         assert!(
             retired_sources_limits(kept).is_empty(),
             "the shipped wording passes: {:?}",
             retired_sources_limits(kept)
         );
 
+        // The pre-bridge limit is history, not a current claim.
+        let retired =
+            "### What is still open\n\n- **Library source (SL-J11).** Android's Keystore bridge, which waits on a host project.\n";
+        let problems = retired_sources_limits(retired);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("host project"), "{problems:?}");
+
         // A note above the list is history, not the open list.
-        let above = "The timeline had no door: nothing opens it yet.\n\n### What is still open\n\n- **Library source (SL-J11).** Android's Keystore bridge.\n";
+        let above = "The timeline had no door: nothing opens it yet.\n\n### What is still open\n\n- **Library source (SL-J11).** Closed 2026-12-07.\n";
         assert!(retired_sources_limits(above).is_empty(), "the prose above the list is not the list");
     }
 
-    /// The token store's honest note, which stands in for the Android Keystore parity (SL-J11.8).
-    ///
-    /// Android has no Java or Kotlin layer in this tree, so it keeps the paired bearer token in a
-    /// private file beside its catalogue, and the row allows that in place of the Keystore only while
-    /// the limit is stated. `docs/REMOTE.md` has to keep saying it, so a person reading the guide
-    /// knows what the phone holds; and the guide may not say the token is kept in the Keystore, because
-    /// that sentence would be false until the bridge lands. Both halves are facts a later edit can
-    /// quietly undo, so they are checked, not left to prose discipline.
+    /// SL-J11.8's closure: the guide names the copy the AndroidKeyStore seals, and the plaintext
+    /// file only as the fallback. The retired sentence — a file *rather than* the Keystore — was the
+    /// honest note before the bridge landed; a gate that still required it would send a reader to a
+    /// limit this build no longer has. The token is sealed *under* a Keystore key, not stored in the
+    /// Keystore, so that stronger claim stays refused.
     #[test]
-    fn the_android_token_store_note_cannot_be_lost_or_upgraded() {
-        let guide = "Android keeps its token in a 0600 file beside its catalogue, rather than in the Android Keystore.";
-        let plan = "a plan note that records Android keeps its token in a 0600 file beside the catalogue.";
+    fn the_android_token_store_note_names_the_sealed_copy_and_its_fallback() {
+        let guide = "Android keeps its token and the pinned fingerprint sealed together into one `0600` document beside its catalogue (`secrets.sealed`), under an AES-256-GCM key the AndroidKeyStore makes. Where a phone's key store refuses to make the key it keeps its token in a `0600` file beside its catalogue instead of losing the pairing.";
+        let plan = "a plan note that records Android seals the token into one `0600` document under an AndroidKeyStore key.";
         let documents = [plan.to_owned()];
         assert!(
             android_token_store(guide, &documents).is_empty(),
@@ -1819,17 +1933,24 @@ mod tests {
             android_token_store(guide, &documents)
         );
 
+        let retired = "Android keeps its token in a 0600 file beside its catalogue, rather than in the Android Keystore.";
+        let problems = android_token_store(retired, &documents);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems.iter().any(|problem| problem.contains("sealed")), "{problems:?}");
+        assert!(problems.iter().any(|problem| problem.contains("untrue")), "{problems:?}");
+
+        let no_fallback =
+            "Android seals its token and the pinned fingerprint together into one `0600` document under an AndroidKeyStore key.";
+        let problems = android_token_store(no_fallback, &documents);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("fallback"), "{problems:?}");
+
         let missing = android_token_store(guide, &[]);
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("docs/MOBILE_PLAN.md"), "{missing:?}");
 
-        let guide_without_limit = android_token_store("the guide says nothing about the token store", &documents);
-        assert_eq!(guide_without_limit.len(), 1, "{guide_without_limit:?}");
-        assert!(guide_without_limit[0].contains("docs/REMOTE.md"), "{guide_without_limit:?}");
-
-        let upgraded = android_token_store("Android keeps its token in the Android Keystore.", &documents);
-        assert_eq!(upgraded.len(), 1, "{upgraded:?}");
-        assert!(upgraded[0].contains("Keystore"), "{upgraded:?}");
+        let in_document = android_token_store("Android keeps the token in the Android Keystore.", &documents);
+        assert!(in_document.iter().any(|problem| problem.contains("sealed")), "{in_document:?}");
     }
 
     #[test]

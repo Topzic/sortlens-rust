@@ -3638,8 +3638,9 @@ this doc and `docs/ROADMAP.md`.
 
 ## Library sources (SL-J11)
 
-**Status:** every phase of this loop is built and ticked, `SL-J11.6`–`SL-J11.9` through
-`SL-J11.8`'s Android Keystore bridge. Phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
+**Status:** closed 2026-12-07: every phase of this loop is built and ticked, `SL-J11.6`–`SL-J11.9`
+through `SL-J11.8`'s Android Keystore bridge, whose one outstanding proof is the on-device walk
+this machine cannot run. Phases 0 (audit and design record) and 1 (docs-first reconciliation) landed
 2026-12-04, phase 2's model, settings and host manager are done — the shell opens the catalog the
 active source names at launch, and a swap opens the target before adopting it without writing the
 catalog it leaves — and phase 3 is complete (2026-12-07): first run asks where the photos are,
@@ -5691,6 +5692,33 @@ loop's uncommitted `xtask/src/ios.rs` and its untracked `docs/SL-J12_MEDIA_PERF.
 commit). Not run: `cargo xtask mobile` — no Android NDK here, so the framework calls stay unverified
 on a device. **Next:** the sources loop's phases are all built; the only proof left is the Keystore
 walk on an Android device this machine does not have.
+
+**Progress (2026-12-07, the sources row closes on its last rung and the gates stop naming the retired limit).**
+SL-J11.8 is ticked and SL-J11 is closed: every sub-rung above had already landed, and the only proof
+outstanding is the AndroidKeyStore walk on hardware this tree does not have, recorded in the sub-rung
+rather than claimed. The closure's own change is the paired gates. `docs/REMOTE.md` already said
+Android seals the token and the pinned fingerprint into one `0600` document under an AndroidKeyStore
+key, with the plaintext file only as the fallback, while `cargo xtask docs` still required the
+pre-bridge sentence ("a file rather than the Keystore") and would have failed a guide that stopped
+promising the file. The token gate now requires the sealed copy and its fallback, refuses the retired limit and
+the stronger "the token is in the Android Keystore" claim, and requires this section to record the
+same. README's status count and its open list are now read from `docs/ROADMAP.md`'s `3b.`/`3c.`
+checkboxes: `One buildable row stays open` names SL-J10, the SL-J11 bullet is a dated `Closed` note,
+and the list refuses the retired "waits on a host project" claim. Fail-then-pass: `xtask`'s
+`the_sweep_reports_a_readme_that_keeps_a_closed_source_row_open` and
+`the_sweep_reports_a_status_paragraph_that_counts_a_closed_row_as_open` did not compile against the
+previous tree (`E0425`, no such functions) and pass now;
+`the_android_token_store_note_names_the_sealed_copy_and_its_fallback` replaces the pre-bridge test and
+requires the copy the bridge makes. Files: `README.md`, `xtask/src/main.rs`, `docs/ROADMAP.md`, this
+section and `CHECKPOINT.md`; no interface string, so no catalogue row. Gates: `cargo fmt --all --
+--check` clean; `cargo clippy -p xtask --all-targets -- -D warnings` exit 0; `cargo test -p xtask
+--bin xtask -- --skip ios::tests::a_stopped_app_is_not_a_launch` 103 passed (the skipped test is
+another loop's uncommitted `xtask/src/ios.rs`, not in this commit); `cargo xtask snapshot` 5 passed;
+`cargo xtask layers` ok; `cargo xtask docs` clean except another loop's untracked
+`docs/SL-J12_MEDIA_PERF.md`; `cargo xtask ci` recorded in `CHECKPOINT.md`. Not run: `cargo xtask
+mobile` (no Android NDK) and `cargo xtask screenshots` (nothing paints). **Next:** nothing buildable
+in SL-J11; the loop is closed and the only remainder is the on-device Keystore walk. The lease is
+left disabled for that reason.
 
 ## Next slice and execution rules
 
