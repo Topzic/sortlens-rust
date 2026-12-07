@@ -13336,6 +13336,17 @@ was indistinguishable from "this photo has no EXIF", and nothing ever tried agai
 - **Files.** `crates/ui/tests/screenshots.rs`, `crates/ui/tests/snapshots/phone-source-question-*.png`,
   the same two frames under `lavapipe/`, `.github/workflows/screenshot-set.yml`, `xtask/src/main.rs`,
   `Cargo.lock`, `docs/MOBILE_PLAN.md`, `docs/ROADMAP.md`, `CHECKPOINT.md`.
+- **Landed on `main`.** This slice is commit `5a5ce75` on `sources/sl-j11-3-screenshot`; its sibling
+  `51a1fc3` — the same slice before this entry's last three bullets were added — is what `origin/main`
+  carries, and `git cherry-pick` put it there after the first push was refused (never `--force`).
+- **Main's CI.** Run `47791872012` at `51a1fc3`: `deny`, `snapshot`, `mobile` (iOS and Android) and the
+  `screenshots` job all passed, so the paint the branch dispatch handed over and the committed `lavapipe`
+  set agree byte for byte on CI's own machine. The three `ci` jobs were still running when this tick
+  ended and are the first thing to read at the next STEP 1; locally they are red only on the co-working
+  slice's uncommitted `crates/ui/src/shell.rs`, which is not in this commit.
+- **Lease.** This is the SL-J11 sources loop's own task,
+  `scheduled-task:command:mcp:89b52ea0-4672-4db6-815f-9067554f4943:schedule-task:restore-sortlens-sources-2026-12-04`;
+  it was disabled at STEP 0 and re-enabled once this commit was pushed, so the next tick runs as usual.
 - **Next.** SL-J11.7's merged timeline behind its own opt-in, the phase list's last open item; SL-J11.8's
   Android rungs stay blocked (no NDK and no Android project in this tree).
 ## Next
