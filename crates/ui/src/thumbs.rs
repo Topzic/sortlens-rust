@@ -8,13 +8,19 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 use sortlens_core::PhotoId;
 use sortlens_engine::Photo;
 use sortlens_thumbs::{Cache, Service, Urgency};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 /// Size the grid asks for.
 pub const GRID_SIZE: u32 = sortlens_thumbs::GRID;
 /// Size the detail view will ask for.
 pub const DETAIL_SIZE: u32 = sortlens_thumbs::DETAIL;
+
+/// Duration in seconds over which a real thumbnail cross-fades in over its 8×8 hint (SL-J12 S5).
+pub const HINT_CROSSFADE_SECS: f64 = 0.120;
+
+/// Maximum number of 8×8 hint textures kept uploaded on the GPU at once (~512 KiB at 256 B each).
+const MAX_HINT_TEXTURES: usize = 2048;
 
 /// The smallest request that is a preview of the whole photograph rather than a grid cell.
 ///
@@ -104,6 +110,26 @@ pub struct RemoteWant {
     pub visible: bool,
 }
 
+/// What a grid cell paints on the current frame (SL-J12 S5).
+#[derive(Clone)]
+pub enum CellPaint {
+    /// The real thumbnail is resident and any cross-fade has completed.
+    Ready(TextureHandle),
+    /// The real thumbnail just landed over a painted 8×8 hint and is cross-fading in (`alpha` in `0.0..=1.0`).
+    Crossfade {
+        /// The stretched 8×8 RGB hint sitting underneath.
+        hint: TextureHandle,
+        /// The incoming real thumbnail fading in on top.
+        texture: TextureHandle,
+        /// Blend factor for `texture` in `0.0..=1.0`.
+        alpha: f32,
+    },
+    /// The real thumbnail is absent; paint the stretched 8×8 RGB hint immediately.
+    Hint(TextureHandle),
+    /// Neither a real thumbnail nor a hint is available yet.
+    Placeholder,
+}
+
 /// Decoded thumbnails, keyed by content and size.
 pub struct Thumbnails {
     service: Service,
@@ -132,6 +158,17 @@ pub struct Thumbnails {
     /// and whether the cell was on screen, so a kept copy that no longer reads can become a wire
     /// ask instead of a badge.
     read_back: HashMap<(u64, u32), (PhotoId, bool)>,
+    /// Registered base64 8×8 RGB hints keyed by `photo.key` (SL-J12 S5).
+    hint_strings: HashMap<u64, String>,
+    /// Uploaded 8×8 hint textures (`TextureOptions::LINEAR`), keyed by `photo.key`.
+    hint_textures: HashMap<u64, TextureHandle>,
+    /// Eviction order for [`Self::hint_textures`], oldest first.
+    hint_order: VecDeque<u64>,
+    /// Content keys whose hint failed decoding so malformed strings are not re-parsed each frame.
+    invalid_hints: HashSet<u64>,
+    /// Active hint-to-thumbnail cross-fades, storing the egui frame timestamp (`Some(t0)`) once
+    /// the first cross-fade frame paints, or `None` while waiting for that first paint frame.
+    crossfade: HashMap<(u64, u32), Option<f64>>,
 }
 
 impl Thumbnails {
@@ -152,6 +189,11 @@ impl Thumbnails {
             failed: HashMap::new(),
             histograms: HashMap::new(),
             read_back: HashMap::new(),
+            hint_strings: HashMap::new(),
+            hint_textures: HashMap::new(),
+            hint_order: VecDeque::new(),
+            invalid_hints: HashSet::new(),
+            crossfade: HashMap::new(),
         }
     }
 
@@ -198,6 +240,11 @@ impl Thumbnails {
             failed: HashMap::new(),
             histograms: HashMap::new(),
             read_back: HashMap::new(),
+            hint_strings: HashMap::new(),
+            hint_textures: HashMap::new(),
+            hint_order: VecDeque::new(),
+            invalid_hints: HashSet::new(),
+            crossfade: HashMap::new(),
         }
     }
 
@@ -299,6 +346,90 @@ impl Thumbnails {
         self.bytes = 0;
         self.histograms.clear();
         self.frame_visible.clear();
+        self.hint_textures.clear();
+        self.hint_order.clear();
+        self.crossfade.clear();
+    }
+
+    /// Register one base64 8×8 RGB hint for `key` so a cell can paint it before thumbnail bytes arrive.
+    pub fn register_hint(&mut self, key: u64, hint: &str) {
+        if hint.len() != sortlens_thumbs::hint::HINT_BASE64_LEN {
+            return;
+        }
+        self.invalid_hints.remove(&key);
+        self.hint_strings.insert(key, hint.to_owned());
+    }
+
+    /// Register any 8×8 RGB hints carried by `photos` (for instance from the offline mirror on launch).
+    pub fn register_hints<'a>(&mut self, photos: impl IntoIterator<Item = &'a Photo>) {
+        for photo in photos {
+            if let Some(hint) = photo.hint.as_deref() {
+                self.register_hint(photo.key, hint);
+            }
+        }
+    }
+
+    /// Decode and upload the 8×8 RGB hint texture for `key` using [`TextureOptions::LINEAR`], if available.
+    pub fn hint_texture(&mut self, ctx: &egui::Context, key: u64, inline_hint: Option<&str>) -> Option<TextureHandle> {
+        if let Some(texture) = self.hint_textures.get(&key) {
+            return Some(texture.clone());
+        }
+        if self.invalid_hints.contains(&key) {
+            return None;
+        }
+        let encoded = inline_hint.or_else(|| self.hint_strings.get(&key).map(String::as_str))?;
+        let Some(thumb) = sortlens_thumbs::hint::decode_to_rgba(encoded) else {
+            self.invalid_hints.insert(key);
+            return None;
+        };
+        let image = ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &thumb.rgba);
+        let handle = ctx.load_texture(format!("hint-{key}"), image, TextureOptions::LINEAR);
+        self.keep_hint(key, handle.clone());
+        Some(handle)
+    }
+
+    fn keep_hint(&mut self, key: u64, texture: TextureHandle) {
+        if self.hint_textures.insert(key, texture).is_some() {
+            self.hint_order.retain(|existing| *existing != key);
+        }
+        self.hint_order.push_back(key);
+        while self.hint_order.len() > MAX_HINT_TEXTURES {
+            if let Some(oldest) = self.hint_order.pop_front() {
+                self.hint_textures.remove(&oldest);
+            }
+        }
+    }
+
+    /// Resolve what a grid cell should paint on this frame: its 8×8 hint while absent, a ~120 ms
+    /// cross-fade when the real thumbnail lands over a painted hint, or the real thumbnail directly.
+    pub fn cell_paint(&mut self, ctx: &egui::Context, photo: &Photo, size: u32) -> CellPaint {
+        let tier = self.tier(size);
+        let texture = self.get(ctx, photo, size).cloned();
+        let Some(texture) = texture else {
+            return match self.hint_texture(ctx, photo.key, photo.hint.as_deref()) {
+                Some(hint) => CellPaint::Hint(hint),
+                None => CellPaint::Placeholder,
+            };
+        };
+        let key = (photo.key, tier);
+        if !self.crossfade.contains_key(&key) {
+            return CellPaint::Ready(texture);
+        }
+        let Some(hint) = self.hint_texture(ctx, photo.key, photo.hint.as_deref()) else {
+            self.crossfade.remove(&key);
+            return CellPaint::Ready(texture);
+        };
+        let now = ctx.input(|input| input.time);
+        let start = self.crossfade.get_mut(&key).map(|slot| *slot.get_or_insert(now)).unwrap_or(now);
+        let elapsed = (now - start).max(0.0);
+        if elapsed < HINT_CROSSFADE_SECS {
+            let alpha = (elapsed / HINT_CROSSFADE_SECS) as f32;
+            ctx.request_repaint();
+            CellPaint::Crossfade { hint, texture, alpha }
+        } else {
+            self.crossfade.remove(&key);
+            CellPaint::Ready(texture)
+        }
     }
 
     /// How much decode work is waiting, and how much was refused, for the activity stack and for tests.
@@ -554,11 +685,16 @@ impl Thumbnails {
     /// for it is about to paint it, and evicting it on arrival would decode it again the next frame.
     fn keep(&mut self, key: (u64, u32), texture: TextureHandle) {
         let added = texture_bytes(&texture);
+        let was_resident = self.textures.contains_key(&key);
         if let Some(previous) = self.textures.insert(key, texture) {
             // A re-decode of a tier already resident: its old cost and old place both have to go, or the
             // stale place would later evict the entry that replaced it.
             self.bytes = self.bytes.saturating_sub(texture_bytes(&previous));
             self.order.retain(|resident| *resident != key);
+        } else if !was_resident && self.hint_textures.contains_key(&key.0) {
+            // A real thumbnail just arrived for a cell that has already painted its 8×8 hint:
+            // cross-fade over `HINT_CROSSFADE_SECS` starting on the next painted frame.
+            self.crossfade.insert(key, None);
         }
         self.bytes += added;
         self.order.push_back(key);
@@ -568,6 +704,7 @@ impl Thumbnails {
             };
             if let Some(dropped) = self.textures.remove(&oldest) {
                 self.bytes = self.bytes.saturating_sub(texture_bytes(&dropped));
+                self.crossfade.remove(&oldest);
             }
         }
     }
@@ -768,6 +905,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         }
     }
 
@@ -1151,6 +1289,33 @@ mod tests {
             !wants[3].visible && wants[3].id == p4.id,
             "prefetch waits behind visible: {wants:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registered_hints_decode_to_eight_by_eight_and_survive_drop_textures() {
+        let dir = std::env::temp_dir().join(format!("sortlens-hint-textures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
+
+        let valid = sortlens_thumbs::hint::encode_base64(&[120_u8; sortlens_thumbs::hint::HINT_RGB_LEN]);
+        let mut p = photo_for(std::path::Path::new("/nowhere/the-computer/HINT.jpg"));
+        p.key = 777;
+        thumbs.register_hint(p.key, &valid);
+
+        let handle = thumbs.hint_texture(&ctx, p.key, None).expect("registered hint uploads");
+        assert_eq!(handle.size(), [8, 8]);
+
+        // Malformed hints are ignored cleanly without panicking.
+        assert!(thumbs.hint_texture(&ctx, 999, Some("not-valid-base64")).is_none());
+
+        // Dropping GPU textures on source switch keeps the registered hint string so returning
+        // to the computer's library re-uploads the 8×8 texture immediately.
+        thumbs.drop_textures();
+        let reloaded = thumbs.hint_texture(&ctx, p.key, None).expect("hint re-uploads after drop_textures");
+        assert_eq!(reloaded.size(), [8, 8]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

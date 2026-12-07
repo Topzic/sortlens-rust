@@ -369,6 +369,51 @@ pub struct Engine {
     image_embedder: Option<SessionImage>,
     /// Whether the image embedder has been looked for.
     image_embedder_tried: bool,
+    /// Where encoded thumbnail derivatives live on disk (defaults to `<library>/derivatives`).
+    /// Read opportunistically by `library.snapshot` for 8×8 RGB hints without ever decoding
+    /// original source photographs (SL-J12 S5).
+    derivatives_dir: Option<PathBuf>,
+    /// Per-call wall-clock budget for filling 8×8 snapshot hints (default 50 ms).
+    snapshot_hint_budget: std::time::Duration,
+    /// Memoised 8×8 base64 hints keyed by `photo.key`, populated only from cached grid tiers.
+    hint_cache: std::collections::HashMap<u64, String>,
+}
+
+/// Default wall-clock budget for filling 8×8 RGB hints during one `library.snapshot` call (SL-J12 S5).
+pub const SNAPSHOT_HINT_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Maximum memoised hint entries kept in memory on an [`Engine`] (~5 MiB worst case).
+const MAX_HINT_CACHE: usize = 20_000;
+
+/// Compute or retrieve one photo's 8×8 RGB hint strictly from an already-cached grid tier on disk,
+/// stopping immediately once `deadline` elapses. Never reads or decodes original source files.
+fn fill_snapshot_hint(
+    derivatives_dir: Option<&Path>,
+    hint_cache: &mut std::collections::HashMap<u64, String>,
+    key: u64,
+    deadline: Instant,
+    budget_exceeded: &mut bool,
+) -> Option<String> {
+    if *budget_exceeded {
+        return None;
+    }
+    if Instant::now() >= deadline {
+        *budget_exceeded = true;
+        return None;
+    }
+    if let Some(cached) = hint_cache.get(&key) {
+        return Some(cached.clone());
+    }
+    let dir = derivatives_dir?;
+    let cache = sortlens_thumbs::derived::DerivativeCache::new(dir, 0);
+    let hint = sortlens_thumbs::hint::from_cached_grid(&cache, key)?;
+    if hint_cache.len() < MAX_HINT_CACHE {
+        hint_cache.insert(key, hint.clone());
+    }
+    if Instant::now() >= deadline {
+        *budget_exceeded = true;
+    }
+    Some(hint)
 }
 
 /// Put every object's keys back in alphabetical order.
@@ -443,6 +488,9 @@ impl Engine {
             embedder_tried: false,
             image_embedder: None,
             image_embedder_tried: false,
+            derivatives_dir: None,
+            snapshot_hint_budget: SNAPSHOT_HINT_BUDGET,
+            hint_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -450,16 +498,31 @@ impl Engine {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         let (catalog, report) = Catalog::open(&dir)?;
+        let derivatives = dir.join("derivatives");
         let mut engine = Self {
             dir: Some(dir),
             catalog: Some(catalog),
             warnings: report.warnings,
+            derivatives_dir: Some(derivatives),
             ..Self::new()
         };
         engine.restore_cull();
         engine.load_deleted();
         engine.load_moves();
         Ok(engine)
+    }
+
+    /// Point this engine at a custom derivative cache directory so `library.snapshot` reads
+    /// already-cached grid tiers for 8×8 RGB hints without decoding originals (SL-J12 S5).
+    pub fn set_derivatives_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.derivatives_dir = Some(dir.into());
+        self.hint_cache.clear();
+    }
+
+    /// Override the wall-clock budget for computing 8×8 hints during a single `library.snapshot`
+    /// call (defaults to [`SNAPSHOT_HINT_BUDGET`], 50 ms).
+    pub fn set_snapshot_hint_budget(&mut self, budget: std::time::Duration) {
+        self.snapshot_hint_budget = budget;
     }
 
     /// Open the library in memory alone, from a snapshot the server holds.
@@ -3743,16 +3806,22 @@ impl Engine {
                 if args.get("since").and_then(Value::as_u64) == Some(seq) {
                     return Ok(json!({ "unchanged": true, "seq": seq }));
                 }
+                let catalog = self.catalog.as_ref().ok_or_else(|| Error::Invalid("no library is open".into()))?;
+                let derivatives_dir = self.derivatives_dir.as_deref().filter(|dir| dir.is_dir());
+                let deadline = Instant::now() + self.snapshot_hint_budget;
+                let mut budget_exceeded = false;
+                let hint_cache = &mut self.hint_cache;
+                let mut fill = |photo: &Photo| fill_snapshot_hint(derivatives_dir, hint_cache, photo.key, deadline, &mut budget_exceeded);
                 // A caller that names a page size reads a large library a window at a time
                 // (SL-J11.4): the state's other half repeats, and `next` is the offset of the
                 // page after this one. The sequence is in every answer, so a walk that spans an
                 // edit is refused by the reader rather than glued into an edition that never was.
                 if let Some(limit) = args.get("limit").and_then(Value::as_u64).filter(|limit| *limit > 0) {
                     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-                    let catalog = self.catalog.as_ref().ok_or_else(|| Error::Invalid("no library is open".into()))?;
-                    let page = catalog.snapshot_page(
+                    let page = catalog.snapshot_page_with_hints(
                         usize::try_from(offset).unwrap_or(usize::MAX),
                         usize::try_from(limit).unwrap_or(usize::MAX),
+                        &mut fill,
                     )?;
                     return Ok(json!({
                         "snapshot": page.json,
@@ -3761,7 +3830,8 @@ impl Engine {
                         "total": page.total,
                     }));
                 }
-                Ok(json!({ "snapshot": self.snapshot_json()?, "seq": seq }))
+                let snapshot = catalog.snapshot_json_with_hints(&mut fill)?;
+                Ok(json!({ "snapshot": snapshot, "seq": seq }))
             }
             "photo.rate" => {
                 let ids = ids_from(args)?;
@@ -6536,6 +6606,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         };
         photo.tags.sort_unstable();
         photo
@@ -9572,6 +9643,134 @@ mod tests {
         }
         assert_eq!(pages, 3, "five photographs at two a page is three pages");
         assert_eq!(walked, whole_ids, "the pages together are the whole catalogue");
+    }
+
+    /// SL-J12 S5: a `library.snapshot` row carries an optional 8×8 RGB base64 hint (192 raw RGB
+    /// bytes -> 256 base64 chars) computed strictly from the already-cached grid tier on disk —
+    /// never by decoding the source photo on the snapshot path. Three distinct colours in a 3×1
+    /// fixture produce three distinct hint pixels once the grid tier is cached.
+    #[test]
+    fn a_snapshot_row_carries_an_eight_by_eight_hint() {
+        let lib = Temp::new("snapshot-hint-lib");
+        let photos = Temp::new("snapshot-hint-photos");
+
+        // Three distinct horizontal bands (red, green, blue) in a 3:1 fixture (96×32).
+        let (width, height) = (96usize, 32usize);
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for _y in 0..height {
+            for x in 0..width {
+                let band = if x < width / 3 {
+                    [235u8, 25, 25]
+                } else if x < (width * 2) / 3 {
+                    [25u8, 220, 35]
+                } else {
+                    [30u8, 50, 235]
+                };
+                rgb.extend_from_slice(&band);
+            }
+        }
+        let jpeg = craft_jpeg::encode_baseline(&rgb, width, height, 3, 92, craft_jpeg::ChromaSubsampling::S420, &[])
+            .expect("encode 3-colour 3:1 jpeg");
+        let source_path = photos.0.join("tricolour.jpg");
+        std::fs::create_dir_all(&photos.0).expect("photos dir");
+        std::fs::write(&source_path, &jpeg).expect("write fixture");
+
+        let mut engine = Engine::open(&lib.0).expect("open");
+        engine.begin_scan(photos.0.to_string_lossy().to_string()).expect("scan");
+        wait_for_scan(&mut engine);
+        let photo = engine.page(&Filter::default(), Sort::Natural, 0, 1).photos[0].clone();
+
+        // Before the grid tier is cached on disk, `library.snapshot` must omit `hint` and never
+        // decode the source file.
+        let cold = engine.run("library.snapshot", &json!({})).expect("cold snapshot");
+        let cold_doc: serde_json::Value = serde_json::from_str(cold["snapshot"].as_str().expect("snapshot json")).expect("parse cold");
+        assert!(
+            cold_doc["photos"][0].get("hint").is_none(),
+            "uncached grid tier omits `hint` rather than decoding the source file"
+        );
+
+        // Cache the grid tier in `<library>/derivatives`, then remove the source file to prove
+        // the snapshot reads only the cached grid tier and never touches the original.
+        let grid_thumb = sortlens_thumbs::decode_file(&source_path, sortlens_thumbs::derived::Tier::Grid.edge()).expect("decode grid");
+        let webp = sortlens_thumbs::derived::encode(sortlens_thumbs::derived::Tier::Grid, &grid_thumb).expect("encode grid webp");
+        let derivatives = sortlens_thumbs::derived::DerivativeCache::new(lib.0.join("derivatives"), 16 * 1024 * 1024);
+        derivatives
+            .put(
+                photo.key,
+                sortlens_thumbs::derived::Tier::Grid,
+                sortlens_thumbs::derived::EncodedFormat::WebP,
+                &webp,
+            )
+            .expect("put cached grid tier");
+        std::fs::remove_file(&source_path).expect("remove source to prove snapshot never reads it");
+
+        let warm = engine.run("library.snapshot", &json!({})).expect("warm snapshot");
+        let warm_doc: serde_json::Value = serde_json::from_str(warm["snapshot"].as_str().expect("snapshot json")).expect("parse warm");
+        let hint = warm_doc["photos"][0]["hint"]
+            .as_str()
+            .expect("cached grid tier produces a base64 hint");
+        assert_eq!(hint.len(), 256, "192 raw RGB bytes encode to 256 base64 chars");
+
+        // Decode RFC 4648 standard base64 -> 192 RGB bytes (8×8×3).
+        let decode_val = |byte: u8| -> u8 {
+            match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                other => panic!("unexpected base64 char: {other}"),
+            }
+        };
+        let mut decoded = Vec::with_capacity(192);
+        for &[c0, c1, c2, c3] in hint.as_bytes().as_chunks::<4>().0 {
+            let n = (u32::from(decode_val(c0)) << 18)
+                | (u32::from(decode_val(c1)) << 12)
+                | (u32::from(decode_val(c2)) << 6)
+                | u32::from(decode_val(c3));
+            decoded.push((n >> 16) as u8);
+            decoded.push((n >> 8) as u8);
+            decoded.push(n as u8);
+        }
+        assert_eq!(decoded.len(), 192, "8×8 RGB is 192 bytes");
+
+        let pixel = |x: usize, y: usize| -> [u8; 3] {
+            let offset = (y * 8 + x) * 3;
+            [decoded[offset], decoded[offset + 1], decoded[offset + 2]]
+        };
+        let left = pixel(0, 4);
+        let middle = pixel(4, 4);
+        let right = pixel(7, 4);
+        assert_ne!(left, middle, "left and middle hint pixels are distinct: {left:?} vs {middle:?}");
+        assert_ne!(middle, right, "middle and right hint pixels are distinct: {middle:?} vs {right:?}");
+        assert_ne!(left, right, "left and right hint pixels are distinct: {left:?} vs {right:?}");
+        assert!(left[0] > left[1] && left[0] > left[2], "left pixel is red-dominant: {left:?}");
+        assert!(
+            middle[1] > middle[0] && middle[1] > middle[2],
+            "middle pixel is green-dominant: {middle:?}"
+        );
+        assert!(
+            right[2] > right[0] && right[2] > right[1],
+            "right pixel is blue-dominant: {right:?}"
+        );
+
+        // Paged snapshots carry the same hint too.
+        let paged = engine
+            .run("library.snapshot", &json!({ "limit": 1, "offset": 0 }))
+            .expect("paged snapshot");
+        let paged_doc: serde_json::Value = serde_json::from_str(paged["snapshot"].as_str().expect("paged json")).expect("parse paged");
+        assert_eq!(paged_doc["photos"][0]["hint"].as_str(), Some(hint));
+
+        // Exhausting the hint budget stops filling hints and sends the remaining rows without `hint`.
+        engine.set_derivatives_dir(lib.0.join("derivatives"));
+        engine.set_snapshot_hint_budget(std::time::Duration::ZERO);
+        let budgeted = engine.run("library.snapshot", &json!({})).expect("budgeted snapshot");
+        let budgeted_doc: serde_json::Value =
+            serde_json::from_str(budgeted["snapshot"].as_str().expect("budgeted json")).expect("parse budgeted");
+        assert!(
+            budgeted_doc["photos"][0].get("hint").is_none(),
+            "zero hint budget omits hints and still returns every row"
+        );
     }
 
     /// The wire's "which of these do you have?" question (SL-J11.6's upload dedupe): the

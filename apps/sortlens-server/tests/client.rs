@@ -1019,3 +1019,40 @@ fn a_slow_thumbnail_does_not_delay_health() {
         thumb_done.saturating_duration_since(health_done)
     );
 }
+
+/// SL-J12 S5 end-to-end: `library.snapshot` omits `hint` before grid tiers are cached on disk,
+/// and once `/thumb/<id>/320` warms one photo's derivative, only that photo's snapshot row carries
+/// a 256-character 8×8 RGB base64 hint (the uncached photo stays without `hint`).
+#[test]
+fn a_paired_device_receives_snapshot_hints_only_for_cached_grid_tiers() {
+    let library = Library::build("client-snapshot-hints");
+    let custom_derivatives = library.library.join("custom-derivatives");
+    let derivatives_arg = custom_derivatives.to_string_lossy().into_owned();
+    let server = Server::spawn(&library, &["--code", "616161", "--derivatives", &derivatives_arg]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+
+    // Cold snapshot: neither photo has a cached grid tier yet, so both omit `hint`.
+    let cold_json = device.snapshot().expect("cold snapshot");
+    let cold_doc: serde_json::Value = serde_json::from_str(&cold_json).expect("parse cold snapshot");
+    let cold_photos = cold_doc["photos"].as_array().expect("photos");
+    assert_eq!(cold_photos.len(), 2);
+    assert!(cold_photos.iter().all(|row| row.get("hint").is_none()), "cold rows omit hint");
+
+    // Warm ONLY photo 1's grid tier over `/thumb/1/320`.
+    let _ = device.thumbnail(sortlens_core::PhotoId(1), 320).expect("warm photo 1 grid");
+
+    // Warm snapshot: photo 1 now carries a valid 256-char 8×8 hint, while photo 2 still omits it.
+    let warm_json = device.snapshot().expect("warm snapshot");
+    let warm_doc: serde_json::Value = serde_json::from_str(&warm_json).expect("parse warm snapshot");
+    let warm_photos = warm_doc["photos"].as_array().expect("photos");
+    let row1 = warm_photos.iter().find(|row| row["id"].as_u64() == Some(1)).expect("photo 1");
+    let row2 = warm_photos.iter().find(|row| row["id"].as_u64() == Some(2)).expect("photo 2");
+    let hint1 = row1["hint"].as_str().expect("warm photo 1 carries a hint");
+    assert_eq!(hint1.len(), sortlens_thumbs::hint::HINT_BASE64_LEN);
+    let rgba = sortlens_thumbs::hint::decode_to_rgba(hint1).expect("hint decodes to 8x8 RGBA");
+    assert_eq!((rgba.width, rgba.height), (8, 8));
+    // Fixture photo 1 is red [210, 60, 40].
+    assert!(rgba.rgba[0] > rgba.rgba[1] && rgba.rgba[0] > rgba.rgba[2], "photo 1 hint is red");
+    assert!(row2.get("hint").is_none(), "cold photo 2 still omits hint");
+}

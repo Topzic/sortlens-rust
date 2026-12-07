@@ -89,7 +89,8 @@ pub struct ServerConfig {
 
 impl Server {
     /// Assemble from the parts `main` parsed.
-    pub fn new(engine: Engine, tokens: TokenStore, gate: PairingGate, config: ServerConfig) -> Self {
+    pub fn new(mut engine: Engine, tokens: TokenStore, gate: PairingGate, config: ServerConfig) -> Self {
+        engine.set_derivatives_dir(config.derivatives.dir().to_path_buf());
         let rows = snapshot_rows(&engine);
         let scanning = AtomicBool::new(engine.scan_progress().is_some());
         let prewarm = derived::Prewarmer::spawn(config.derivatives.clone(), derived::PrewarmConfig::default());

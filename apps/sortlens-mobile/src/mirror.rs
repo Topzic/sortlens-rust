@@ -610,4 +610,52 @@ mod tests {
             "a read that landed starts the wait over"
         );
     }
+
+    /// SL-J12 S5: a mirror written with 8×8 RGB hints persists them on disk so an offline launch
+    /// reopens the Server source with every row's hint intact.
+    #[test]
+    fn the_mirror_persists_hints_for_offline_launch() {
+        let fixture = Fixture::new("mirror-hints");
+        fixture.jpeg("photos/trip.jpg", [210, 60, 40], 48, 48);
+        let data_dir = fixture.root().join("data");
+        let desktop_dir = fixture.root().join("desktop");
+        let mut desktop = Engine::open(&desktop_dir).expect("the desktop's library");
+        scan(&mut desktop, &fixture.root().join("photos"));
+        let key = photo(&desktop).key;
+        let cache = sortlens_thumbs::derived::DerivativeCache::new(desktop_dir.join("derivatives"), 16 * 1024 * 1024);
+        let thumb = sortlens_thumbs::Thumbnail {
+            width: 32,
+            height: 32,
+            rgba: [210_u8, 60, 40, 255].repeat(32 * 32),
+        };
+        let encoded = sortlens_thumbs::derived::encode(sortlens_thumbs::derived::Tier::Grid, &thumb).expect("encode webp");
+        cache
+            .put(
+                key,
+                sortlens_thumbs::derived::Tier::Grid,
+                sortlens_thumbs::derived::EncodedFormat::WebP,
+                &encoded,
+            )
+            .expect("write cached grid tier");
+
+        let answer = desktop.run("library.snapshot", &serde_json::json!({})).expect("snapshot");
+        let snapshot = answer["snapshot"].as_str().expect("snapshot json").to_owned();
+        desktop.close().expect("close");
+        drop(desktop);
+
+        let synced = write(&data_dir, &snapshot).expect("write mirror with hint");
+        assert_eq!(synced.photos, 1);
+
+        let (sources, error) = SourceManager::open(&data_dir, ActiveSource::Server);
+        assert!(error.is_none(), "offline mirror opens cleanly: {error:?}");
+        let photos = sources.engine().all_photos();
+        assert_eq!(photos.len(), 1);
+        let hint = photos[0].hint.as_deref().expect("offline mirror kept the 8×8 hint");
+        assert_eq!(hint.len(), sortlens_thumbs::hint::HINT_BASE64_LEN);
+        let decoded = sortlens_thumbs::hint::decode_to_rgba(hint).expect("hint decodes");
+        assert!(
+            decoded.rgba[0] > decoded.rgba[1] && decoded.rgba[0] > decoded.rgba[2],
+            "red pixel preserved"
+        );
+    }
 }

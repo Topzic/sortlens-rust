@@ -131,6 +131,13 @@ pub struct Photo {
     /// source until new bytes bring it back through the scan, which records a real instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<i64>,
+    /// Optional 8×8 RGB preview hint encoded as 256-char RFC 4648 base64 (192 raw RGB bytes),
+    /// attached to `library.snapshot` rows when a cached grid tier already exists on disk (SL-J12 S5).
+    ///
+    /// Omitted when `None` so snapshots without hints stay byte-identical and older snapshots or
+    /// mirrors deserialize cleanly with `hint: None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// Serde's `skip_serializing_if` for a plain `u64`, so a photo nobody has annotated writes nothing
@@ -191,6 +198,7 @@ impl Photo {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         }
     }
 

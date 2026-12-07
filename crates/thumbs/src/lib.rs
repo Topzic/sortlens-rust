@@ -25,6 +25,8 @@ const BOUNDED_PREVIEW_MAX: usize = 16 * 1024 * 1024;
 // Poster decoding needs a seekable file reader, which a path always offers here.
 /// Server-side encoded derivative tiers and byte-bounded LRU disk cache.
 pub mod derived;
+/// 8×8 RGB preview hints for instant grid painting before thumbnail bytes arrive.
+pub mod hint;
 mod poster;
 
 /// Preview sizes. The grid asks for 128, the filmstrip and large grid for 384, the detail view

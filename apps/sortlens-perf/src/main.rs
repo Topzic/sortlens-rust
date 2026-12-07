@@ -872,6 +872,7 @@ fn photo_with_exif(id: sortlens_core::PhotoId, index: usize) -> sortlens_engine:
         location: None,
         rev: 0,
         added: None,
+        hint: None,
     }
 }
 

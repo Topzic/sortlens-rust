@@ -423,6 +423,9 @@ impl App {
         // What the computer's last copy says it holds badges this phone's cells before the wire
         // is asked anything (SL-J11.6), so a launch with the computer away still shows it.
         app.remember_mirror_held();
+        // Pre-register any 8×8 RGB hints carried by the computer's mirror so grid cells paint
+        // colour immediately on launch before remote thumbnails arrive (SL-J12 S5).
+        app.register_mirror_hints();
         // The computer’s copy can fill while this phone’s library is the one on screen (SL-J11.4).
         // The read is a worker of the link’s own, so a launch never waits on the wire.
         app.sync_mirror();
@@ -456,6 +459,14 @@ impl App {
         let held = mirror::held_by_mirror(&self.data_dir, &keys);
         if !held.is_empty() {
             self.ui.remember_on_server(held);
+        }
+    }
+
+    /// Pre-register 8×8 RGB hints carried by the computer's mirror so grid cells paint colour
+    /// immediately on launch or source switch before any remote thumbnail lands (SL-J12 S5).
+    fn register_mirror_hints(&mut self) {
+        if self.sources.active() == ActiveSource::Server {
+            self.mirror_thumbs.register_hints(self.sources.engine().all_photos().iter());
         }
     }
 
@@ -1196,6 +1207,9 @@ impl App {
                         // Back on this phone's library, the last copy's answer badges its cells
                         // (SL-J11.6) without waiting for a send to ask the wire again.
                         self.remember_mirror_held();
+                        // Switching onto the computer's library pre-registers every 8×8 hint in
+                        // the mirror so cells paint immediately before remote thumbnails arrive.
+                        self.register_mirror_hints();
                         ctx.request_repaint();
                     }
                     Err(error) => self
@@ -2004,6 +2018,7 @@ impl App {
                         // newest answer to which of this phone's files the computer holds (SL-J11.6).
                         self.ui.library_synced = mirror::synced_at(&self.data_dir);
                         self.remember_mirror_held();
+                        self.register_mirror_hints();
                         self.mirror_retry.succeeded();
                         // A mirror that landed is dated and then read again on its own clock
                         // (SL-J11.4), so a phone left open does not keep the rows it opened with.

@@ -317,6 +317,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         }
     }
 

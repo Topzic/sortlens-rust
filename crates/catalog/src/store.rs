@@ -1828,6 +1828,26 @@ impl Catalog {
         self.snapshot_text(self.photos.values().cloned().collect())
     }
 
+    /// The current state as snapshot JSON, optionally enriching each serialized photo row with a
+    /// transient 8×8 preview hint computed by `fill_hint` without mutating the catalog (SL-J12 S5).
+    pub fn snapshot_json_with_hints<F>(&self, mut fill_hint: F) -> Result<String>
+    where
+        F: FnMut(&Photo) -> Option<String>,
+    {
+        let photos: Vec<Photo> = self
+            .photos
+            .values()
+            .cloned()
+            .map(|mut photo| {
+                if photo.hint.is_none() {
+                    photo.hint = fill_hint(&photo);
+                }
+                photo
+            })
+            .collect();
+        self.snapshot_text(photos)
+    }
+
     /// One page of the state snapshot (SL-J11.4): `limit` photographs from `offset`, with the
     /// rest of the catalogue's state repeated, so one answer never has to carry a whole large
     /// library over the wire.
@@ -1839,11 +1859,35 @@ impl Catalog {
     /// # Errors
     /// A page size of zero, or a state that cannot be serialized.
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Result<SnapshotPage> {
+        self.snapshot_page_with_hints(offset, limit, |_| None)
+    }
+
+    /// One page of the state snapshot, optionally enriching each serialized row with a transient
+    /// 8×8 preview hint computed by `fill_hint` without mutating the catalog (SL-J12 S5).
+    ///
+    /// # Errors
+    /// A page size of zero, or a state that cannot be serialized.
+    pub fn snapshot_page_with_hints<F>(&self, offset: usize, limit: usize, mut fill_hint: F) -> Result<SnapshotPage>
+    where
+        F: FnMut(&Photo) -> Option<String>,
+    {
         if limit == 0 {
             return Err(Error::Invalid("a snapshot page needs a size".into()));
         }
         let total = self.photos.len();
-        let photos: Vec<Photo> = self.photos.values().skip(offset).take(limit).cloned().collect();
+        let photos: Vec<Photo> = self
+            .photos
+            .values()
+            .skip(offset)
+            .take(limit)
+            .cloned()
+            .map(|mut photo| {
+                if photo.hint.is_none() {
+                    photo.hint = fill_hint(&photo);
+                }
+                photo
+            })
+            .collect();
         let end = offset.saturating_add(photos.len());
         let next = (end < total).then_some(end);
         let json = self.snapshot_text(photos)?;

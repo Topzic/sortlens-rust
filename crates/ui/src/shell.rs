@@ -15,7 +15,7 @@ use crate::keymap::{self, Context};
 use crate::places;
 use crate::sharpness;
 use crate::theme::{Density, GridMode, Motion, ThemeKind, Tokens};
-use crate::thumbs::{GRID_SIZE, Thumbnails};
+use crate::thumbs::{CellPaint, GRID_SIZE, Thumbnails};
 use craft_keymap::ui::{DialogState, FixedRow, Options as ShortcutOptions, Outcome as ShortcutOutcome, ShortcutsDialog};
 use craft_keymap::{CommandRef, Keymap, Overrides, Profiles};
 use craft_ui::direction::{align2, end_panel, end_x, forward, start_align, start_panel, start_x};
@@ -10472,16 +10472,32 @@ fn photo_cell_sized(
 
     painter.rect_filled(image, t.corner(), if response.hovered() { t.hover } else { t.thumb_bg });
 
-    let texture = thumbs.get(ui.ctx(), photo, GRID_SIZE).cloned();
-    match &texture {
-        Some(texture) => {
+    let paint = thumbs.cell_paint(ui.ctx(), photo, GRID_SIZE);
+    let has_texture = matches!(paint, CellPaint::Ready(_) | CellPaint::Crossfade { .. });
+    match &paint {
+        CellPaint::Ready(texture) => {
             let uv = match fit {
                 Fit::Cover => cover_uv(texture.size_vec2(), image.size()),
                 Fit::Contain => Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             };
             painter.image(texture.id(), image, uv, cached_tint(photo));
         }
-        None => {
+        CellPaint::Crossfade { hint, texture, alpha } => {
+            let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let tint = cached_tint(photo);
+            painter.image(hint.id(), image, full_uv, tint);
+            let uv = match fit {
+                Fit::Cover => cover_uv(texture.size_vec2(), image.size()),
+                Fit::Contain => full_uv,
+            };
+            let fade_alpha = (f32::from(tint.a()) * *alpha).round().clamp(0.0, 255.0) as u8;
+            painter.image(texture.id(), image, uv, Color32::from_white_alpha(fade_alpha));
+        }
+        CellPaint::Hint(hint) => {
+            let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(hint.id(), image, full_uv, cached_tint(photo));
+        }
+        CellPaint::Placeholder => {
             let glyph = match photo.kind {
                 MediaKind::Raw => "RAW",
                 MediaKind::Video => "VID",
@@ -10520,7 +10536,7 @@ fn photo_cell_sized(
         let dot = Rect::from_center_size(corner, vec2(14.0, 14.0));
         painter.rect_filled(dot, 4.0, badge.colour(t));
         painter.text(dot.center(), Align2::CENTER_CENTER, badge.glyph(), t.font(9.0), Color32::WHITE);
-        response.clone().on_hover_text(badge.hint_cached(texture.is_some()));
+        response.clone().on_hover_text(badge.hint_cached(has_texture));
     }
 
     // A run's answer, on the cell it answered for: the computer already holds this file. The
@@ -28081,6 +28097,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         };
         assert_eq!(cell_badge(&photo, None), None, "a decoded cell needs no badge");
         assert_eq!(cell_badge(&photo, Some("bad jpeg")), Some(CellBadge::Unreadable));
@@ -28137,6 +28154,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -28209,6 +28227,120 @@ mod tests {
             !paint(false, &mut thumbs).iter().any(|text| text == "On server"),
             "and a cell the run did not answer for stays quiet"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SL-J12 S5: a cell carrying an 8×8 RGB hint paints its hint texture immediately before any
+    /// real thumbnail arrives, keeps requesting the real thumbnail, and cross-fades over ~120 ms
+    /// once the real thumbnail lands.
+    #[test]
+    fn a_cell_paints_its_hint_before_any_thumbnail_lands() {
+        fn collect_shapes(shape: &egui::Shape, textures: &mut Vec<(egui::TextureId, u8)>, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    let alpha = mesh.vertices.first().map(|v| v.color.a()).unwrap_or(255);
+                    textures.push((mesh.texture_id, alpha));
+                }
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for child in shapes {
+                        collect_shapes(child, textures, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Standard RFC 4648 base64 of 64 solid orange RGB pixels [240, 120, 30] -> 256 chars.
+        // 0xF0, 0x78, 0x1E -> 6-bit groups: 60('8'), 7('H'), 32('g'), 30('e') => "8Hge".
+        let hint = "8Hge".repeat(64);
+        assert_eq!(hint.len(), 256);
+
+        let mut photo = Photo::from_scan(PhotoId(11), "/remote", "sunset.jpg", 4096, None, MediaKind::Image, 9001);
+        photo.hint = Some(hint);
+
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-hint-cell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let tokens = Tokens::CHARCOAL;
+        let mut thumbs = Thumbnails::remote(dir.join("cache"), GRID_SIZE);
+
+        let paint_at = |time: f64, thumbs: &mut Thumbnails| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = photo_cell(ui, &tokens, &photo, CellFlags::default(), 104.0, 16.0, thumbs);
+                });
+            });
+            output.textures_delta.clear();
+            let mut textures = Vec::new();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_shapes(&clipped.shape, &mut textures, &mut texts);
+            }
+            let image_meshes: Vec<(egui::TextureId, u8)> =
+                textures.into_iter().filter(|(id, _)| *id != egui::TextureId::Managed(0)).collect();
+            (image_meshes, texts)
+        };
+
+        // Frame 1 (t = 1.000): no real thumbnail has arrived, yet the cell paints its 8×8 hint
+        // texture instead of the "IMG" placeholder and still queues a remote fetch.
+        let (meshes_before, texts_before) = paint_at(1.000, &mut thumbs);
+        assert_eq!(thumbs.resident(), 0, "no real thumbnail is resident yet");
+        assert_eq!(
+            meshes_before.len(),
+            1,
+            "the 8×8 hint texture is painted before any real thumbnail lands: {meshes_before:?}"
+        );
+        let hint_tex_id = meshes_before[0].0;
+        assert!(
+            !texts_before.iter().any(|text| text == "IMG"),
+            "the hint replaces the blank IMG placeholder: {texts_before:?}"
+        );
+        assert_eq!(
+            thumbs.take_remote_wants(8).len(),
+            1,
+            "painting the hint still asks the wire for the real thumbnail"
+        );
+
+        // Now the real thumbnail arrives.
+        let real = sortlens_thumbs::Thumbnail {
+            width: 16,
+            height: 16,
+            rgba: [30, 180, 220, 255].repeat(16 * 16),
+        };
+        assert!(thumbs.put_remote(&ctx, photo.key, GRID_SIZE, &real));
+
+        // Frame 2 (t = 1.000): cross-fade begins (hint underneath + real thumbnail fading in).
+        let (meshes_start, _) = paint_at(1.000, &mut thumbs);
+        assert_eq!(
+            meshes_start.len(),
+            2,
+            "cross-fade paints hint and incoming thumbnail together: {meshes_start:?}"
+        );
+        assert_eq!(meshes_start[0].0, hint_tex_id, "hint sits underneath during cross-fade");
+        assert_ne!(meshes_start[1].0, hint_tex_id, "real thumbnail sits on top");
+        assert!(ctx.has_requested_repaint(), "cross-fade requests repaints until finished");
+
+        // Frame 3 (t = 1.060, halfway through ~120 ms): real thumbnail is ~half opaque.
+        let (meshes_mid, _) = paint_at(1.060, &mut thumbs);
+        assert_eq!(meshes_mid.len(), 2, "still cross-fading at 60 ms: {meshes_mid:?}");
+        assert!(
+            (100..=155).contains(&meshes_mid[1].1),
+            "midpoint cross-fade alpha is roughly 50%, got {}",
+            meshes_mid[1].1
+        );
+        assert!(ctx.has_requested_repaint(), "mid-cross-fade still requests repaints");
+
+        // Frame 4 (t = 1.150, past 120 ms): cross-fade finishes and only the real thumbnail paints.
+        let (meshes_done, _) = paint_at(1.150, &mut thumbs);
+        assert_eq!(meshes_done.len(), 1, "hint stops painting once cross-fade ends: {meshes_done:?}");
+        assert_ne!(meshes_done[0].0, hint_tex_id, "only the real thumbnail remains");
+        assert_eq!(meshes_done[0].1, 255, "real thumbnail paints at full opacity");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -30227,6 +30359,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         };
         let present = photo(false);
         let gone = photo(true);

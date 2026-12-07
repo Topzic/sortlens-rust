@@ -3435,6 +3435,130 @@ mod tests {
         );
     }
 
+    /// SL-J12 S5: a legacy snapshot or cached mirror whose rows carry no `hint` field must still
+    /// page across the wire, write and reopen as a mirror, and render cleanly in the grid.
+    #[test]
+    fn a_snapshot_without_hints_still_pages_and_renders() {
+        use std::io::{Read as _, Write as _};
+        let (fixture, mut desktop) = scanned("phone-snapshot-no-hints", 3);
+        let raw_snapshot = desktop.snapshot_json().expect("the desktop's snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        // Strip any `hint` field explicitly to model an older server / older cached mirror.
+        let whole_doc: serde_json::Value = serde_json::from_str(&raw_snapshot).expect("parse snapshot");
+        let all_rows = whole_doc["photos"].as_array().expect("photos").clone();
+        assert_eq!(all_rows.len(), 3);
+        let stripped: Vec<serde_json::Value> = all_rows
+            .into_iter()
+            .map(|mut row| {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("hint");
+                }
+                row
+            })
+            .collect();
+        let mut page1_doc = whole_doc.clone();
+        page1_doc["photos"] = serde_json::Value::Array(stripped[0..2].to_vec());
+        let mut page2_doc = whole_doc.clone();
+        page2_doc["photos"] = serde_json::Value::Array(stripped[2..3].to_vec());
+
+        let pages_json = vec![(page1_doc.to_string(), Some(2usize)), (page2_doc.to_string(), None)];
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind legacy snapshot port");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            for (snap_text, next) in pages_json {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("head") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("body");
+                let answer = serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "snapshot": snap_text,
+                        "seq": 5,
+                        "next": next,
+                        "total": 3,
+                    }
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                stream.write_all(response.as_bytes()).expect("write answer");
+            }
+        });
+
+        let mut link = DesktopLink::open(&addr.ip().to_string(), addr.port(), "tok-legacy", DEVICE);
+        link.read_snapshot(None);
+        let mut got = None;
+        for _ in 0..20_000 {
+            if let Some(answer) = link.poll_snapshot() {
+                got = Some(answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        server.join().expect("fake server finishes");
+
+        let assembled = match got.expect("snapshot landed").expect("snapshot ok") {
+            SnapshotAnswer::Full { snapshot, .. } => snapshot,
+            SnapshotAnswer::Same { .. } => panic!("expected full snapshot"),
+        };
+
+        // Persist into the phone mirror and reopen offline — every row opens with `hint: None`
+        // and the grid renders cleanly without panicking.
+        let data_dir = fixture.root().join("phone-data");
+        let synced = crate::mirror::write(&data_dir, &assembled).expect("legacy mirror writes");
+        assert_eq!(synced.photos, 3);
+
+        let (mut sources, failure) = crate::sources::SourceManager::open(&data_dir, crate::prefs::ActiveSource::Server);
+        assert_eq!(failure, None, "legacy mirror opens offline");
+        let page = sources
+            .engine()
+            .page(&sortlens_engine::Filter::default(), sortlens_engine::Sort::Natural, 0, 10);
+        assert_eq!(page.total, 3);
+        assert!(page.photos.iter().all(|photo| photo.hint.is_none()), "legacy rows have no hint");
+
+        let ctx = egui::Context::default();
+        let mut ui_state = sortlens_ui::UiState::new(sortlens_ui::ThemeKind::Charcoal, 0.0);
+        let mut thumbs = sortlens_ui::Thumbnails::remote(data_dir.join("Server/Cache/thumbs"), PREVIEW_EDGE);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(390.0, 844.0))),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = sortlens_ui::show(ui, &mut ui_state, sources.engine_mut(), &mut thumbs);
+            });
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty(), "grid rendered legacy rows without hints");
+        assert!(
+            !thumbs.take_remote_wants(8).is_empty(),
+            "legacy cells without hints still ask the wire for thumbnails"
+        );
+    }
+
     /// A refresh asks with the sequence the last copy carried, and an unchanged computer answers
     /// without a snapshot: the link says so rather than handing the host a catalogue to rewrite
     /// over an unchanged mirror (SL-J11.4's cheapest delta).
@@ -5786,6 +5910,7 @@ mod tests {
             location: None,
             rev: 0,
             added: None,
+            hint: None,
         };
         assert!(
             mirror_thumbs.put_remote(&ctx, photo.key, sortlens_ui::thumbs::GRID_SIZE, &thumb),
@@ -5870,5 +5995,110 @@ mod tests {
         drop(worker);
         server.join().expect("server exits cleanly");
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    /// SL-J12 S5: paged `library.snapshot` pulls preserve each row's 8×8 RGB `hint` across page
+    /// boundaries, store them in the mirror, and paint them offline before any thumbnail arrives.
+    #[test]
+    fn paged_snapshots_preserve_row_hints() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let (fixture, mut desktop) = scanned("mobile-paged-hints", 2);
+        let raw_snapshot = desktop.snapshot_json().expect("desktop snapshot");
+        desktop.close().expect("close");
+        drop(desktop);
+
+        let hint_a = sortlens_thumbs::hint::encode_base64(&[200_u8; sortlens_thumbs::hint::HINT_RGB_LEN]);
+        let hint_b = sortlens_thumbs::hint::encode_base64(&[40_u8; sortlens_thumbs::hint::HINT_RGB_LEN]);
+        let whole_doc: serde_json::Value = serde_json::from_str(&raw_snapshot).expect("parse snapshot");
+        let rows = whole_doc["photos"].as_array().expect("photos");
+        assert_eq!(rows.len(), 2);
+
+        let mut row0 = rows[0].clone();
+        row0.as_object_mut()
+            .expect("obj")
+            .insert("hint".into(), serde_json::Value::String(hint_a.clone()));
+        let mut row1 = rows[1].clone();
+        row1.as_object_mut()
+            .expect("obj")
+            .insert("hint".into(), serde_json::Value::String(hint_b.clone()));
+
+        let mut page1_doc = whole_doc.clone();
+        page1_doc["photos"] = serde_json::Value::Array(vec![row0]);
+        let mut page2_doc = whole_doc;
+        page2_doc["photos"] = serde_json::Value::Array(vec![row1]);
+        let page1 = page1_doc.to_string();
+        let page2 = page2_doc.to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for (snapshot, next) in [(page1, Some(1_u64)), (page2, None)] {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).expect("read") == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let mut req_body = vec![0_u8; length];
+                stream.read_exact(&mut req_body).expect("read body");
+                let body = serde_json::json!({
+                    "ok": true,
+                    "result": {
+                        "snapshot": snapshot,
+                        "seq": 11,
+                        "next": next,
+                        "total": 2
+                    }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).expect("write");
+            }
+        });
+
+        let mut link = DesktopLink::open("127.0.0.1", port, "tok", "phone");
+        link.read_snapshot(None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let answer = loop {
+            if let Some(ans) = link.poll_snapshot() {
+                break ans;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for paged snapshot");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        server.join().expect("server finished");
+
+        let SnapshotAnswer::Full { snapshot, seq } = answer.expect("paged snapshot succeeded") else {
+            panic!("expected Full snapshot");
+        };
+        assert_eq!(seq, 11);
+
+        let data_dir = fixture.root().join("data");
+        crate::mirror::write(&data_dir, &snapshot).expect("write mirror");
+        let (sources, error) = crate::sources::SourceManager::open(&data_dir, crate::prefs::ActiveSource::Server);
+        assert!(error.is_none(), "offline mirror reopened: {error:?}");
+        let photos = sources.engine().all_photos();
+        assert_eq!(photos.len(), 2);
+        assert_eq!(photos[0].hint.as_deref(), Some(hint_a.as_str()));
+        assert_eq!(photos[1].hint.as_deref(), Some(hint_b.as_str()));
     }
 }

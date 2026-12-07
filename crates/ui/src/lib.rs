@@ -26,7 +26,7 @@ pub use shell::{
     phone_pinch_columns, show, toggle_compare,
 };
 pub use theme::{Density, GridMode, Motion, ThemeKind, Tokens, apply};
-pub use thumbs::{PREVIEW_TIER_FLOOR, RemoteWant, Thumbnails};
+pub use thumbs::{CellPaint, PREVIEW_TIER_FLOOR, RemoteWant, Thumbnails};
 
 /// Crate version, from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
