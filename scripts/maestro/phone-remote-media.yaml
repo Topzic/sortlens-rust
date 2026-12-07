@@ -1,0 +1,134 @@
+appId: app.sortlens.mobile
+name: The paired phone opens a computer photo, views the original, downloads it and shares a rendition
+---
+# SL-J12 Slice 8 simulator walk: Server source -> grid -> open photo -> View original -> download -> share.
+#
+# Setup, outside this flow (same harness contract as `phone-sources.yaml`):
+#   - A disposable `sortlens-server` serves a library holding at least `${SORTLENS_WALK_PHOTO}`.
+#   - The app starts without a settings document (fresh install, or remove
+#     `Library/Application Support/Sortlens/config.toml` from its simulator container).
+#   - Pass in:
+#       SORTLENS_WALK_HOST   (e.g. 127.0.0.1)
+#       SORTLENS_WALK_PORT   (server port printed on stdout)
+#       SORTLENS_WALK_CODE   (one-time pairing code printed on stdout)
+#       SORTLENS_WALK_PHOTO  (exact filename in the served library, e.g. final-drop.jpg)
+#
+# Accessibility labels verified against merged SL-J12 S6 / S7 UI (`crates/ui/src/shell.rs`):
+#   - Onboarding / source chip (SL-J11.3): "Where are your photos?", "Connect your computer",
+#     "Desktop address", "Test connection", "Pair", "Done", "My computer", "Library source: My computer.*"
+#   - Viewer chrome (S6): "Back to the grid", "More", tier badge ("Preview", "Full", "Original"),
+#     overflow row "View original ({size})" -> "View original.*"
+#   - Share sheet (S7b): viewer overflow "Share", dialog title "Share photo", rendition rows
+#     ("Original · .*lossless", "Full JPEG · .*slight loss, opens anywhere",
+#      "Reduced JPEG · .*smaller, visible on zoom"), and iOS activity sheet "Close".
+#   - Download to phone (S7 / SL-J11.7): grid selection pill "Select photos" -> photo cell ->
+#     selection bar "More" -> "Copy to this phone" -> notice "Copied .* photo\(s\) to this phone" ->
+#     "Cancel selection".
+- launchApp:
+    clearState: false
+- runFlow:
+    when:
+      visible: "Allow Full Access"
+    commands:
+      - tapOn: "Allow Full Access"
+- extendedWaitUntil:
+    visible: "Where are your photos?"
+    timeout: 20000
+- takeScreenshot: media-01-question
+# Pair with the running computer server via the deep link, matching `phone-sources.yaml`.
+- tapOn: "Connect your computer"
+- assertVisible: "Desktop address"
+- openLink: "sortlens://pair?host=${SORTLENS_WALK_HOST}&port=${SORTLENS_WALK_PORT}&code=${SORTLENS_WALK_CODE}"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
+- extendedWaitUntil:
+    visible: "${SORTLENS_WALK_HOST}"
+    timeout: 10000
+- tapOn: "Test connection"
+- extendedWaitUntil:
+    visible: "The desktop at ${SORTLENS_WALK_HOST}:${SORTLENS_WALK_PORT} answered"
+    timeout: 15000
+- tapOn: "Pair"
+- extendedWaitUntil:
+    visible: "Paired with ${SORTLENS_WALK_HOST}:${SORTLENS_WALK_PORT}"
+    timeout: 15000
+- tapOn: "Done"
+- assertVisible: "Where are your photos?"
+# Choose the Server source so the grid opens directly on the computer's library.
+- tapOn: "My computer"
+- extendedWaitUntil:
+    visible: "${SORTLENS_WALK_PHOTO}"
+    timeout: 30000
+- assertVisible: "Library source: My computer.*"
+- takeScreenshot: media-02-server-grid
+# Open the photograph from the server grid; the viewer paints the grid tier then climbs to Preview.
+- tapOn: "${SORTLENS_WALK_PHOTO}"
+- assertVisible: "Back to the grid"
+- extendedWaitUntil:
+    visible: "Preview"
+    timeout: 15000
+- takeScreenshot: media-03-viewer-preview
+# Explicitly ask to view the original (never fetched during plain viewing).
+- tapOn: "More"
+- extendedWaitUntil:
+    visible: "View original.*"
+    timeout: 10000
+- takeScreenshot: media-04-viewer-more
+- tapOn: "View original.*"
+- extendedWaitUntil:
+    visible: "Original"
+    timeout: 30000
+- takeScreenshot: media-05-view-original
+# Bring viewer chrome back if the 3-second auto-hide timer has already fired, then open the remote
+# share sheet and verify all three SL-J12 D2/S7b renditions with their sizes before sharing Reduced JPEG.
+- runFlow:
+    when:
+      notVisible: "More"
+    commands:
+      - tapOn:
+          point: "50%,50%"
+- tapOn: "More"
+- tapOn: "Share"
+- extendedWaitUntil:
+    visible: "Share photo"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Original · .*lossless"
+    timeout: 15000
+- assertVisible: "Full JPEG · .*slight loss, opens anywhere"
+- assertVisible: "Reduced JPEG · .*smaller, visible on zoom"
+- takeScreenshot: media-06-share-renditions
+- tapOn: "Reduced JPEG · .*"
+- extendedWaitUntil:
+    visible: "Close"
+    timeout: 20000
+- takeScreenshot: media-07-activity-sheet
+- tapOn: "Close"
+# Return to the server library grid and download the original into this phone's Downloads folder.
+- runFlow:
+    when:
+      notVisible: "Back to the grid"
+    commands:
+      - tapOn:
+          point: "50%,50%"
+- tapOn: "Back to the grid"
+- assertVisible: "Library"
+- assertVisible: "Library source: My computer.*"
+- tapOn: "Select photos"
+- tapOn: "${SORTLENS_WALK_PHOTO}"
+- tapOn: "More"
+- extendedWaitUntil:
+    visible: "Copy to this phone"
+    timeout: 10000
+- tapOn: "Copy to this phone"
+- extendedWaitUntil:
+    visible: "Copied .* photo\\(s\\) to this phone"
+    timeout: 30000
+- takeScreenshot: media-08-downloaded
+- tapOn: "Cancel selection"
+- assertVisible: "Library"
+- assertVisible: "Library source: My computer.*"
+- takeScreenshot: media-09-back-to-grid

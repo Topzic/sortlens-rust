@@ -4298,6 +4298,53 @@ the on-device Files/Documents round trip remains open.
     note, and a pairing code whose ten-minute window had passed), not on the product; the 24 executable
     steps then ran green. Its screenshots stay out of the tree.
 
+- [x] 3d. **Fast media on the phone (SL-J12)** — make the phone's grid and viewer fast when the
+  computer's originals are large camera raws, let the owner open a full image on explicit request,
+  and let the owner download and share originals (choosing raw or JPEG with exact byte size and
+  quality note) without regressing the offline mirror, the sources loop, or the desktop.
+  - [x] SL-J12 S0 Baseline measurements: large-still (`6000×4000` JPEG) and `40 MiB` padded fixtures
+    in `crates/testkit`, remote wire benchmark suite in `apps/sortlens-perf`, and the pre-optimisation
+    baseline table plus §6 targets in `docs/PERF.md`. Landed 2026-12-06 (`779210c`).
+  - [x] SL-J12 S1 Derivative cache and WebP wire: on-disk LRU encoded derivative cache
+    (`crates/thumbs/src/derived.rs`, `--derivatives` / `--derivatives-mb`), quantised tiers
+    (`320 / 384 / 1024 / 2048`), lossy VP8 WebP with JPEG fallback via `Accept`, `ETag` + `304 Not
+    Modified`, and `sortlens-remote` WebP/JPEG validation. Landed 2026-12-06 (`9a997dc`).
+  - [x] SL-J12 S2 Pre-warm, dedupe and bounded reads: post-scan low-priority `Tier::Grid` pre-warm
+    (newest-first, 200-photo quiet-period cap, pauses on activity and resumes after 60 s quiet),
+    in-flight `(key, tier, format)` deduplication via `OnceLock`, `415 Unsupported Media Type` typed
+    refusals for previewless raws, and `craft_raw::bounded_preview` reads (Fujifilm RAF at pinned
+    `craft-libs`; TIFF raws and CR3 fall back cleanly). Landed 2026-12-06 (`38000a5`).
+  - [x] SL-J12 S3 Phone thumbnail pipeline: four-worker priority queue (`IN_FLIGHT = 4`) in
+    `apps/sortlens-mobile/src/send.rs`, visible-first + scroll-direction prefetch, generation and
+    in-flight socket cancellation (`Abort`), and off-UI-thread decoding into `Thumbnails::put_remote`.
+    Landed 2026-12-06 (`5028189`).
+  - [x] SL-J12 S4 Keep-alive and server concurrency: HTTP/1.1 keep-alive with idle timeout and
+    single reconnect on EOF on both `TcpTransport` and `TlsTransport`, immutable `PhotoRows`
+    snapshot in `apps/sortlens-server/src/api.rs`, and a multi-worker connection pool so slow cold
+    decodes no longer stall `/health` or `library.snapshot`. Landed 2026-12-06 (`9184a75`).
+  - [x] SL-J12 S5 Instant grid paint: `8×8` RGB colour hint in `library.snapshot` rows (computed
+    from cached grid tiers within a time budget, persisted in the mirror), linear-stretched hint
+    paint before bytes arrive, and cross-fade on thumbnail arrival. Landed 2026-12-06 (`a774d9b`).
+  - [x] SL-J12 S6 Viewer tier ladder: cached grid copy on open → `Tier::Preview` → `Tier::Full` on
+    pinch, neighbour preview prefetch cancelled on swipe, explicit `View original` action with tier
+    badge (`Preview` / `Full` / `Original`), and test assertion that plain viewing never requests
+    `/original`. Landed 2026-12-06 (`1fe5fae`).
+  - [x] SL-J12 S7 Streamed originals, resume, download and share sheet: chunked `Range`/`206`
+    `/original` streaming + resumable `Client::download` (wired into `WireOriginalDownloader` for
+    explicit `View original` as well as downloads/shares), `/rendition/<id>/<edge>` and
+    `/rendition/<id>/sizes`, 3-option share sheet (`Original`, `Full JPEG`, `Reduced JPEG`) with
+    sizes and quality notes, non-evicting downloaded copies folder with manual clear, and all six
+    i18n catalogues. Landed 2026-12-06 (`db4f36b`).
+  - [x] SL-J12 S8 Prove it and write it down: 1,000-photo first-screen byte budget integration test
+    (`apps/sortlens-server/tests/budget.rs`: `43 990 B` thumb / `50 187 B` wire on `1` TCP connect,
+    `0` `/original`), idle post-S7 LAN (`4.69 ms` warm 4w 12-cell screen, `1.65 ms` first cell) and
+    simulated 10 Mbps (`50.63 ms` warm 4w) measurements in `docs/PERF.md`, Maestro simulator walk
+    reconciled against S6+S7 UI labels (`scripts/maestro/phone-remote-media.yaml`), and full §9
+    gates including `cargo xtask mobile ios`. Environment limits recorded honestly in `docs/PERF.md`:
+    no Android NDK (`cargo xtask mobile android` cannot run here; `apps/sortlens-mobile` has `ios/`
+    host bridge only), no real RAW fixture in-repo, no physical phone, interactive booted-simulator
+    Maestro execution pending host simulator session, and local screenshot renderer gap.
+
 ### Phase 5 — Autonomous GitHub maintenance setup
 
 - [x] 1. `.github/ISSUE_TEMPLATE/bug_report.yml` (OS, version, repro, expected vs actual, `sortlens-cli diagnostics`),

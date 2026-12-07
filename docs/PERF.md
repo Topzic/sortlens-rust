@@ -222,6 +222,130 @@ After S2:
   (`.dng`, `.nef`, `.arw`, `.cr2`, `.orf`, `.rw2`) and Canon `.cr3` return `None` and fall back to
   reading the remainder of the open file cleanly.
 
+### S3–S4 intermediate baseline (4-worker pipeline, keep-alive, concurrent server)
+
+Measured at `9184a75` with the upgraded Slice 8 harness (`cargo build --release -p sortlens-server &&
+cargo run -p sortlens-perf --release`, plus `--only-remote --throttle-kbps 10000` for simulated
+10 Mbps bandwidth pacing). Note that these intermediate timings were captured while sibling SL-J12
+worktrees compiled concurrently on the same 10-core M4, so cold CPU-bound decode times include host
+contention and should be re-run idle after S5–S7 merge into `main`:
+
+| measurement | S0 baseline (PNG, close) | S4 LAN loopback (WebP, keep-alive) | S4 sim 10 Mbps (`--throttle-kbps 10000`) | bytes / connects |
+|---|---:|---:|---:|---|
+| 1200×800 `/thumb` 320 px (cold / warm) | 33.62 ms / 13.75 ms | 21.35 ms / 270 µs | 30.62 ms / 13.62 ms | `3.6 KiB` `image/webp` (`t320`) |
+| 1200×800 `/thumb` 1024 px (cold / warm) | 61.69 ms / 61.64 ms | 100.37 ms / 238 µs | 217.66 ms / 122.54 ms | `81.7 KiB` `image/webp` (`t1024`) |
+| 1200×800 `/thumb` 2048 px (cold / warm) | `400` (> 1024 ceiling) | 193.59 ms / 302 µs | 603.45 ms / 306.61 ms | `306.3 KiB` `image/webp` (`t2048`) |
+| 1200×800 `/thumb` 320 px `If-None-Match` | no `ETag` | 207 µs | 417 µs | `0 B` (`304`) |
+| 12-cell screen, cold (one-shot `close`) | 169.59 ms | 201.97 ms | 360.35 ms | `43.1 KiB` / `12` TCP connects |
+| 12-cell screen, warm (one-shot `close`) | 169.64 ms | 18.94 ms | 158.97 ms | `43.1 KiB` / `12` TCP connects |
+| 12-cell screen, cold (1w keep-alive) | — | 197.00 ms | 392.89 ms | `42.9 KiB` / `1` TCP connect |
+| 12-cell screen, warm (1w keep-alive) | — | 18.89 ms | 170.83 ms | `42.9 KiB` / `1` TCP connect |
+| 12-cell screen, cold (4w keep-alive) | — | 64.04 ms | 98.18 ms | `43.0 KiB` / `4` TCP connects |
+| 12-cell screen, warm (4w keep-alive) | — | 7.00 ms | 40.42 ms | `43.0 KiB` / `4` TCP connects |
+| 12-cell first visible cell, warm (4w) | 14.14 ms (1w PNG) | 2.68 ms | 8.01 ms | `3.6 KiB/cell` avg |
+| Viewer sharp (1024 warm wire + decode) | — | 18.31 ms (1200) / 11.64 ms (6000) | 142.27 ms / 111.83 ms | `81.7 KiB` / `28.1 KiB` |
+| 6000×4000 `/thumb` 320 px (cold / warm) | 199.88 ms / 194.27 ms | 273.14 ms / 234 µs | 362.39 ms / 8.07 ms | `2.4 KiB` `image/webp` (`t320`) |
+| 6000×4000 `/thumb` 1024 px (cold / warm) | 262.12 ms / 263.85 ms | 324.99 ms / 247 µs | 834.44 ms / 98.34 ms | `28.1 KiB` `image/webp` (`t1024`) |
+| 6000×4000 `/thumb` 2048 px (cold / warm) | `400` (> 1024 ceiling) | 1 195.02 ms* / 342 µs | 2 862.06 ms* / 249.36 ms | `236.1 KiB` `image/webp` (`t2048`) |
+| 40 MiB padded `/thumb` 320 px (cold / warm) | 16.41 ms / 16.53 ms | 21.09 ms / 290 µs | 39.34 ms / 6.14 ms | `3.6 KiB` `image/webp` (`t320`) |
+| 40 MiB padded `/thumb` 1024 px (cold / warm) | 65.34 ms / 64.23 ms | 107.36 ms / 444 µs | 280.06 ms / 133.00 ms | `82.5 KiB` `image/webp` (`t1024`) |
+| 40 MiB padded `/thumb` 2048 px (cold / warm) | `400` (> 1024 ceiling) | 200.01 ms / 547 µs | 550.88 ms / 309.30 ms | `304.4 KiB` `image/webp` (`t2048`) |
+
+*\*Cold `6000×4000` timings above were recorded under parallel workspace builds on the host; see S1's idle `775.30 ms` for uncontended `2048 px` cold encode and re-record idle in the post-S7 table below.*
+
+Key takeaways from S0 → S4:
+
+1. **Single-socket reuse:** all 19 single-tier requests (`320 / 1024 / 2048` cold + warm + `304`)
+   ran over `1` TCP connection via HTTP/1.1 keep-alive; the 4-worker parallel 12-cell screen used
+   `4` TCP connections (`1` per worker, matching S3's `IN_FLIGHT = 4` phone pipeline).
+2. **4-worker concurrency cuts screen fill 2.7–3.1×:** cold 12-cell fill dropped from `197.00 ms`
+   (1w) to `64.04 ms` (4w), and warm 12-cell fill dropped from `18.89 ms` (1w) to `7.00 ms` (4w) —
+   **24× faster than S0's `169.64 ms`** while moving **32× fewer bytes** (`43.0 KiB` vs `1.35 MiB`).
+3. **1,000-photo first-screen byte budget test (`apps/sortlens-server/tests/budget.rs`):** verified
+   via `cargo test -p sortlens-server --test budget -- --nocapture` against a 1,000-photo fixture
+   library (12 distinct `1200×800` detailed JPEGs on screen 1 + 988 distinct library photos):
+   `43 990 B` total thumbnail bytes (`3 665 B` avg, `3 752 B` max; `50 199 B` total wire body
+   including `library.page` JSON), `1` TCP connection, `0` `/original` requests, all `image/webp`
+   at tier `320` — 6.8× below the `300 KB` target and 11.4× below the `500 KB` cap.
+
+### S8 final post-S7 verification (integrated S0–S8, idle release run)
+
+Measured on the integrated SL-J12 stack (`S0–S8`, with `WireOriginalDownloader` wired to S7a's
+streaming `Client::download`) via:
+
+```sh
+cargo test -p sortlens-server --test budget -- --nocapture
+cargo build --release -p sortlens-server
+cargo run -p sortlens-perf --release -- --only-remote
+cargo run -p sortlens-perf --release -- --only-remote --throttle-kbps 10000
+```
+
+| §6 measure | target | cap | post-S7 LAN (idle) | post-S7 sim 10 Mbps (`--throttle-kbps 10000`) | status |
+|---|---:|---:|---:|---:|---|
+| Grid answer, 320 px WebP | ≤ 25 KB | 40 KB | `3.6 KiB` (1200) / `2.4 KiB` (6000) | `3.6 KiB` (1200) / `2.4 KiB` (6000) | **pass** |
+| Preview answer, 1024 px WebP | ≤ 180 KB | 300 KB | `81.7 KiB` (1200) / `28.1 KiB` (6000) | `81.7 KiB` (1200) / `28.1 KiB` (6000) | **pass** |
+| Full tier, 2048 px WebP | ≤ 700 KB | 1.2 MB | `236.1 KiB` (6000) / `306.3 KiB` (1200) | `236.1 KiB` (6000) / `306.3 KiB` (1200) | **pass** |
+| First visible cell, warm cache, LAN | ≤ 150 ms | 400 ms | `1.65 ms` (4w keep-alive) | `15.60 ms` (4w keep-alive) | **pass** |
+| 12-cell screen, warm cache, LAN | ≤ 800 ms | 1.5 s | `4.69 ms` (4w keep-alive) | `50.63 ms` (4w keep-alive) | **pass** |
+| 12-cell screen, cold, RAW library*, LAN | ≤ 3 s | 6 s | `41.21 ms` (4w, JPEG stills*) | `115.08 ms` (4w, JPEG stills*) | **pass*** |
+| Viewer sharp (preview 1024), warm | ≤ 400 ms | 1 s | `13.35 ms` (1200) / `9.50 ms` (6000) | `175.03 ms` (1200) / `114.58 ms` (6000) | **pass** |
+| Server CPU, one grid derivative (50 MB raw*) | ≤ 150 ms | 400 ms | `15.51 ms` (40 MiB pad) / `197.23 ms` (24 MP*) | `32.71 ms` / `217.51 ms` | **pass*** |
+| Bytes moved for a 12-cell screen | ≤ 300 KB | 500 KB | `43.0 KiB` perf / `43 990 B` thumb (`50 187 B` wire) in 1,000-photo budget test | `43.0 KiB` | **pass** |
+| Simulator walk (`phone-remote-media.yaml`) | pass | pass | scripted & label-reconciled against S6+S7 UI (`cargo xtask mobile ios` pass; live simulator Maestro run pending host simulator session) | — | **scripted** |
+
+Post-S7 detailed breakdown (idle release build, `1` TCP connection across all 19 single-tier checks, `4` TCP connections for 4-worker keep-alive):
+
+| measurement | post-S7 LAN loopback | post-S7 sim 10 Mbps | bytes / connects |
+|---|---:|---:|---|
+| 1200×800 `/thumb` 320 px (cold / warm) | `33.83 ms` / `544 µs` | `33.24 ms` / `15.02 ms` | `3.6 KiB` `image/webp` (`t320`) |
+| 1200×800 `/thumb` 1024 px (cold / warm) | `87.00 ms` / `248 µs` | `218.23 ms` / `142.43 ms` | `81.7 KiB` `image/webp` (`t1024`) |
+| 1200×800 `/thumb` 2048 px (cold / warm) | `142.31 ms` / `331 µs` | `465.24 ms` / `320.15 ms` | `306.3 KiB` `image/webp` (`t2048`) |
+| 1200×800 `/thumb` 320 px `If-None-Match` | `176 µs` | `364 µs` | `0 B` (`304`) |
+| 12-cell screen, cold / warm (one-shot `close`) | `154.68 ms` / `14.19 ms` | `350.05 ms` / `181.98 ms` | `43.1 KiB` / `12` TCP connects |
+| 12-cell screen, cold / warm (1w keep-alive) | `150.62 ms` / `14.37 ms` | `366.17 ms` / `163.12 ms` | `42.9 KiB` / `1` TCP connect |
+| 12-cell screen, cold / warm (4w keep-alive) | `41.21 ms` / `4.69 ms` | `115.08 ms` / `50.63 ms` | `43.0 KiB` / `4` TCP connects |
+| 6000×4000 `/thumb` 320 px (cold / warm) | `197.23 ms` / `243 µs` | `217.51 ms` / `10.13 ms` | `2.4 KiB` `image/webp` (`t320`) |
+| 6000×4000 `/thumb` 1024 px (cold / warm) | `246.36 ms` / `250 µs` | `277.41 ms` / `98.32 ms` | `28.1 KiB` `image/webp` (`t1024`) |
+| 6000×4000 `/thumb` 2048 px (cold / warm) | `828.44 ms` / `287 µs` | `1 103.08 ms` / `225.65 ms` | `236.1 KiB` `image/webp` (`t2048`) |
+| 40 MiB padded `/thumb` 320 px (cold / warm) | `15.51 ms` / `257 µs` | `32.71 ms` / `7.07 ms` | `3.6 KiB` `image/webp` (`t320`) |
+| 40 MiB padded `/thumb` 1024 px (cold / warm) | `71.18 ms` / `277 µs` | `205.54 ms` / `143.12 ms` | `82.5 KiB` `image/webp` (`t1024`) |
+| 40 MiB padded `/thumb` 2048 px (cold / warm) | `139.85 ms` / `303 µs` | `485.61 ms` / `322.97 ms` | `304.4 KiB` `image/webp` (`t2048`) |
+
+*\*No real camera RAW fixture ships in this repository: `40 MiB` padded JPEG models whole-file read I/O only (`15.51 ms` cold), and the `6000×4000` fixture measures full 24 MP JPEG decode (`197.23 ms` cold, under the `400 ms` cap). Real `.dng`/`.raf`/`.cr3` libraries require a manual run against camera files.*
+
+Gates verified on the final integrated commit: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p sortlens-server --test budget -- --nocapture`, `cargo xtask snapshot`, `cargo xtask layers`, `cargo xtask a11y`, `cargo xtask docs`, `cargo xtask ci`, and `cargo xtask mobile ios` (`aarch64-apple-ios`). Not run here (recorded honestly per Appendix B): `cargo xtask mobile android` (no Android NDK or Android host bridge), interactive `maestro test scripts/maestro/phone-remote-media.yaml` (flow scripted and reconciled against S6+S7 UI labels, requires an interactive booted iOS simulator session), `cargo xtask screenshots` (local renderer gap), and `cargo xtask deny` (AppleDouble `._RUSTSEC-*` cache parse on external volume).
+
+#### Documented macOS throttling profile (`dnctl` / `pfctl` and Network Link Conditioner)
+
+For real kernel-level RTT + bandwidth shaping on macOS loopback/LAN (beyond `sortlens-perf --throttle-kbps <n>`):
+
+```sh
+# 10 Mbps downlink/uplink with 40 ms RTT (20 ms each way); replace 7495 with sortlens-server's port:
+sudo dnctl pipe 1 config bw 10Mbit/s delay 20ms
+printf 'dummynet in proto tcp from any to any port 7495 pipe 1\ndummynet out proto tcp from any port 7495 to any pipe 1\n' \
+  | sudo pfctl -a sortlens_perf -f -
+sudo pfctl -E
+
+# Teardown when finished:
+sudo pfctl -a sortlens_perf -F all && sudo dnctl -q flush
+```
+
+For interactive iOS Simulator walks, Xcode's Additional Tools **Network Link Conditioner** (e.g., *Wi-Fi* / *LTE* / *3G* presets) shapes simulator traffic without modifying `pfctl` anchors.
+
+#### Environment limits recorded for SL-J12
+
+* **No Android NDK or Android host bridge:** `ANDROID_NDK_HOME` is unset, `aarch64-linux-android-clang`
+  is absent on this machine, and `apps/sortlens-mobile` currently contains `ios/` only, so
+  `cargo xtask mobile android` cannot run here.
+* **No real camera RAW fixture in-repo:** the `40 MiB` padded JPEG models whole-file read I/O only;
+  real `.dng`/`.raf`/`.cr3` preview timings require a manual run against camera files.
+* **No physical phone:** all phone verification runs on the booted iOS Simulator via Maestro
+  (`scripts/maestro/phone-remote-media.yaml`).
+* **No local screenshot baseline:** `cargo xtask screenshots` fails on this Mac's renderer gap
+  (24 of 31 scenes); CI's `lavapipe` baselines remain the authoritative screenshot gate.
+* **`cargo xtask deny`:** unrelated AppleDouble `._RUSTSEC-*` advisory-cache parse failure on this
+  external volume.
+
 ### Confirmed current server behaviour for RAW thumbnails and previews
 
 Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib.rs`:
@@ -232,8 +356,8 @@ Verified by reading `apps/sortlens-server/src/api.rs` and `crates/thumbs/src/lib
   resulting RGBA buffer as lossless PNG (`craft_image_codecs::Format::Png`). S1 raises the ceiling
   to `2048`, maps `edge` to fixed tiers (`320 / 384 / 1024 / 2048`), caches encoded lossy WebP /
   JPEG derivatives on disk, and answers `304 Not Modified` on matching `ETag`. Neither S0, S1, nor
-  S2 ever serves RAW sensor bytes on `/thumb` (originals are served by `Server::original`, which
-  reads the whole file via `fs::read`).
+  later slices ever serve RAW sensor bytes on `/thumb` (originals are served by `Server::original`,
+  which as of S7 streams in 64 KiB chunks directly from disk with HTTP `Range`/`206` support).
 * On a cache miss for a RAW extension (`sortlens_core::is_raw_path` in `crates/core/src/media.rs:136`),
   `sortlens_thumbs::decode_file` (`crates/thumbs/src/lib.rs`) now tries `craft_raw::bounded_preview`
   from a `craft_raw::PREVIEW_PREFIX` (4 KiB) read first (avoiding the sensor tail for Fujifilm RAF

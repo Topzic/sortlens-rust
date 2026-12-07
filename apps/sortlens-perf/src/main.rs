@@ -12,7 +12,10 @@
 //!   only, which is all that ships;
 //! * frames are `Context::run_ui` over the real `show()`, without a GPU and without texture uploads, so
 //!   they measure layout and shape building, not what a display does with them. There is no vsync here
-//!   and no 60 Hz budget to check against.
+//!   and no 60 Hz budget to check against;
+//! * remote wire measurements spawn a real `sortlens-server` on loopback and measure one-shot
+//!   (`Connection: close`), serial HTTP/1.1 keep-alive, and 4-worker parallel keep-alive fetches at
+//!   `320 px` (grid), `1024 px` (preview), and `2048 px` (full) WebP against SL-J12 §6 budgets.
 
 #![forbid(unsafe_code)]
 
@@ -21,8 +24,43 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const HELP_TEXT: &str = "\
+sortlens-perf — reproducible local and remote-wire measurements for docs/PERF.md
+
+Usage:
+  cargo run -p sortlens-perf --release -- [options]
+
+Options:
+  --photos N           local library fixture count (default: 400)
+  --thumbs N           local thumbnail sample count (default: 40)
+  --frames N           local headless UI frames per layout (default: 30)
+  --only-remote        skip local measurements and run only the SL-J12 remote wire suite
+  --throttle-kbps N    simulate a wire bandwidth cap in kilobits/sec (e.g. 10000 for 10 Mbps
+                       LTE/Wi-Fi, 2000 for 2 Mbps cellular) on remote wire reads
+  -h, --help           print this help and the macOS pfctl/dnctl throttling profile
+
+Documented macOS kernel-level throttling profile (real RTT + bandwidth on loopback/LAN):
+  # 1) Create a dummynet pipe (example: 10 Mbps, 40 ms RTT -> 20 ms each way):
+  sudo dnctl pipe 1 config bw 10Mbit/s delay 20ms
+  # 2) Route sortlens-server TCP traffic through pipe 1 (replace 7495 with server port):
+  printf 'dummynet in proto tcp from any to any port 7495 pipe 1\\n\
+dummynet out proto tcp from any port 7495 to any pipe 1\\n' | sudo pfctl -a sortlens_perf -f -
+  sudo pfctl -E
+  # 3) Run sortlens-perf or the iOS Simulator (or enable Network Link Conditioner in Xcode):
+  # 4) Remove the profile when done:
+  sudo pfctl -a sortlens_perf -F all && sudo dnctl -q flush
+";
+
+const MACOS_THROTTLE_NOTE: &str = "\
+  macOS kernel throttling profile (dnctl/pfctl, e.g. 10 Mbps / 40 ms RTT):
+    sudo dnctl pipe 1 config bw 10Mbit/s delay 20ms
+    printf 'dummynet in proto tcp from any to any port 7495 pipe 1\\ndummynet out proto tcp from any port 7495 to any pipe 1\\n' | sudo pfctl -a sortlens_perf -f -
+    sudo pfctl -E   # teardown: sudo pfctl -a sortlens_perf -F all && sudo dnctl -q flush
+  (For simulator walks, Xcode's Additional Tools Network Link Conditioner applies the same profile.)";
 
 /// What to measure. Small defaults so a run finishes while the coffee is still hot.
 struct Options {
@@ -30,6 +68,8 @@ struct Options {
     thumbs: usize,
     frames: usize,
     only_remote: bool,
+    throttle_kbps: Option<u64>,
+    show_help: bool,
 }
 
 impl Options {
@@ -39,31 +79,47 @@ impl Options {
             thumbs: 40,
             frames: 30,
             only_remote: false,
+            throttle_kbps: None,
+            show_help: false,
         };
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
-            if flag == "--only-remote" {
-                options.only_remote = true;
-                continue;
-            }
-            let value = args
-                .next()
-                .ok_or_else(|| format!("{flag} needs a number"))?
-                .parse::<usize>()
-                .map_err(|error| format!("{flag}: {error}"))?;
             match flag.as_str() {
-                "--photos" => options.photos = value.max(1),
-                "--thumbs" => options.thumbs = value.max(1),
-                "--frames" => options.frames = value.max(1),
-                other => return Err(format!("unknown flag {other}")),
+                "-h" | "--help" => {
+                    options.show_help = true;
+                    return Ok(options);
+                }
+                "--only-remote" => options.only_remote = true,
+                "--photos" => options.photos = parse_usize(&flag, args.next())?.max(1),
+                "--thumbs" => options.thumbs = parse_usize(&flag, args.next())?.max(1),
+                "--frames" => options.frames = parse_usize(&flag, args.next())?.max(1),
+                "--throttle-kbps" => options.throttle_kbps = Some(parse_u64(&flag, args.next())?.max(1)),
+                other => return Err(format!("unknown flag {other} (try --help)")),
             }
         }
         Ok(options)
     }
 }
 
+fn parse_usize(flag: &str, arg: Option<String>) -> Result<usize, String> {
+    arg.ok_or_else(|| format!("{flag} needs a number"))?
+        .parse::<usize>()
+        .map_err(|error| format!("{flag}: {error}"))
+}
+
+fn parse_u64(flag: &str, arg: Option<String>) -> Result<u64, String> {
+    arg.ok_or_else(|| format!("{flag} needs a number"))?
+        .parse::<u64>()
+        .map_err(|error| format!("{flag}: {error}"))
+}
+
 fn main() -> Result<(), String> {
     let options = Options::parse()?;
+    if options.show_help {
+        print!("{HELP_TEXT}");
+        return Ok(());
+    }
+
     let root = std::env::temp_dir().join(format!("sortlens-perf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
@@ -85,18 +141,21 @@ fn main() -> Result<(), String> {
             "release"
         }
     );
+    if let Some(kbps) = options.throttle_kbps {
+        println!("remote throttle: simulated {kbps} kbps ({:.2} MB/s)", kbps as f64 / 8000.0);
+    }
 
     if !options.only_remote {
         measure_local(&options, &root)?;
     }
-    measure_remote(&root)?;
+    measure_remote(&root, options.throttle_kbps)?;
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
-    // Fixtures: real JPEGs, one per photo, in two folders so the scan has a tree to walk rather than a list.
+    // Fixtures: real JPEGs, one per photo, in four folders so the scan has a tree to walk rather than a list.
     let fixture = Fixture::new("perf");
     let built = Instant::now();
     let mut files = Vec::with_capacity(options.photos);
@@ -118,8 +177,6 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
 
     // 2. Index: scan through the engine, which also reads EXIF and applies the catalog op.
     let library = root.join("library");
-    // A basemap, so the Places view has one to ask about: a tile folder with a credit and one zoom
-    // level is all a frame needs to open.
     let tiles = library.join("tiles");
     std::fs::create_dir_all(tiles.join("2")).map_err(|error| format!("{}: {error}", tiles.display()))?;
     std::fs::write(tiles.join("attribution.txt"), "perf fixture tiles, CC0").map_err(|error| format!("{}: {error}", tiles.display()))?;
@@ -133,17 +190,23 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     row("index (scan + exif + catalog)", index, indexed, "photos");
     println!("{:<34} {:>12}", "  photos in catalog", engine.stats().total);
 
-    // 2b. Cold open: what launching the app costs before it can draw anything. The library is dropped
-    // first, so this reads the snapshot and the recent log rather than reusing what is in memory.
+    // 2b. Cold open: what launching the app costs before it can draw anything.
     drop(engine);
     let started = Instant::now();
-    let mut reopened = sortlens_engine::Engine::open(&library).map_err(|error| error.to_string())?;
+    let mut engine = sortlens_engine::Engine::open(&library).map_err(|error| error.to_string())?;
     let opened = started.elapsed();
-    let counted = reopened.stats().total;
+    let counted = engine.stats().total;
     row("open library (snapshot + log)", opened, counted, "photos");
-    engine = reopened;
     println!();
 
+    measure_local_thumbs(options, root, &files);
+    measure_local_suggestions(&mut engine);
+    measure_local_memos(&mut engine);
+    measure_local_frames(options, root, &mut engine);
+    Ok(())
+}
+
+fn measure_local_thumbs(options: &Options, root: &Path, files: &[PathBuf]) {
     // 3. Cold thumbnails: empty cache, so every decode is real work.
     let cache = root.join("thumbs");
     let started = Instant::now();
@@ -181,8 +244,7 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     row("thumbnail read, warm (cache hit)", started.elapsed(), warm, "thumbs");
     let _ = sortlens_thumbs::Cache::clear(&cache);
 
-    // 4b. The path the grid actually uses: two worker threads behind the service, so this is the rate at
-    // which a first scroll fills, including the handoff and the cache write.
+    // 4b. Two worker threads behind the service.
     let mut service = sortlens_thumbs::Service::new(sortlens_thumbs::Cache::new(root.join("service-thumbs")), 2);
     let started = Instant::now();
     for (index, path) in files.iter().take(options.thumbs).enumerate() {
@@ -197,16 +259,15 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
         }
     }
     row("thumbnail service, 2 workers", started.elapsed(), loaded, "thumbs");
-    // The bound is the point of the queue: how much was allowed to wait, and how much was refused rather than
-    // held. A number nobody prints is a bound nobody has checked.
     println!(
         "{:<34} {:>12}",
         "  requests refused at the bound",
         format!("{} of {}", service.dropped(), options.thumbs)
     );
     println!();
+}
 
-    // 5. Suggestions: the no-model half, which is what ships for every photo.
+fn measure_local_suggestions(engine: &mut sortlens_engine::Engine) {
     let ids: Vec<sortlens_core::PhotoId> = engine
         .page(
             &sortlens_engine::Filter::default(),
@@ -242,8 +303,6 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     let started = Instant::now();
     let mut proposals = 0;
     for photo in &exif {
-        // The same composition the engine performs, spelled out here because `Engine::suggestions` reads
-        // from the catalog and these photos exist only in memory.
         let hints = sortlens_ai::Hints::new(&photo.camera, &photo.lens, photo.iso, photo.shutter, photo.focal);
         proposals += sortlens_ai::merge(&sortlens_ai::hints(&hints), &photo.tags, sortlens_ai::Caps::default()).len();
     }
@@ -251,10 +310,9 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     row("suggestions, with EXIF", exif_pass, exif.len(), "photos");
     println!("{:<34} {:>12}", "  proposals offered", proposals);
     println!();
+}
 
-    // 6. The whole-library questions a frame asks, cold and warm. The second call is the one every
-    // frame after the first makes: it is answered from the memo, and a frame that paid the cold number
-    // again is what made the sidebar, the map and the change window feel heavy on a large library.
+fn measure_local_memos(engine: &mut sortlens_engine::Engine) {
     let started = Instant::now();
     let counts = engine.counts_by_root();
     let cold = started.elapsed();
@@ -295,7 +353,6 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     let started = Instant::now();
     let _ = engine.tileset();
     let cold = started.elapsed();
-    // The first three stats pay for a cold directory entry; the second ask is the steady state.
     let _ = engine.tileset();
     let started = Instant::now();
     let _ = engine.tileset();
@@ -308,8 +365,9 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     pair("photos with no camera and no date", cold, started.elapsed());
     println!("{:<34} {:>12} {:>14}", "  queued / without EXIF", queued, exifless);
     println!();
+}
 
-    // 7. Headless frames: the real shell, one frame per measurement, no GPU, no texture uploads.
+fn measure_local_frames(options: &Options, root: &Path, engine: &mut sortlens_engine::Engine) {
     let ctx = egui::Context::default();
     let mut state = sortlens_ui::UiState::new(sortlens_ui::ThemeKind::Midnight, 0.0);
     let mut thumbs = sortlens_ui::Thumbnails::new(root.join("ui-thumbs"));
@@ -318,8 +376,6 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
         screen_rect: Some(viewport),
         ..egui::RawInput::default()
     };
-    // Both layouts, labelled: the two have different costs (one packs rows, the other divides a width), and
-    // an unlabelled number would silently change meaning the day the default layout changed.
     for mode in sortlens_ui::GridMode::ALL {
         state.grid_mode = mode;
         let mut frame_times = Vec::with_capacity(options.frames);
@@ -327,15 +383,12 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
             let started = Instant::now();
             let mut output = ctx.run_ui(input.clone(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let _ = sortlens_ui::show(ui, &mut state, &mut engine, &mut thumbs);
+                    let _ = sortlens_ui::show(ui, &mut state, engine, &mut thumbs);
                 });
             });
-            // No window means nowhere for a texture to go; drop it rather than leak it into the timing.
             output.textures_delta.clear();
             frame_times.push(started.elapsed());
         }
-        // The first frame installs the fonts and allocates every area, so it is reported on its own rather
-        // than folded into a percentile that would then describe startup rather than scrolling.
         let first = frame_times.remove(0);
         frame_times.sort_unstable();
         let median = frame_times[frame_times.len() / 2];
@@ -355,7 +408,6 @@ fn measure_local(options: &Options, root: &Path) -> Result<(), String> {
     }
     println!("{:<34} {:>12}", "  textures resident", thumbs.resident());
     println!();
-    Ok(())
 }
 
 // ---------------------------------------------------------------- remote wire measurements
@@ -378,6 +430,7 @@ struct WireReply {
     content_type: String,
     etag: Option<String>,
     tier: Option<String>,
+    connection: Option<String>,
     body: Vec<u8>,
 }
 
@@ -387,20 +440,116 @@ struct RemoteFixtures {
     album: PathBuf,
     single_id: u64,
     single_bytes: u64,
-    grid_ids: Vec<u64>,
+    grid_oneshot_ids: Vec<u64>,
+    grid_keepalive_ids: Vec<u64>,
+    grid_parallel_ids: Vec<u64>,
     large_id: u64,
     large_bytes: u64,
     padded_id: u64,
     padded_bytes: u64,
 }
 
-fn measure_remote(root: &Path) -> Result<(), String> {
+/// Persistent HTTP/1.1 keep-alive connection with optional simulated bandwidth throttling.
+struct KeepAliveClient {
+    addr: String,
+    stream: Option<TcpStream>,
+    connects: u64,
+    throttle_kbps: Option<u64>,
+}
+
+impl KeepAliveClient {
+    fn new(addr: impl Into<String>, throttle_kbps: Option<u64>) -> Self {
+        Self {
+            addr: addr.into(),
+            stream: None,
+            connects: 0,
+            throttle_kbps,
+        }
+    }
+
+    fn connects(&self) -> u64 {
+        self.connects
+    }
+
+    fn request(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<WireReply, String> {
+        if let Some(mut stream) = self.stream.take() {
+            match exchange_keep_alive(&mut stream, method, path, headers, body, self.throttle_kbps) {
+                Ok(reply) => {
+                    if !reply.connection.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("close")) {
+                        self.stream = Some(stream);
+                    }
+                    return Ok(reply);
+                }
+                Err(_) => {
+                    // Server closed an idle socket: fall through to one fresh reconnect.
+                }
+            }
+        }
+        let mut stream = TcpStream::connect(&self.addr).map_err(|error| format!("connect {}: {error}", self.addr))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+        self.connects += 1;
+        let reply = exchange_keep_alive(&mut stream, method, path, headers, body, self.throttle_kbps)?;
+        if !reply.connection.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("close")) {
+            self.stream = Some(stream);
+        }
+        Ok(reply)
+    }
+
+    fn fetch_thumb(&mut self, token: &str, id: u64, edge: u32, if_none_match: Option<&str>) -> Result<(Duration, WireReply), String> {
+        let auth = format!("Bearer {token}");
+        let path = format!("/thumb/{id}/{edge}");
+        let mut headers = vec![("Authorization", auth.as_str()), ("Accept", "image/webp")];
+        if let Some(tag) = if_none_match {
+            headers.push(("If-None-Match", tag));
+        }
+        let started = Instant::now();
+        let reply = self.request("GET", &path, &headers, b"")?;
+        Ok((started.elapsed(), reply))
+    }
+}
+
+struct PairOutcome {
+    cold_time: Duration,
+    warm_time: Duration,
+    warm_decode: Duration,
+    bytes: u64,
+}
+
+struct ScreenOutcome {
+    total: Duration,
+    first_cell: Duration,
+    wire_only: Duration,
+    decode_total: Duration,
+    total_bytes: u64,
+    connects: u64,
+}
+
+struct BudgetSamples {
+    grid_bytes_1200: u64,
+    grid_bytes_6000: u64,
+    preview_bytes_1200: u64,
+    preview_bytes_6000: u64,
+    full_bytes_6000: u64,
+    first_cell_warm_4w: Duration,
+    screen_12_warm_4w: Duration,
+    screen_12_cold_4w: Duration,
+    viewer_preview_warm_1200: Duration,
+    viewer_preview_warm_6000: Duration,
+    padded_cold_320: Duration,
+    large_cold_320: Duration,
+    screen_12_bytes: u64,
+}
+
+fn measure_remote(root: &Path, throttle_kbps: Option<u64>) -> Result<(), String> {
     println!("remote wire (loopback sortlens-server):");
+    if let Some(kbps) = throttle_kbps {
+        println!("  simulated wire bandwidth cap: {kbps} kbps");
+    }
     let server_bin = locate_server_bin()?;
     let built = Instant::now();
     let fixtures = build_remote_fixtures(root)?;
     println!(
-        "  remote fixtures: 13x 1200x800 ({} each), 1x 6000x4000 ({}, {} B), 1x padded ({}, {} B) in {:?}",
+        "  remote fixtures: 37x 1200x800 ({} each: 1 single + 3x12 grid screens), 1x 6000x4000 ({}, {} B), 1x padded ({}, {} B) in {:?}",
         human_size(fixtures.single_bytes),
         human_size(fixtures.large_bytes),
         fixtures.large_bytes,
@@ -411,29 +560,203 @@ fn measure_remote(root: &Path) -> Result<(), String> {
 
     let server = spawn_server(&server_bin, &fixtures.library, &fixtures.album)?;
     let token = pair_server(&server.addr, &server.code)?;
+    let mut client = KeepAliveClient::new(&server.addr, throttle_kbps);
 
     println!(
-        "{:<38} {:>10} {:>12} {:>14} {:>8}",
+        "{:<46} {:>10} {:>12} {:>14} {:>8}",
         "remote measurement", "time", "bytes", "content-type", "status"
     );
 
-    measure_pair(&server.addr, &token, fixtures.single_id, 320, "1200x800 /thumb 320")?;
-    measure_pair(&server.addr, &token, fixtures.single_id, 1024, "1200x800 /thumb 1024")?;
-    measure_conditional(&server.addr, &token, fixtures.single_id, 320)?;
+    // Single 1200x800 photo across all three tiers (keep-alive).
+    let s1200_320 = measure_pair(&mut client, &token, fixtures.single_id, 320, "1200x800 /thumb 320 (keep-alive)")?;
+    let s1200_1024 = measure_pair(&mut client, &token, fixtures.single_id, 1024, "1200x800 /thumb 1024 (keep-alive)")?;
+    let _ = measure_pair(&mut client, &token, fixtures.single_id, 2048, "1200x800 /thumb 2048 (keep-alive)")?;
+    measure_conditional(&mut client, &token, fixtures.single_id, 320)?;
 
-    measure_screen_12(&server.addr, &token, &fixtures.grid_ids, "12-cell screen, cold (320)")?;
-    measure_screen_12(&server.addr, &token, &fixtures.grid_ids, "12-cell screen, warm (320)")?;
+    // 12-cell grid screen comparisons: one-shot close vs keep-alive serial vs 4-worker parallel keep-alive.
+    let _ = measure_screen_12_oneshot(
+        &server.addr,
+        &token,
+        &fixtures.grid_oneshot_ids,
+        throttle_kbps,
+        "12-cell screen, cold (one-shot close)",
+    )?;
+    let _ = measure_screen_12_oneshot(
+        &server.addr,
+        &token,
+        &fixtures.grid_oneshot_ids,
+        throttle_kbps,
+        "12-cell screen, warm (one-shot close)",
+    )?;
 
-    measure_pair(&server.addr, &token, fixtures.large_id, 320, "6000x4000 /thumb 320")?;
-    measure_pair(&server.addr, &token, fixtures.large_id, 1024, "6000x4000 /thumb 1024")?;
-    measure_optional_full(&server.addr, &token, fixtures.large_id)?;
+    let _ = measure_screen_12_keepalive(
+        &server.addr,
+        &token,
+        &fixtures.grid_keepalive_ids,
+        throttle_kbps,
+        "12-cell screen, cold (1w keep-alive)",
+    )?;
+    let _ = measure_screen_12_keepalive(
+        &server.addr,
+        &token,
+        &fixtures.grid_keepalive_ids,
+        throttle_kbps,
+        "12-cell screen, warm (1w keep-alive)",
+    )?;
 
-    measure_pair(&server.addr, &token, fixtures.padded_id, 320, "40 MiB padded /thumb 320")?;
-    measure_pair(&server.addr, &token, fixtures.padded_id, 1024, "40 MiB padded /thumb 1024")?;
+    let screen_cold_4w = measure_screen_12_parallel(
+        &server.addr,
+        &token,
+        &fixtures.grid_parallel_ids,
+        4,
+        throttle_kbps,
+        "12-cell screen, cold (4w keep-alive)",
+    )?;
+    let screen_warm_4w = measure_screen_12_parallel(
+        &server.addr,
+        &token,
+        &fixtures.grid_parallel_ids,
+        4,
+        throttle_kbps,
+        "12-cell screen, warm (4w keep-alive)",
+    )?;
 
+    // Large 24 MP 6000x4000 still across grid (320), preview (1024), and full (2048) tiers.
+    let s6000_320 = measure_pair(&mut client, &token, fixtures.large_id, 320, "6000x4000 /thumb 320 (keep-alive)")?;
+    let s6000_1024 = measure_pair(&mut client, &token, fixtures.large_id, 1024, "6000x4000 /thumb 1024 (keep-alive)")?;
+    let s6000_2048 = measure_pair(&mut client, &token, fixtures.large_id, 2048, "6000x4000 /thumb 2048 (keep-alive)")?;
+
+    // 40 MiB padded still modelling whole-file read cost across grid, preview, and full tiers.
+    let padded_320 = measure_pair(
+        &mut client,
+        &token,
+        fixtures.padded_id,
+        320,
+        "40 MiB padded /thumb 320 (keep-alive)",
+    )?;
+    let _ = measure_pair(
+        &mut client,
+        &token,
+        fixtures.padded_id,
+        1024,
+        "40 MiB padded /thumb 1024 (keep-alive)",
+    )?;
+    let _ = measure_pair(
+        &mut client,
+        &token,
+        fixtures.padded_id,
+        2048,
+        "40 MiB padded /thumb 2048 (keep-alive)",
+    )?;
+
+    println!(
+        "  single-client keep-alive TCP connects across all single-tier checks: {}",
+        client.connects()
+    );
+    println!();
+
+    print_budget_summary(&BudgetSamples {
+        grid_bytes_1200: s1200_320.bytes,
+        grid_bytes_6000: s6000_320.bytes,
+        preview_bytes_1200: s1200_1024.bytes,
+        preview_bytes_6000: s6000_1024.bytes,
+        full_bytes_6000: s6000_2048.bytes,
+        first_cell_warm_4w: screen_warm_4w.first_cell,
+        screen_12_warm_4w: screen_warm_4w.total,
+        screen_12_cold_4w: screen_cold_4w.total,
+        viewer_preview_warm_1200: s1200_1024.warm_time + s1200_1024.warm_decode,
+        viewer_preview_warm_6000: s6000_1024.warm_time + s6000_1024.warm_decode,
+        padded_cold_320: padded_320.cold_time,
+        large_cold_320: s6000_320.cold_time,
+        screen_12_bytes: screen_warm_4w.total_bytes,
+    });
+
+    println!("{MACOS_THROTTLE_NOTE}");
     drop(server);
     println!();
     Ok(())
+}
+
+fn print_budget_summary(samples: &BudgetSamples) {
+    println!("SL-J12 §6 budget summary (informational — timings are not CI assertions):");
+    println!("{:<44} {:>10} {:>10}   {:<34}", "measure", "target", "cap", "measured");
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Grid answer, 320 px WebP",
+        "<= 25 KB",
+        "40 KB",
+        format!(
+            "{} (1200) / {} (6000)",
+            format_bytes(samples.grid_bytes_1200),
+            format_bytes(samples.grid_bytes_6000)
+        )
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Preview answer, 1024 px WebP",
+        "<= 180 KB",
+        "300 KB",
+        format!(
+            "{} (1200) / {} (6000)",
+            format_bytes(samples.preview_bytes_1200),
+            format_bytes(samples.preview_bytes_6000)
+        )
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Full tier, 2048 px WebP",
+        "<= 700 KB",
+        "1.2 MB",
+        format!("{} (6000x4000)", format_bytes(samples.full_bytes_6000))
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "First visible cell, warm, 4w",
+        "<= 150 ms",
+        "400 ms",
+        format_ms(samples.first_cell_warm_4w)
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "12-cell screen, warm, 4w",
+        "<= 800 ms",
+        "1.5 s",
+        format_ms(samples.screen_12_warm_4w)
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "12-cell screen, cold, 4w (JPEG stills*)",
+        "<= 3 s",
+        "6 s",
+        format_ms(samples.screen_12_cold_4w)
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Viewer sharp (preview 1024), warm",
+        "<= 400 ms",
+        "1 s",
+        format!(
+            "{} (1200) / {} (6000)",
+            format_ms(samples.viewer_preview_warm_1200),
+            format_ms(samples.viewer_preview_warm_6000)
+        )
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Cold 320 derivative (40 MiB pad / 24 MP*)",
+        "<= 150 ms",
+        "400 ms",
+        format!("{} / {}", format_ms(samples.padded_cold_320), format_ms(samples.large_cold_320))
+    );
+    println!(
+        "{:<44} {:>10} {:>10}   {:<34}",
+        "Bytes moved for a 12-cell screen",
+        "<= 300 KB",
+        "500 KB",
+        format_bytes(samples.screen_12_bytes)
+    );
+    println!("  * No real camera RAW fixture ships in this repo; 40 MiB padded JPEG models whole-file read only.");
+    println!();
 }
 
 fn build_remote_fixtures(root: &Path) -> Result<RemoteFixtures, String> {
@@ -441,8 +764,9 @@ fn build_remote_fixtures(root: &Path) -> Result<RemoteFixtures, String> {
     let single_path = fixture.jpeg_detailed("single/still_1200x800.jpg", 1200, 800, 101);
     let single_bytes = file_size(&single_path);
     for index in 0..12usize {
-        let rel = format!("grid/IMG_{index:02}.jpg");
-        fixture.jpeg_detailed(&rel, 1200, 800, 200 + index as u64);
+        fixture.jpeg_detailed(&format!("grid_oneshot/IMG_{index:02}.jpg"), 1200, 800, 200 + index as u64);
+        fixture.jpeg_detailed(&format!("grid_keepalive/IMG_{index:02}.jpg"), 1200, 800, 300 + index as u64);
+        fixture.jpeg_detailed(&format!("grid_parallel/IMG_{index:02}.jpg"), 1200, 800, 400 + index as u64);
     }
     let large_path = fixture.large_still("large/still_6000x4000.jpg");
     let large_bytes = file_size(&large_path);
@@ -462,7 +786,9 @@ fn build_remote_fixtures(root: &Path) -> Result<RemoteFixtures, String> {
     let mut single_id = None;
     let mut large_id = None;
     let mut padded_id = None;
-    let mut grid_ids = Vec::with_capacity(12);
+    let mut grid_oneshot_ids = Vec::with_capacity(12);
+    let mut grid_keepalive_ids = Vec::with_capacity(12);
+    let mut grid_parallel_ids = Vec::with_capacity(12);
     for photo in page.photos {
         let rel = photo.rel.replace('\\', "/");
         if rel == "single/still_1200x800.jpg" {
@@ -471,14 +797,23 @@ fn build_remote_fixtures(root: &Path) -> Result<RemoteFixtures, String> {
             large_id = Some(photo.id.0);
         } else if rel == "padded/pad_40mb.jpg" {
             padded_id = Some(photo.id.0);
-        } else if rel.starts_with("grid/IMG_") {
-            grid_ids.push(photo.id.0);
+        } else if rel.starts_with("grid_oneshot/IMG_") {
+            grid_oneshot_ids.push(photo.id.0);
+        } else if rel.starts_with("grid_keepalive/IMG_") {
+            grid_keepalive_ids.push(photo.id.0);
+        } else if rel.starts_with("grid_parallel/IMG_") {
+            grid_parallel_ids.push(photo.id.0);
         }
     }
     engine.close().map_err(|error| error.to_string())?;
 
-    if grid_ids.len() != 12 {
-        return Err(format!("expected 12 grid fixtures, indexed {}", grid_ids.len()));
+    if grid_oneshot_ids.len() != 12 || grid_keepalive_ids.len() != 12 || grid_parallel_ids.len() != 12 {
+        return Err(format!(
+            "expected 3x12 grid fixtures, indexed {}/{}/{}",
+            grid_oneshot_ids.len(),
+            grid_keepalive_ids.len(),
+            grid_parallel_ids.len()
+        ));
     }
     Ok(RemoteFixtures {
         _fixture: fixture,
@@ -486,7 +821,9 @@ fn build_remote_fixtures(root: &Path) -> Result<RemoteFixtures, String> {
         album,
         single_id: single_id.ok_or_else(|| "single fixture missing from catalog".to_string())?,
         single_bytes,
-        grid_ids,
+        grid_oneshot_ids,
+        grid_keepalive_ids,
+        grid_parallel_ids,
         large_id: large_id.ok_or_else(|| "large still fixture missing from catalog".to_string())?,
         large_bytes,
         padded_id: padded_id.ok_or_else(|| "padded fixture missing from catalog".to_string())?,
@@ -544,7 +881,7 @@ fn spawn_server(bin: &Path, library: &Path, album: &Path) -> Result<ServerGuard,
         .map_err(|error| format!("spawn {}: {error}", bin.display()))?;
     let stdout = child.stdout.take().ok_or_else(|| "server stdout was not piped".to_string())?;
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-    let shared = lines.clone();
+    let shared = Arc::clone(&lines);
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(mut guard) = shared.lock() {
@@ -576,7 +913,14 @@ fn spawn_server(bin: &Path, library: &Path, album: &Path) -> Result<ServerGuard,
 
 fn pair_server(addr: &str, code: &str) -> Result<String, String> {
     let body = format!("{{\"code\":\"{code}\",\"device\":\"perf\"}}");
-    let reply = http_request(addr, "POST", "/pair", &[("Content-Type", "application/json")], body.as_bytes())?;
+    let reply = http_one_shot(
+        addr,
+        "POST",
+        "/pair",
+        &[("Content-Type", "application/json")],
+        body.as_bytes(),
+        None,
+    )?;
     if reply.status != 200 {
         return Err(format!("POST /pair returned {}", reply.status));
     }
@@ -591,7 +935,25 @@ fn extract_json_string(json: &str, key: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<WireReply, String> {
+fn apply_throttle(bytes: usize, throttle_kbps: Option<u64>) {
+    if let Some(kbps) = throttle_kbps
+        && bytes > 0
+    {
+        let secs = (bytes as f64 * 8.0) / (kbps as f64 * 1000.0);
+        if secs > 0.0 {
+            std::thread::sleep(Duration::from_secs_f64(secs));
+        }
+    }
+}
+
+fn http_one_shot(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    throttle_kbps: Option<u64>,
+) -> Result<WireReply, String> {
     let mut stream = TcpStream::connect(addr).map_err(|error| format!("connect {addr}: {error}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut head = format!(
@@ -614,6 +976,71 @@ fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], 
         .position(|window| window == b"\r\n\r\n")
         .ok_or_else(|| format!("{path}: response had no header terminator"))?;
     let head_text = String::from_utf8_lossy(&raw[..head_end]);
+    let reply = parse_head(&head_text, path, raw[head_end + 4..].to_vec())?;
+    apply_throttle(reply.body.len(), throttle_kbps);
+    Ok(reply)
+}
+
+fn exchange_keep_alive(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    throttle_kbps: Option<u64>,
+) -> Result<WireReply, String> {
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: sortlens\r\nConnection: keep-alive\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(body))
+        .and_then(|()| stream.flush())
+        .map_err(|error| format!("write {path}: {error}"))?;
+
+    let mut raw_head = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    while !raw_head.ends_with(b"\r\n\r\n") {
+        let n = stream.read(&mut byte).map_err(|error| format!("read head {path}: {error}"))?;
+        if n == 0 {
+            return Err(format!("{path}: EOF before response head"));
+        }
+        raw_head.push(byte[0]);
+    }
+    let head_text = String::from_utf8_lossy(&raw_head[..raw_head.len() - 4]);
+    let mut reply = parse_head(&head_text, path, Vec::new())?;
+    let content_length = parse_content_length(&head_text);
+    if reply.status != 304 && content_length > 0 {
+        let mut response_body = vec![0u8; content_length];
+        stream
+            .read_exact(&mut response_body)
+            .map_err(|error| format!("read body {path}: {error}"))?;
+        apply_throttle(response_body.len(), throttle_kbps);
+        reply.body = response_body;
+    }
+    Ok(reply)
+}
+
+fn parse_content_length(head_text: &str) -> usize {
+    head_text
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+}
+
+fn parse_head(head_text: &str, path: &str, body: Vec<u8>) -> Result<WireReply, String> {
     let mut lines = head_text.lines();
     let status = lines
         .next()
@@ -623,6 +1050,7 @@ fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], 
     let mut content_type = String::new();
     let mut etag = None;
     let mut tier = None;
+    let mut connection = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim().to_string();
@@ -632,6 +1060,8 @@ fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], 
                 etag = Some(value);
             } else if name.eq_ignore_ascii_case("x-sortlens-tier") {
                 tier = Some(value);
+            } else if name.eq_ignore_ascii_case("connection") {
+                connection = Some(value);
             }
         }
     }
@@ -640,71 +1070,62 @@ fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], 
         content_type,
         etag,
         tier,
-        body: raw[head_end + 4..].to_vec(),
+        connection,
+        body,
     })
 }
 
-fn fetch_thumb(addr: &str, token: &str, id: u64, edge: u32, if_none_match: Option<&str>) -> Result<(Duration, WireReply), String> {
-    let auth = format!("Bearer {token}");
-    let path = format!("/thumb/{id}/{edge}");
-    let mut headers = vec![("Authorization", auth.as_str()), ("Accept", "image/webp")];
-    if let Some(tag) = if_none_match {
-        headers.push(("If-None-Match", tag));
-    }
-    let started = Instant::now();
-    let reply = http_request(addr, "GET", &path, &headers, b"")?;
-    Ok((started.elapsed(), reply))
-}
-
-fn measure_pair(addr: &str, token: &str, id: u64, edge: u32, label: &str) -> Result<(), String> {
-    let (cold_time, cold) = fetch_thumb(addr, token, id, edge, None)?;
+fn measure_pair(client: &mut KeepAliveClient, token: &str, id: u64, edge: u32, label: &str) -> Result<PairOutcome, String> {
+    let (cold_time, cold) = client.fetch_thumb(token, id, edge, None)?;
     if cold.status != 200 {
         return Err(format!("{label} cold returned {}", cold.status));
     }
     print_wire_row(&format!("{label}, cold"), cold_time, &cold);
 
-    let (warm_time, warm) = fetch_thumb(addr, token, id, edge, None)?;
+    let (warm_time, warm) = client.fetch_thumb(token, id, edge, None)?;
     if warm.status != 200 {
         return Err(format!("{label} warm returned {}", warm.status));
     }
+    let decode_start = Instant::now();
+    let _ = sortlens_thumbs::decode_image(&warm.body, edge).map_err(|error| error.to_string())?;
+    let warm_decode = decode_start.elapsed();
     print_wire_row(&format!("{label}, warm"), warm_time, &warm);
-    Ok(())
+    Ok(PairOutcome {
+        cold_time,
+        warm_time,
+        warm_decode,
+        bytes: warm.body.len() as u64,
+    })
 }
 
-fn measure_conditional(addr: &str, token: &str, id: u64, edge: u32) -> Result<(), String> {
-    let (_, probe) = fetch_thumb(addr, token, id, edge, None)?;
+fn measure_conditional(client: &mut KeepAliveClient, token: &str, id: u64, edge: u32) -> Result<(), String> {
+    let (_, probe) = client.fetch_thumb(token, id, edge, None)?;
     let Some(etag) = probe.etag else {
-        println!("{:<38} {:>10}", "1200x800 /thumb 320, If-None-Match", "no ETag");
+        println!("{:<46} {:>10}", "1200x800 /thumb 320, If-None-Match", "no ETag");
         return Ok(());
     };
-    let (elapsed, reply) = fetch_thumb(addr, token, id, edge, Some(&etag))?;
+    let (elapsed, reply) = client.fetch_thumb(token, id, edge, Some(&etag))?;
     print_wire_row("1200x800 /thumb 320, If-None-Match", elapsed, &reply);
     Ok(())
 }
 
-fn measure_optional_full(addr: &str, token: &str, id: u64) -> Result<(), String> {
-    let (cold_time, cold) = fetch_thumb(addr, token, id, 2048, None)?;
-    if cold.status == 400 {
-        println!("{:<38} {:>10}", "6000x4000 /thumb 2048", "400 (>max)");
-        return Ok(());
-    }
-    if cold.status != 200 {
-        return Err(format!("6000x4000 /thumb 2048 returned {}", cold.status));
-    }
-    print_wire_row("6000x4000 /thumb 2048, cold", cold_time, &cold);
-    let (warm_time, warm) = fetch_thumb(addr, token, id, 2048, None)?;
-    print_wire_row("6000x4000 /thumb 2048, warm", warm_time, &warm);
-    Ok(())
-}
-
-fn measure_screen_12(addr: &str, token: &str, ids: &[u64], label: &str) -> Result<(), String> {
+fn measure_screen_12_oneshot(
+    addr: &str,
+    token: &str,
+    ids: &[u64],
+    throttle_kbps: Option<u64>,
+    label: &str,
+) -> Result<ScreenOutcome, String> {
+    let auth = format!("Bearer {token}");
+    let headers = [("Authorization", auth.as_str()), ("Accept", "image/webp")];
     let started = Instant::now();
     let mut first_cell = Duration::ZERO;
     let mut total_bytes: u64 = 0;
     let mut decode_total = Duration::ZERO;
     let mut content_type = String::new();
     for (index, id) in ids.iter().enumerate() {
-        let (_, reply) = fetch_thumb(addr, token, *id, 320, None)?;
+        let path = format!("/thumb/{id}/320");
+        let reply = http_one_shot(addr, "GET", &path, &headers, b"", throttle_kbps)?;
         if reply.status != 200 {
             return Err(format!("{label} photo {id} returned {}", reply.status));
         }
@@ -720,29 +1141,181 @@ fn measure_screen_12(addr: &str, token: &str, ids: &[u64], label: &str) -> Resul
         }
     }
     let total = started.elapsed();
-    let wire_only = total.saturating_sub(decode_total);
+    let outcome = ScreenOutcome {
+        total,
+        first_cell,
+        wire_only: total.saturating_sub(decode_total),
+        decode_total,
+        total_bytes,
+        connects: ids.len() as u64,
+    };
+    print_screen_outcome(label, &content_type, ids.len(), &outcome);
+    Ok(outcome)
+}
+
+fn measure_screen_12_keepalive(
+    addr: &str,
+    token: &str,
+    ids: &[u64],
+    throttle_kbps: Option<u64>,
+    label: &str,
+) -> Result<ScreenOutcome, String> {
+    let mut client = KeepAliveClient::new(addr, throttle_kbps);
+    let started = Instant::now();
+    let mut first_cell = Duration::ZERO;
+    let mut total_bytes: u64 = 0;
+    let mut decode_total = Duration::ZERO;
+    let mut content_type = String::new();
+    for (index, id) in ids.iter().enumerate() {
+        let (_, reply) = client.fetch_thumb(token, *id, 320, None)?;
+        if reply.status != 200 {
+            return Err(format!("{label} photo {id} returned {}", reply.status));
+        }
+        if index == 0 {
+            content_type = reply.content_type.clone();
+        }
+        total_bytes += reply.body.len() as u64;
+        let decode_start = Instant::now();
+        let _ = sortlens_thumbs::decode_image(&reply.body, 320).map_err(|error| error.to_string())?;
+        decode_total += decode_start.elapsed();
+        if index == 0 {
+            first_cell = started.elapsed();
+        }
+    }
+    let total = started.elapsed();
+    let outcome = ScreenOutcome {
+        total,
+        first_cell,
+        wire_only: total.saturating_sub(decode_total),
+        decode_total,
+        total_bytes,
+        connects: client.connects(),
+    };
+    print_screen_outcome(label, &content_type, ids.len(), &outcome);
+    Ok(outcome)
+}
+
+struct WorkerMetrics {
+    bytes: u64,
+    wire_total: Duration,
+    decode_total: Duration,
+    connects: u64,
+    content_type: String,
+}
+
+fn measure_screen_12_parallel(
+    addr: &str,
+    token: &str,
+    ids: &[u64],
+    workers: usize,
+    throttle_kbps: Option<u64>,
+    label: &str,
+) -> Result<ScreenOutcome, String> {
+    let started = Instant::now();
+    let next_idx = Arc::new(AtomicUsize::new(0));
+    let first_cell_done: Arc<Mutex<Option<Duration>>> = Arc::new(Mutex::new(None));
+    let ids = Arc::new(ids.to_vec());
+
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let addr = addr.to_string();
+        let token = token.to_string();
+        let ids = Arc::clone(&ids);
+        let next_idx = Arc::clone(&next_idx);
+        let first_cell_done = Arc::clone(&first_cell_done);
+        handles.push(std::thread::spawn(move || -> Result<WorkerMetrics, String> {
+            let mut client = KeepAliveClient::new(addr, throttle_kbps);
+            let mut bytes = 0u64;
+            let mut wire_total = Duration::ZERO;
+            let mut decode_total = Duration::ZERO;
+            let mut content_type = String::new();
+            loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= ids.len() {
+                    break;
+                }
+                let id = ids[idx];
+                let (wire, reply) = client.fetch_thumb(&token, id, 320, None)?;
+                if reply.status != 200 {
+                    return Err(format!("photo {id} returned {}", reply.status));
+                }
+                if content_type.is_empty() {
+                    content_type = reply.content_type;
+                }
+                wire_total += wire;
+                bytes += reply.body.len() as u64;
+                let decode_start = Instant::now();
+                let _ = sortlens_thumbs::decode_image(&reply.body, 320).map_err(|error| error.to_string())?;
+                decode_total += decode_start.elapsed();
+                if let Ok(mut guard) = first_cell_done.lock()
+                    && guard.is_none()
+                {
+                    *guard = Some(started.elapsed());
+                }
+            }
+            Ok(WorkerMetrics {
+                bytes,
+                wire_total,
+                decode_total,
+                connects: client.connects(),
+                content_type,
+            })
+        }));
+    }
+
+    let mut total_bytes = 0u64;
+    let mut wire_sum = Duration::ZERO;
+    let mut decode_sum = Duration::ZERO;
+    let mut connects = 0u64;
+    let mut content_type = String::new();
+    for handle in handles {
+        let metrics = handle.join().map_err(|_| "parallel worker panicked".to_string())??;
+        total_bytes += metrics.bytes;
+        wire_sum += metrics.wire_total;
+        decode_sum += metrics.decode_total;
+        connects += metrics.connects;
+        if content_type.is_empty() {
+            content_type = metrics.content_type;
+        }
+    }
+
+    let total = started.elapsed();
+    let first_cell = first_cell_done.lock().ok().and_then(|g| *g).unwrap_or(total);
+    let outcome = ScreenOutcome {
+        total,
+        first_cell,
+        wire_only: wire_sum,
+        decode_total: decode_sum,
+        total_bytes,
+        connects,
+    };
+    print_screen_outcome(label, &content_type, ids.len(), &outcome);
+    Ok(outcome)
+}
+
+fn print_screen_outcome(label: &str, content_type: &str, count: usize, outcome: &ScreenOutcome) {
     println!(
-        "{:<38} {:>10} {:>12} {:>14} {:>8}",
+        "{:<46} {:>10} {:>12} {:>14} {:>8}",
         label,
-        format_ms(total),
-        format_bytes(total_bytes),
+        format_ms(outcome.total),
+        format_bytes(outcome.total_bytes),
         content_type,
-        "12x 200"
+        format!("{count}x 200")
     );
     println!(
-        "  first visible cell: {}  (wire {}, client decode {}, avg {}/cell)",
-        format_ms(first_cell),
-        format_ms(wire_only),
-        format_ms(decode_total),
-        format_bytes(total_bytes / ids.len().max(1) as u64)
+        "  first visible cell: {}  (wire {}, decode {}, avg {}/cell, {} TCP connects)",
+        format_ms(outcome.first_cell),
+        format_ms(outcome.wire_only),
+        format_ms(outcome.decode_total),
+        format_bytes(outcome.total_bytes / count.max(1) as u64),
+        outcome.connects
     );
-    Ok(())
 }
 
 fn print_wire_row(label: &str, elapsed: Duration, reply: &WireReply) {
     let tier_suffix = reply.tier.as_deref().map_or(String::new(), |t| format!(" (t{t})"));
     println!(
-        "{:<38} {:>10} {:>12} {:>14} {:>8}{}",
+        "{:<46} {:>10} {:>12} {:>14} {:>8}{}",
         label,
         format_ms(elapsed),
         format_bytes(reply.body.len() as u64),
@@ -783,9 +1356,6 @@ fn pair(label: &str, cold: Duration, warm: Duration) {
 }
 
 /// Print one measured row: total time, time per item and items per second, all from the same run.
-///
-/// Microunits when the number is small: a suggestion pass costs microseconds per photo, and printing
-/// `0.00 ms` for it would look like a measurement that did not run.
 fn row(label: &str, elapsed: Duration, items: usize, noun: &str) {
     let seconds = elapsed.as_secs_f64();
     let per_item = if items == 0 { 0.0 } else { seconds / items as f64 };
@@ -804,11 +1374,6 @@ fn row(label: &str, elapsed: Duration, items: usize, noun: &str) {
 }
 
 /// A JPEG with real detail in it.
-///
-/// `Fixture::jpeg` paints one colour, which compresses to almost nothing and decodes without doing any
-/// real work — a thumbnail rate measured on it would be a rate for the easiest possible file. This draws a
-/// gradient with deterministic noise, so the decode has coefficients to reconstruct and a Huffman stream
-/// to walk, and the same seed gives the same file on every machine.
 fn noisy_jpeg(seed: usize, width: usize, height: usize) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(width * height * 3);
     let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -823,9 +1388,6 @@ fn noisy_jpeg(seed: usize, width: usize, height: usize) -> Vec<u8> {
             pixels.push(255_u8.saturating_sub(base).wrapping_add(noise / 3));
         }
     }
-    // Valid input, fixed parameters: an encoder failure here would be a bug in the measurement, and the
-    // caller has no better answer than an empty file, which the scan would then skip and silently shrink
-    // every number below. So it is an error, not a default.
     match craft_jpeg::encode_baseline(&pixels, width, height, 3, 85, craft_jpeg::ChromaSubsampling::S444, &[]) {
         Ok(bytes) => bytes,
         Err(error) => {
