@@ -29,7 +29,7 @@ use rustls::{
     StreamOwned,
 };
 
-use crate::client::{self, ClientError, Response, Transport};
+use crate::client::{self, ClientError, Response, StreamConsumer, StreamHead, Transport};
 
 /// The name handed to rustls for SNI. The certificate is pinned by digest, not by this name, so
 /// it never has to resolve or match; it only has to be a syntactically valid DNS name.
@@ -245,6 +245,49 @@ impl TlsTransport {
             Err(error) => Err(error),
         }
     }
+    fn exchange_stream_on(
+        &mut self,
+        mut stream: Box<StreamOwned<ClientConnection, TcpStream>>,
+        call: &client::StreamCall<'_>,
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, client::StreamExchangeError> {
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream.sock)
+        {
+            return Err(client::StreamExchangeError::Client(ClientError::Cancelled));
+        }
+        let outcome = client::exchange_stream_keep_alive(stream.as_mut(), call, self.abort.as_ref(), consumer);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        match outcome {
+            Ok(reply) => {
+                if reply.keep_alive && !self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+                    self.pooled = Some(PooledTls {
+                        stream,
+                        last_used: Instant::now(),
+                    });
+                }
+                Ok(reply.head)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn connect_tls(&mut self, seen: Arc<Mutex<Option<Pin>>>) -> Result<Box<StreamOwned<ClientConnection, TcpStream>>, ClientError> {
+        let config = pinned_client_config(self.pin, seen).map_err(ClientError::Connection)?;
+        let name = ServerName::try_from(HANDSHAKE_NAME)
+            .map_err(|error| ClientError::Connection(format!("the handshake name is not a DNS name: {error}")))?;
+        let connection = ClientConnection::new(config, name)
+            .map_err(|error| ClientError::Connection(format!("the TLS client could not start: {error}")))?;
+        let stream = client::connect(&self.addr, self.timeout)?;
+        self.connects += 1;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
+            .map_err(|error| ClientError::Connection(error.to_string()))?;
+        Ok(Box::new(StreamOwned::new(connection, stream)))
+    }
 }
 
 impl Transport for TlsTransport {
@@ -265,21 +308,7 @@ impl Transport for TlsTransport {
             return Err(ClientError::Connection("cancelled".to_string()));
         }
         let seen: Arc<Mutex<Option<Pin>>> = Arc::new(Mutex::new(None));
-        let config = pinned_client_config(self.pin, seen.clone()).map_err(ClientError::Connection)?;
-        let name = ServerName::try_from(HANDSHAKE_NAME)
-            .map_err(|error| ClientError::Connection(format!("the handshake name is not a DNS name: {error}")))?;
-        let connection = ClientConnection::new(config, name)
-            .map_err(|error| ClientError::Connection(format!("the TLS client could not start: {error}")))?;
-        // A desktop reached from a second network is named, not typed: the name resolves
-        // here, every address it carries is tried, and the certificate that answers must
-        // still be the pinned one — the name never authorises anything.
-        let stream = client::connect(&self.addr, self.timeout)?;
-        self.connects += 1;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
-            .map_err(|error| ClientError::Connection(error.to_string()))?;
-        let stream = Box::new(StreamOwned::new(connection, stream));
+        let stream = self.connect_tls(seen.clone())?;
         match self.exchange_on(stream, method, path, headers, body) {
             Ok(response) => Ok(response),
             Err(error) => {
@@ -294,6 +323,56 @@ impl Transport for TlsTransport {
                 }
             }
         }
+    }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, ClientError> {
+        if self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+            return Err(ClientError::Cancelled);
+        }
+        let call = client::StreamCall {
+            method,
+            path,
+            headers,
+            body,
+        };
+        if let Some(stream) = self.take_live_pooled() {
+            match self.exchange_stream_on(stream, &call, consumer) {
+                Ok(head) => return Ok(head),
+                Err(client::StreamExchangeError::IdleClosed(_)) if !self.abort.as_ref().is_some_and(client::Abort::is_tripped) => {}
+                Err(error) => return Err(error.into_client_error()),
+            }
+        }
+        if self.abort.as_ref().is_some_and(client::Abort::is_tripped) {
+            return Err(ClientError::Cancelled);
+        }
+        let seen: Arc<Mutex<Option<Pin>>> = Arc::new(Mutex::new(None));
+        let stream = self.connect_tls(seen.clone())?;
+        match self.exchange_stream_on(stream, &call, consumer) {
+            Ok(head) => Ok(head),
+            Err(client::StreamExchangeError::Client(error)) => Err(error),
+            Err(error) => {
+                let reason = error.into_client_error().to_string();
+                match seen.lock().ok().and_then(|slot| *slot) {
+                    Some(seen) => Err(ClientError::Identity {
+                        pinned: self.pin.to_string(),
+                        seen: seen.to_string(),
+                        reason,
+                    }),
+                    None => Err(ClientError::Connection(reason)),
+                }
+            }
+        }
+    }
+
+    fn set_abort(&mut self, abort: Option<client::Abort>) {
+        TlsTransport::set_abort(self, abort);
     }
 }
 

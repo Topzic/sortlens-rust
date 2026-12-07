@@ -1385,3 +1385,22 @@
 	Cancelled downloading the original	ยกเลิกการดาวน์โหลดต้นฉบับแล้ว
 	Showing the full preview because this phone cannot decode the original format.	กำลังแสดงภาพตัวอย่างเต็มความละเอียดเนื่องจากโทรศัพท์เครื่องนี้ถอดรหัสรูปแบบต้นฉบับไม่ได้
 	Could not download the original: {reason}	ไม่สามารถดาวน์โหลดต้นฉบับได้: {reason}
+	Share photo	แชร์รูปภาพ
+	Calculating share sizes…	กำลังคำนวณขนาดสำหรับการแชร์…
+	Full JPEG	JPEG เต็มขนาด
+	Reduced JPEG	JPEG ขนาดเล็กลง
+	slight loss, opens anywhere	สูญเสียเล็กน้อย เปิดได้ทุกที่
+	smaller, visible on zoom	ขนาดเล็กลง เห็นความต่างเมื่อซูม
+	Preparing file to share…	กำลังเตรียมไฟล์สำหรับแชร์…
+	Could not prepare share: {error}	เตรียมการแชร์ไม่สำเร็จ: {error}
+	Downloading originals	กำลังดาวน์โหลดไฟล์ต้นฉบับ
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	เปิดใช้งานเฉพาะ Wi-Fi อยู่ การดาวน์โหลดนี้จะรอจนกว่าจะเชื่อมต่อ Wi-Fi
+	Downloaded originals: {size}	ไฟล์ต้นฉบับที่ดาวน์โหลดไว้: {size}
+	No downloaded copies on this phone	ไม่มีสำเนาที่ดาวน์โหลดไว้ในโทรศัพท์เครื่องนี้
+	Remove downloaded copies	ลบสำเนาที่ดาวน์โหลดไว้
+	Remove downloaded copies?	ลบสำเนาที่ดาวน์โหลดไว้หรือไม่?
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	จะลบไฟล์ต้นฉบับที่ดาวน์โหลดไว้ {size} ออกจากโทรศัพท์เครื่องนี้ ไฟล์ต้นฉบับบนคอมพิวเตอร์จะไม่ถูกแตะต้อง
+	Removed {n} downloaded copy(ies), freeing {size}	ลบสำเนาที่ดาวน์โหลดแล้ว {n} ไฟล์ คืนพื้นที่ {size}
+	Download cancelled	ยกเลิกการดาวน์โหลดแล้ว
+	Share cancelled	ยกเลิกการแชร์แล้ว
+	Stopping the download…	กำลังหยุดการดาวน์โหลด…

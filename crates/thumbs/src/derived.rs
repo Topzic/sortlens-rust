@@ -21,6 +21,19 @@ pub const ENCODER_VERSION: &str = "v1";
 /// Default server derivative cache cap in MiB (2 GiB).
 pub const DEFAULT_CACHE_MB: u64 = 2048;
 
+/// Long-edge bound for the Full JPEG share rendition (SL-J12 S7b / D2).
+pub const RENDITION_FULL_EDGE: u32 = 4096;
+/// Quality target for the Full JPEG share rendition (SL-J12 S7b / D2).
+pub const RENDITION_FULL_QUALITY: u8 = 92;
+/// Long-edge bound for the Reduced JPEG share rendition (SL-J12 S7b / D2).
+pub const RENDITION_REDUCED_EDGE: u32 = 2048;
+/// Quality target for the Reduced JPEG share rendition (SL-J12 S7b / D2).
+pub const RENDITION_REDUCED_QUALITY: u8 = 80;
+/// Minimum accepted edge on `GET /rendition/<id>/<edge>`.
+pub const RENDITION_MIN_EDGE: u32 = 16;
+/// Maximum accepted edge on `GET /rendition/<id>/<edge>`.
+pub const RENDITION_MAX_EDGE: u32 = 8192;
+
 /// Hard cap on photos pre-warmed per quiet period so a 50k library does not chew a laptop for hours.
 pub const DEFAULT_PREWARM_CAP: usize = 200;
 
@@ -33,8 +46,10 @@ pub const DEFAULT_PREWARM_STEP_PAUSE: Duration = Duration::from_millis(5);
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 type DerivativeKey = (u64, Tier, EncodedFormat);
+type RenditionKey = (u64, u32, u8, EncodedFormat);
 type InFlightSlot = Arc<OnceLock<std::result::Result<Vec<u8>, CachedError>>>;
 type InFlightMap = Arc<Mutex<HashMap<DerivativeKey, InFlightSlot>>>;
+type RenditionInFlightMap = Arc<Mutex<HashMap<RenditionKey, InFlightSlot>>>;
 
 /// Cloneable error summary shared among waiters deduplicated onto one in-flight decode.
 #[derive(Debug, Clone)]
@@ -69,14 +84,14 @@ impl CachedError {
 ///
 /// Guarantees that waiters are always unblocked and the map entry is always removed — even if
 /// the producer closure returns early or panics.
-struct InFlightGuard {
-    map: InFlightMap,
-    key: DerivativeKey,
+struct InFlightGuard<K: Eq + std::hash::Hash> {
+    map: Arc<Mutex<HashMap<K, InFlightSlot>>>,
+    key: K,
     slot: InFlightSlot,
     finished: bool,
 }
 
-impl InFlightGuard {
+impl<K: Eq + std::hash::Hash> InFlightGuard<K> {
     fn finish(mut self, outcome: std::result::Result<Vec<u8>, CachedError>) {
         let _ = self.slot.set(outcome);
         self.finished = true;
@@ -89,7 +104,7 @@ impl InFlightGuard {
     }
 }
 
-impl Drop for InFlightGuard {
+impl<K: Eq + std::hash::Hash> Drop for InFlightGuard<K> {
     fn drop(&mut self) {
         if !self.finished {
             let _ = self
@@ -100,10 +115,10 @@ impl Drop for InFlightGuard {
     }
 }
 
-enum SlotClaim {
+enum SlotClaim<K: Eq + std::hash::Hash> {
     Hit(Vec<u8>),
     Wait(InFlightSlot),
-    Lead(InFlightGuard),
+    Lead(InFlightGuard<K>),
 }
 
 /// Quantised derivative tiers. Arbitrary edges fragment every cache, so callers asking for any
@@ -257,6 +272,48 @@ pub fn etag(key: u64, tier: Tier, format: EncodedFormat) -> String {
     format!("\"{key:016x}-{}-{ENCODER_VERSION}-{}\"", tier.edge(), format.ext())
 }
 
+/// Strong HTTP `ETag` for a share rendition `(content_key, edge, quality, format)` (SL-J12 S7b).
+#[must_use]
+pub fn rendition_etag(key: u64, edge: u32, quality: u8, format: EncodedFormat) -> String {
+    format!("\"{key:016x}-r{edge}-q{quality}-{ENCODER_VERSION}-{}\"", format.ext())
+}
+
+/// Read `(width, height)` directly from a JPEG byte slice's SOF marker without decoding pixels.
+#[must_use]
+pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < bytes.len() {
+        while i < bytes.len() && bytes[i] != 0xFF {
+            i += 1;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        let marker = *bytes.get(i)?;
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        let seg_len = u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        if matches!(marker, 0xC0..=0xC3) && seg_len >= 7 {
+            let height = u32::from(u16::from_be_bytes([*bytes.get(i + 3)?, *bytes.get(i + 4)?]));
+            let width = u32::from(u16::from_be_bytes([*bytes.get(i + 5)?, *bytes.get(i + 6)?]));
+            return Some((width, height));
+        }
+        i += seg_len;
+    }
+    None
+}
+
 /// Whether an HTTP `If-None-Match` header matches `expected_etag` (weak comparison per RFC 9110).
 #[must_use]
 pub fn etag_matches(if_none_match: &str, expected_etag: &str) -> bool {
@@ -285,9 +342,20 @@ pub fn encode(tier: Tier, thumbnail: &Thumbnail) -> Result<Vec<u8>> {
 /// lossless VP8L, which produces PNG-sized outputs for photographs). Baseline 4:2:0 is used for
 /// JPEG fallback.
 pub fn encode_format(tier: Tier, format: EncodedFormat, thumbnail: &Thumbnail) -> Result<Vec<u8>> {
+    let quality = match format {
+        EncodedFormat::WebP => tier.quality(),
+        EncodedFormat::Jpeg => tier.jpeg_quality(),
+    };
+    encode_rendition(format, quality, thumbnail)
+}
+
+/// Encode `thumbnail` in `format` at an explicit `quality` (`1..=100`) for share renditions
+/// (SL-J12 S7b).
+pub fn encode_rendition(format: EncodedFormat, quality: u8, thumbnail: &Thumbnail) -> Result<Vec<u8>> {
     if !thumbnail.is_consistent() || thumbnail.width == 0 || thumbnail.height == 0 {
         return Err(Error::Invalid("thumbnail buffer does not match its dimensions".into()));
     }
+    let quality = quality.clamp(1, 100);
     let image = craft_image_codecs::Image::from_u8(
         thumbnail.width,
         thumbnail.height,
@@ -299,7 +367,7 @@ pub fn encode_format(tier: Tier, format: EncodedFormat, thumbnail: &Thumbnail) -
         EncodedFormat::WebP => {
             let options = craft_image_codecs::EncodeOptions {
                 webp_lossless: false,
-                webp_quality: tier.quality(),
+                webp_quality: quality,
                 embed_icc: false,
                 embed_metadata: false,
                 ..craft_image_codecs::EncodeOptions::default()
@@ -309,7 +377,7 @@ pub fn encode_format(tier: Tier, format: EncodedFormat, thumbnail: &Thumbnail) -
         }
         EncodedFormat::Jpeg => {
             let options = craft_image_codecs::EncodeOptions {
-                jpeg_quality: tier.jpeg_quality(),
+                jpeg_quality: quality,
                 jpeg_chroma_subsampling: true,
                 embed_icc: false,
                 embed_metadata: false,
@@ -330,6 +398,7 @@ pub struct DerivativeCache {
     dir: PathBuf,
     budget: u64,
     in_flight: InFlightMap,
+    rendition_in_flight: RenditionInFlightMap,
 }
 
 impl DerivativeCache {
@@ -340,6 +409,7 @@ impl DerivativeCache {
             dir: dir.into(),
             budget,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            rendition_in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -402,7 +472,7 @@ impl DerivativeCache {
         }
     }
 
-    fn claim_slot(&self, k: DerivativeKey) -> SlotClaim {
+    fn claim_slot(&self, k: DerivativeKey) -> SlotClaim<DerivativeKey> {
         let mut map = self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match map.entry(k) {
             Entry::Occupied(entry) => SlotClaim::Wait(Arc::clone(entry.get())),
@@ -424,7 +494,14 @@ impl DerivativeCache {
         }
     }
 
-    fn produce_and_store<F>(&self, key: u64, tier: Tier, format: EncodedFormat, produce: F, guard: InFlightGuard) -> Result<(Vec<u8>, bool)>
+    fn produce_and_store<F>(
+        &self,
+        key: u64,
+        tier: Tier,
+        format: EncodedFormat,
+        produce: F,
+        guard: InFlightGuard<DerivativeKey>,
+    ) -> Result<(Vec<u8>, bool)>
     where
         F: FnOnce() -> Result<Thumbnail>,
     {
@@ -440,11 +517,104 @@ impl DerivativeCache {
         Ok((encoded, false))
     }
 
+    /// Separate rendition namespace path: `<dir>/renditions/<bucket>/<key>-r<edge>-q<q>-<ver>.<ext>`.
+    #[must_use]
+    pub fn rendition_path(&self, key: u64, edge: u32, quality: u8, format: EncodedFormat) -> PathBuf {
+        let bucket = key % 256;
+        self.dir
+            .join("renditions")
+            .join(format!("{bucket:02x}"))
+            .join(format!("{key:016x}-r{edge}-q{quality}-{ENCODER_VERSION}.{}", format.ext()))
+    }
+
+    /// Load a cached rendition from the rendition namespace, verifying format magic bytes.
+    #[must_use]
+    pub fn get_rendition(&self, key: u64, edge: u32, quality: u8, format: EncodedFormat) -> Option<Vec<u8>> {
+        let bytes = fs::read(self.rendition_path(key, edge, quality, format)).ok()?;
+        format.matches_magic(&bytes).then_some(bytes)
+    }
+
+    /// Atomically write encoded rendition bytes into the rendition namespace.
+    pub fn put_rendition(&self, key: u64, edge: u32, quality: u8, format: EncodedFormat, bytes: &[u8]) -> std::io::Result<()> {
+        let path = self.rendition_path(key, edge, quality, format);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &path)
+    }
+
+    /// Return cached rendition bytes on hit, wait on an identical in-flight rendition encode, or
+    /// produce, encode, cache, and return `(bytes, hit_or_deduped)` (SL-J12 S7b).
+    pub fn get_or_encode_rendition<F>(&self, key: u64, edge: u32, quality: u8, format: EncodedFormat, produce: F) -> Result<(Vec<u8>, bool)>
+    where
+        F: FnOnce() -> Result<Thumbnail>,
+    {
+        let quality = quality.clamp(1, 100);
+        if let Some(cached) = self.get_rendition(key, edge, quality, format) {
+            return Ok((cached, true));
+        }
+        match self.claim_rendition_slot((key, edge, quality, format)) {
+            SlotClaim::Hit(cached) => Ok((cached, true)),
+            SlotClaim::Wait(slot) => match slot.wait() {
+                Ok(bytes) => Ok((bytes.clone(), true)),
+                Err(error) => Err(error.clone().into_error()),
+            },
+            SlotClaim::Lead(guard) => self.produce_and_store_rendition(key, edge, quality, format, produce, guard),
+        }
+    }
+
+    fn claim_rendition_slot(&self, k: RenditionKey) -> SlotClaim<RenditionKey> {
+        let mut map = self.rendition_in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.entry(k) {
+            Entry::Occupied(entry) => SlotClaim::Wait(Arc::clone(entry.get())),
+            Entry::Vacant(entry) => {
+                if let Some(cached) = self.get_rendition(k.0, k.1, k.2, k.3) {
+                    return SlotClaim::Hit(cached);
+                }
+                let slot = Arc::new(OnceLock::new());
+                entry.insert(Arc::clone(&slot));
+                SlotClaim::Lead(InFlightGuard {
+                    map: Arc::clone(&self.rendition_in_flight),
+                    key: k,
+                    slot,
+                    finished: false,
+                })
+            }
+        }
+    }
+
+    fn produce_and_store_rendition<F>(
+        &self,
+        key: u64,
+        edge: u32,
+        quality: u8,
+        format: EncodedFormat,
+        produce: F,
+        guard: InFlightGuard<RenditionKey>,
+    ) -> Result<(Vec<u8>, bool)>
+    where
+        F: FnOnce() -> Result<Thumbnail>,
+    {
+        let encoded = match produce().and_then(|thumbnail| encode_rendition(format, quality, &thumbnail)) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                guard.finish(Err(CachedError::from_error(&error)));
+                return Err(error);
+            }
+        };
+        let _ = self.put_rendition(key, edge, quality, format, &encoded);
+        guard.finish(Ok(encoded.clone()));
+        Ok((encoded, false))
+    }
+
     /// Delete the oldest cached derivative files (by mtime) until total size fits within `budget`.
     ///
-    /// Walks only `.webp` and `.jpg` files inside bucket folders. The newest file is never
-    /// deleted, matching [`crate::Cache::enforce_budget`], so a single entry over a tiny budget
-    /// is not evicted the moment it is written.
+    /// Walks only `.webp` and `.jpg` files inside bucket folders (including the `renditions/`
+    /// namespace). The newest file is never deleted, matching [`crate::Cache::enforce_budget`],
+    /// so a single entry over a tiny budget is not evicted the moment it is written.
     pub fn enforce_budget(&self) -> std::io::Result<Pruned> {
         let mut held: Vec<(std::time::SystemTime, String, PathBuf, u64)> = Vec::new();
         let mut total: u64 = 0;
@@ -452,7 +622,18 @@ impl DerivativeCache {
             return Ok(Pruned::default());
         };
         for bucket in buckets.flatten() {
-            let Ok(entries) = fs::read_dir(bucket.path()) else {
+            let path = bucket.path();
+            if bucket.file_name().to_str() == Some("renditions") {
+                if let Ok(rend_buckets) = fs::read_dir(&path) {
+                    for rend_bucket in rend_buckets.flatten() {
+                        if let Ok(entries) = fs::read_dir(rend_bucket.path()) {
+                            collect_bucket(entries, &mut held, &mut total);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&path) else {
                 continue;
             };
             collect_bucket(entries, &mut held, &mut total);

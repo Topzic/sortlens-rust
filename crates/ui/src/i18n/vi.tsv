@@ -1383,3 +1383,22 @@
 	Cancelled downloading the original	Đã hủy tải ảnh gốc
 	Showing the full preview because this phone cannot decode the original format.	Đang hiển thị bản xem trước đầy đủ vì điện thoại này không thể giải mã định dạng gốc.
 	Could not download the original: {reason}	Không thể tải ảnh gốc: {reason}
+	Share photo	Chia sẻ ảnh
+	Calculating share sizes…	Đang tính kích thước chia sẻ…
+	Full JPEG	JPEG đầy đủ
+	Reduced JPEG	JPEG thu nhỏ
+	slight loss, opens anywhere	giảm nhẹ chất lượng, mở được ở mọi nơi
+	smaller, visible on zoom	nhỏ hơn, thấy rõ khi phóng to
+	Preparing file to share…	Đang chuẩn bị tệp để chia sẻ…
+	Could not prepare share: {error}	Không thể chuẩn bị chia sẻ: {error}
+	Downloading originals	Đang tải xuống bản gốc
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	Chỉ dùng Wi-Fi đang bật; lượt tải này sẽ chờ tới khi có Wi-Fi
+	Downloaded originals: {size}	Bản gốc đã tải xuống: {size}
+	No downloaded copies on this phone	Chưa có bản sao đã tải xuống trên điện thoại này
+	Remove downloaded copies	Xoá các bản sao đã tải xuống
+	Remove downloaded copies?	Xoá các bản sao đã tải xuống?
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	Xoá {size} bản gốc đã tải xuống khỏi điện thoại này. Bản gốc trên máy tính không bị ảnh hưởng.
+	Removed {n} downloaded copy(ies), freeing {size}	Đã xoá {n} bản sao đã tải xuống, giải phóng {size}
+	Download cancelled	Đã huỷ tải xuống
+	Share cancelled	Đã huỷ chia sẻ
+	Stopping the download…	Đang dừng tải xuống…

@@ -1383,3 +1383,22 @@
 	Cancelled downloading the original	원본 다운로드를 취소했습니다
 	Showing the full preview because this phone cannot decode the original format.	이 휴대폰에서 원본 형식을 디코딩할 수 없어 고해상도 미리보기를 표시합니다.
 	Could not download the original: {reason}	원본을 다운로드할 수 없습니다: {reason}
+	Share photo	사진 공유
+	Calculating share sizes…	공유 크기 계산 중…
+	Full JPEG	고화질 JPEG
+	Reduced JPEG	축소 JPEG
+	slight loss, opens anywhere	약간의 손실, 어디서나 열림
+	smaller, visible on zoom	더 작음, 확대 시 차이 보임
+	Preparing file to share…	공유할 파일 준비 중…
+	Could not prepare share: {error}	공유를 준비하지 못했습니다: {error}
+	Downloading originals	원본 다운로드 중
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	Wi-Fi 전용이 켜져 있습니다. Wi-Fi에 연결될 때까지 다운로드를 기다립니다
+	Downloaded originals: {size}	다운로드한 원본: {size}
+	No downloaded copies on this phone	이 휴대폰에 다운로드한 사본이 없습니다
+	Remove downloaded copies	다운로드한 사본 제거
+	Remove downloaded copies?	다운로드한 사본을 제거할까요?
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	이 휴대폰에서 다운로드한 원본 {size}를 제거합니다. 컴퓨터의 원본은 그대로 유지됩니다.
+	Removed {n} downloaded copy(ies), freeing {size}	다운로드한 사본 {n}개를 제거하여 {size}를 확보했습니다
+	Download cancelled	다운로드가 취소되었습니다
+	Share cancelled	공유가 취소되었습니다
+	Stopping the download…	다운로드 중지 중…

@@ -19,15 +19,18 @@ use std::sync::{Arc, Condvar, Mutex};
 use sortlens_core::{CollectionId, PhotoId};
 use sortlens_cull::trash::Mode;
 use sortlens_engine::Engine;
-use sortlens_remote::client::{Abort, Client, ClientError, RemotePage, SNAPSHOT_PAGE, SnapshotAnswer, Wire};
+use sortlens_remote::client::{
+    Abort, Client, ClientError, DownloadProgress, RemotePage, RenditionChoice, RenditionSizes, SNAPSHOT_PAGE, SnapshotAnswer, Wire,
+};
 use sortlens_remote::discovery::{self, Finder, Found};
 use sortlens_remote::send::{SendItem, SendOutcome, SendQueue};
 use sortlens_remote::tls::Pin;
-use sortlens_ui::{LinkState, RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
+use sortlens_ui::{DownloadProgressState, LinkState, RemoteBrowse, RemoteRow, SendAttempt, SendCandidate, SendSurface, i18n};
 
 use crate::copy::{self, CopyReport};
 use crate::page_cache;
 use crate::pending;
+use crate::share;
 
 /// The name this phone records itself under when it pairs.
 pub const DEVICE: &str = "Sortlens phone";
@@ -119,11 +122,30 @@ pub struct CopyAnswer {
     pub report: CopyReport,
     /// Why the phone's library could not read the folder, if it could not.
     pub library_error: Option<String>,
+    /// Whether the person cancelled the download run before completion.
+    pub cancelled: bool,
 }
 
 /// One copy from the computer into this phone's own library in flight.
 struct Copying {
     answer: Arc<Mutex<Option<Result<CopyAnswer, String>>>>,
+    progress: Arc<Mutex<DownloadProgressState>>,
+    cancel: Abort,
+}
+
+/// One in-flight `GET /rendition/<id>/sizes` fetch for the remote share sheet (SL-J12 S7b).
+struct ShareSizesJob {
+    photo_id: PhotoId,
+    cancel: Abort,
+    answer: Arc<Mutex<Option<Result<RenditionSizes, String>>>>,
+}
+
+/// One in-flight streaming download of a chosen share rendition to a temp file (SL-J12 S7b).
+struct ShareDownloadJob {
+    photo_id: PhotoId,
+    cancel: Abort,
+    progress: Arc<Mutex<DownloadProgress>>,
+    answer: Arc<Mutex<Option<Result<PathBuf, String>>>>,
 }
 
 /// How many rows one page of the desktop's library asks for. A phone grid shows about a dozen
@@ -250,18 +272,19 @@ pub enum OriginalOutcome {
     Failed { id: PhotoId, reason: String },
 }
 
-/// Replaceable streaming-download seam for `/original/<id>` (SL-J12 S6 -> S7a).
+/// Replaceable streaming-download seam for `/original/<id>` (SL-J12 S6 + S7a).
 ///
-/// Slice 6's [`WireOriginalDownloader`] uses `Client::original` with cooperative [`Abort`] and
-/// streams chunks to `dest.part` before atomically renaming to `dest`. Slice 7a swaps its body
-/// to `Client::download(id, dest, abort, on_progress)` without touching the viewer state machine.
+/// [`WireOriginalDownloader`] delegates directly to [`Client::download`], which streams chunks to
+/// `dest.part`, resumes via HTTP `Range: bytes=` after a drop, reports live byte progress, honours
+/// cooperative [`Abort`], and atomically renames `dest.part` onto `dest`.
 pub(crate) trait OriginalDownloader: Send + Sync {
     /// Download `/original/<id>` to `dest`, reporting `(done_bytes, total_bytes)` as bytes arrive
     /// and honoring cooperative cancellation via `abort`.
     fn download(&self, id: PhotoId, dest: &Path, abort: &Abort, on_progress: &mut dyn FnMut(u64, u64)) -> Result<u64, String>;
 }
 
-/// Production `/original/<id>` downloader riding the paired pinned wire (replaceable seam for S7a).
+/// Production `/original/<id>` downloader riding the paired pinned wire via S7a's streaming
+/// [`Client::download`].
 struct WireOriginalDownloader {
     addr: String,
     pin: Option<Pin>,
@@ -270,61 +293,21 @@ struct WireOriginalDownloader {
 
 impl OriginalDownloader for WireOriginalDownloader {
     fn download(&self, id: PhotoId, dest: &Path, abort: &Abort, on_progress: &mut dyn FnMut(u64, u64)) -> Result<u64, String> {
-        use std::io::Write as _;
-
         if abort.is_tripped() {
             return Err("cancelled".to_owned());
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let wire = link_wire(self.addr.clone(), self.pin)?;
         let mut client = Client::paired(self.token.clone(), wire);
-        client.transport_mut().set_abort(Some(abort.clone()));
-        let bytes = client.original(id).map_err(|error| error.to_string());
-        client.transport_mut().set_abort(None);
-        let bytes = bytes?;
-        if abort.is_tripped() {
-            return Err("cancelled".to_owned());
-        }
-        let total = bytes.len() as u64;
-        on_progress(0, total);
-        let part = temp_part_path(dest);
-        let write_result = (|| -> Result<u64, String> {
-            let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
-            let mut written = 0_u64;
-            for chunk in bytes.chunks(64 * 1024) {
-                if abort.is_tripped() {
-                    return Err("cancelled".to_owned());
-                }
-                file.write_all(chunk).map_err(|error| error.to_string())?;
-                written += chunk.len() as u64;
-                on_progress(written, total);
-            }
-            file.flush().map_err(|error| error.to_string())?;
-            Ok(written)
-        })();
-        match write_result {
-            Ok(written) => {
-                std::fs::rename(&part, dest).map_err(|error| {
-                    let _ = std::fs::remove_file(&part);
-                    error.to_string()
-                })?;
-                Ok(written)
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&part);
-                Err(error)
-            }
-        }
+        let downloaded = client
+            .download(
+                id,
+                dest,
+                |progress| on_progress(progress.received, progress.total.unwrap_or(0)),
+                abort,
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(downloaded.bytes)
     }
-}
-
-/// Companion `.part` staging path beside `dest` so interrupted downloads never leave partial files.
-fn temp_part_path(dest: &Path) -> PathBuf {
-    let mut name = dest.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
-    name.push(".part");
-    dest.with_file_name(name)
 }
 
 /// Build a safe unique temporary file path preserving an ASCII alphanumeric extension so
@@ -1009,6 +992,10 @@ pub struct DesktopLink {
     /// The copy of the computer's photographs into this phone's own library, if one is running
     /// (SL-J11.7). One at a time: a second run would write the same names beside the first.
     copying: Option<Copying>,
+    /// Active `/rendition/<id>/sizes` worker for the remote share sheet (SL-J12 S7b).
+    share_sizes: Option<ShareSizesJob>,
+    /// Active streaming download for a chosen share rendition (SL-J12 S7b).
+    share_download: Option<ShareDownloadJob>,
     /// The query the page held above answers. Opening the desktop again after a filter or a
     /// sort change reads the new question instead of painting rows from the old one.
     page_query: Option<(sortlens_engine::Filter, sortlens_engine::Sort)>,
@@ -1114,6 +1101,8 @@ impl DesktopLink {
             shelf: None,
             snapshot: None,
             copying: None,
+            share_sizes: None,
+            share_download: None,
             page: None,
             page_query: None,
             page_error: None,
@@ -1724,25 +1713,74 @@ impl DesktopLink {
         };
         let addr = format!("{host}:{port}", host = self.host, port = self.port);
         let pin = self.pin;
+        let total = items.len();
+        let first_name = items.first().map(|item| item.name.clone()).unwrap_or_default();
         let answer: Arc<Mutex<Option<Result<CopyAnswer, String>>>> = Arc::new(Mutex::new(None));
-        let worker = Arc::clone(&answer);
+        let progress = Arc::new(Mutex::new(DownloadProgressState {
+            done: 0,
+            total,
+            current_name: first_name,
+            received: 0,
+            expected: None,
+        }));
+        let cancel = Abort::new();
+        let worker_answer = Arc::clone(&answer);
+        let worker_progress = Arc::clone(&progress);
+        let worker_cancel = cancel.clone();
         let spawned = std::thread::Builder::new().name("sortlens-copy".into()).spawn(move || {
             let result = match link_wire(addr, pin) {
                 Ok(wire) => {
                     let mut client = Client::paired(token, wire);
-                    match copy::copy_all(&dir, &items, |id| client.original(id).map_err(|error| error.to_string())) {
+                    match copy::copy_all_streaming(&dir, &items, &worker_cancel, |item, index, count, dest| {
+                        if let Ok(mut p) = worker_progress.lock() {
+                            p.done = index;
+                            p.total = count;
+                            p.current_name = item.name.clone();
+                            p.received = 0;
+                            p.expected = None;
+                        }
+                        let progress_ref = Arc::clone(&worker_progress);
+                        let downloaded = client
+                            .download(
+                                item.id,
+                                dest,
+                                move |dp| {
+                                    if let Ok(mut p) = progress_ref.lock() {
+                                        p.received = dp.received;
+                                        p.expected = dp.total;
+                                    }
+                                },
+                                &worker_cancel,
+                            )
+                            .map_err(|error| error.to_string())?;
+                        if let Ok(mut p) = worker_progress.lock() {
+                            p.done = index + 1;
+                            p.received = downloaded.bytes;
+                            p.expected = Some(downloaded.bytes);
+                        }
+                        Ok(downloaded.bytes)
+                    }) {
                         Ok(report) => {
+                            let cancelled = worker_cancel.is_tripped();
                             // The bytes are on this phone even when the catalog cannot read them:
                             // the answer says both rather than throwing the copy away.
-                            let library_error = copy::ingest(&library, &dir).err();
-                            Ok(CopyAnswer { report, library_error })
+                            let library_error = if !report.copied.is_empty() {
+                                copy::ingest(&library, &dir).err()
+                            } else {
+                                None
+                            };
+                            Ok(CopyAnswer {
+                                report,
+                                library_error,
+                                cancelled,
+                            })
                         }
                         Err(error) => Err(error),
                     }
                 }
                 Err(sentence) => Err(sentence),
             };
-            if let Ok(mut slot) = worker.lock() {
+            if let Ok(mut slot) = worker_answer.lock() {
                 *slot = Some(result);
             }
         });
@@ -1751,7 +1789,7 @@ impl DesktopLink {
         {
             *slot = Some(Err(error.to_string()));
         }
-        self.copying = Some(Copying { answer });
+        self.copying = Some(Copying { answer, progress, cancel });
     }
 
     /// Take the copy the worker finished, if it landed this frame. Only a transport failure marks
@@ -1767,10 +1805,146 @@ impl DesktopLink {
         Some(answer)
     }
 
+    /// Live per-item progress of the running download batch, if any (SL-J12 S7b).
+    #[must_use]
+    pub fn copy_progress(&self) -> Option<DownloadProgressState> {
+        let copying = self.copying.as_ref()?;
+        copying.progress.lock().ok().map(|p| p.clone())
+    }
+
+    /// Cooperatively cancel the running original download batch (SL-J12 S7b).
+    pub fn cancel_copy(&mut self) {
+        if let Some(copying) = &self.copying {
+            copying.cancel.trip();
+        }
+    }
+
     /// A copy is in flight, for the host that starts no second run over the same names.
     #[must_use]
     pub fn copying(&self) -> bool {
         self.copying.is_some()
+    }
+
+    /// Fetch `/rendition/<id>/sizes` on a worker thread for the remote share sheet (SL-J12 S7b).
+    pub fn fetch_rendition_sizes(&mut self, photo_id: PhotoId) {
+        self.cancel_share();
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let cancel = Abort::new();
+        let answer: Arc<Mutex<Option<Result<RenditionSizes, String>>>> = Arc::new(Mutex::new(None));
+        let worker_cancel = cancel.clone();
+        let worker_answer = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-share-sizes".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let wire = wire.with_abort(worker_cancel);
+                    let mut client = Client::paired(token, wire);
+                    client.rendition_sizes(photo_id).map_err(|error| error.to_string())
+                }
+                Err(sentence) => Err(sentence),
+            };
+            if let Ok(mut slot) = worker_answer.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.share_sizes = Some(ShareSizesJob { photo_id, cancel, answer });
+    }
+
+    /// Poll a finished `/rendition/<id>/sizes` fetch, returning `(photo_id, result)`.
+    pub fn poll_rendition_sizes(&mut self) -> Option<(PhotoId, Result<RenditionSizes, String>)> {
+        let job = self.share_sizes.as_ref()?;
+        let answer = job.answer.lock().ok()?.take()?;
+        let photo_id = job.photo_id;
+        self.share_sizes = None;
+        Some((photo_id, answer))
+    }
+
+    /// Download the chosen rendition or original into `temp_dir` for sharing (SL-J12 S7b).
+    pub fn download_share_choice(&mut self, temp_dir: PathBuf, photo_id: PhotoId, photo_name: String, choice: RenditionChoice) {
+        self.cancel_share();
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let addr = format!("{host}:{port}", host = self.host, port = self.port);
+        let pin = self.pin;
+        let cancel = Abort::new();
+        let progress = Arc::new(Mutex::new(DownloadProgress {
+            received: 0,
+            total: Some(choice.bytes),
+        }));
+        let answer: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
+        let worker_cancel = cancel.clone();
+        let worker_progress = Arc::clone(&progress);
+        let worker_answer = Arc::clone(&answer);
+        let spawned = std::thread::Builder::new().name("sortlens-share-dl".into()).spawn(move || {
+            let result = match link_wire(addr, pin) {
+                Ok(wire) => {
+                    let mut client = Client::paired(token, wire);
+                    let progress_ref = Arc::clone(&worker_progress);
+                    share::download_remote_share_temp(&mut client, &temp_dir, photo_id, &photo_name, &choice, &worker_cancel, move |dp| {
+                        if let Ok(mut p) = progress_ref.lock() {
+                            *p = dp;
+                        }
+                    })
+                }
+                Err(sentence) => Err(sentence),
+            };
+            if let Ok(mut slot) = worker_answer.lock() {
+                *slot = Some(result);
+            }
+        });
+        if let Err(error) = spawned
+            && let Ok(mut slot) = answer.lock()
+        {
+            *slot = Some(Err(error.to_string()));
+        }
+        self.share_download = Some(ShareDownloadJob {
+            photo_id,
+            cancel,
+            progress,
+            answer,
+        });
+    }
+
+    /// Live byte progress of the active remote share download, if any.
+    #[must_use]
+    pub fn share_download_progress(&self) -> Option<(PhotoId, DownloadProgress)> {
+        let job = self.share_download.as_ref()?;
+        let progress = *job.progress.lock().ok()?;
+        Some((job.photo_id, progress))
+    }
+
+    /// Poll a finished remote share temp download.
+    pub fn poll_share_download(&mut self) -> Option<(PhotoId, Result<PathBuf, String>)> {
+        let job = self.share_download.as_ref()?;
+        let answer = job.answer.lock().ok()?.take()?;
+        let photo_id = job.photo_id;
+        self.share_download = None;
+        Some((photo_id, answer))
+    }
+
+    /// Cancel any in-flight share sizing or share temp download immediately.
+    pub fn cancel_share(&mut self) {
+        if let Some(job) = self.share_sizes.take() {
+            job.cancel.trip();
+        }
+        if let Some(job) = self.share_download.take() {
+            job.cancel.trip();
+            // If the worker already wrote a ready temp file right before cancel, delete it too.
+            if let Ok(mut slot) = job.answer.lock()
+                && let Some(Ok(path)) = slot.take()
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     /// Keep an answered first page for the next launch.
@@ -1866,6 +2040,8 @@ impl DesktopLink {
         if let Some(queue) = &self.queue {
             queue.cancel();
         }
+        self.cancel_copy();
+        self.cancel_share();
         self.pairing = None;
         self.check = None;
         // A revoke in flight names the token this forget is dropping; its answer is about a pair
@@ -2491,7 +2667,7 @@ impl DesktopLink {
 
         self.original_seq = self.original_seq.wrapping_add(1);
         let dest = temp_original_path(temp_dir, id, self.original_seq, file_name);
-        let part = temp_part_path(&dest);
+        let part = sortlens_remote::client::part_path(&dest);
         let abort = Abort::new();
         let worker_abort = abort.clone();
         let done = Arc::new(AtomicU64::new(0));

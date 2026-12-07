@@ -480,18 +480,18 @@ fn answer<S: std::io::Read + std::io::Write>(stream: &mut S, server: &Server, bu
                 // Shed keep-alive if every worker slot is currently occupied so an idle socket
                 // cannot starve new arrivals in the accept queue.
                 let keep_alive = request.keep_alive() && busy.load(Ordering::Acquire) < workers;
-                let response = server.handle(&request, unix_now());
+                let mut response = server.handle(&request, unix_now());
                 if response.write_to_keep_alive(stream, keep_alive).is_err() || !keep_alive {
                     return;
                 }
             }
             Err(http::ReadError::Bad(reason)) => {
-                let response = http::Response::json(400, json!({ "ok": false, "error": reason }));
+                let mut response = http::Response::json(400, json!({ "ok": false, "error": reason }));
                 let _ = response.write_to_keep_alive(stream, false);
                 return;
             }
             Err(http::ReadError::TooLarge) => {
-                let response = http::Response::json(413, json!({ "ok": false, "error": "the head or body is past the limit" }));
+                let mut response = http::Response::json(413, json!({ "ok": false, "error": "the head or body is past the limit" }));
                 let _ = response.write_to_keep_alive(stream, false);
                 return;
             }

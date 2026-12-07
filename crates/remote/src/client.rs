@@ -10,11 +10,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
+use std::io::Write as _;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::tls::TlsTransport;
+
+/// Chunk size used when streaming download bodies from a socket to disk (SL-J12 S7a).
+pub const DOWNLOAD_STREAM_CHUNK: usize = 64 * 1024;
+/// Maximum automatic mid-stream resume attempts after forward progress on transient drop.
+const DOWNLOAD_MAX_RESUMES: usize = 3;
 
 /// The most photographs one `library.page` call may carry. The engine holds no ceiling of its
 /// own, so the client that carries a page over a network is the one that bounds it (M8).
@@ -65,6 +72,8 @@ pub enum ClientError {
         /// The host half of the address, without its port.
         host: String,
     },
+    /// The caller tripped its cooperative [`Abort`] handle (SL-J12 S7a).
+    Cancelled,
 }
 
 impl fmt::Display for ClientError {
@@ -81,17 +90,96 @@ impl fmt::Display for ClientError {
                 f,
                 "refusing an unencrypted link to \u{201c}{host}\u{201d}: pin its fingerprint, or reach it on this machine"
             ),
+            Self::Cancelled => write!(f, "cancelled"),
         }
     }
 }
 
 impl std::error::Error for ClientError {}
 
+/// Status line and parsed headers received before a streaming response body begins (SL-J12 S7a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamHead {
+    /// HTTP status code (e.g. `200`, `206`, `416`).
+    pub status: u16,
+    /// Parsed `Content-Length` header, if present.
+    pub content_length: Option<u64>,
+    /// Raw `Content-Range` header value, if present.
+    pub content_range: Option<String>,
+    /// Raw `Content-Type` header value, if present.
+    pub content_type: Option<String>,
+    /// All response headers with lowercased names.
+    pub headers: Vec<(String, String)>,
+}
+
+/// Progress reported as a resumable download writes chunks to disk (SL-J12 S7a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    /// Total bytes written to the partial file so far, including any resumed prefix.
+    pub received: u64,
+    /// Full file length in bytes, if known from `Content-Range` or `Content-Length`.
+    pub total: Option<u64>,
+}
+
+/// Outcome of a completed resumable download (SL-J12 S7a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    /// Final file length in bytes on disk.
+    pub bytes: u64,
+    /// `Content-Type` answered by the server, if present.
+    pub content_type: Option<String>,
+    /// Whether this download resumed from an existing `.part` file via `206 Partial Content`.
+    pub resumed: bool,
+}
+
+/// The sibling `.part` path a resumable download writes into before atomic rename onto `dest`.
+#[must_use]
+pub fn part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.as_os_str().to_os_string();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// Streaming receiver for [`Transport::request_stream`] (SL-J12 S7a).
+pub trait StreamConsumer {
+    /// Called once when the HTTP response status line and headers arrive.
+    fn on_head(&mut self, head: &StreamHead) -> Result<(), ClientError>;
+    /// Called for each non-empty body chunk arriving from the wire.
+    fn on_chunk(&mut self, chunk: &[u8]) -> Result<(), ClientError>;
+}
+
 /// The HTTP face a client speaks through.
 pub trait Transport {
-    /// One request, one answer. The server closes the connection after answering
-    /// (`Connection: close`), so reading to the end is the whole response.
+    /// One request, one answer.
     fn request(&mut self, method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Response, ClientError>;
+
+    /// Send one request and deliver response headers and body chunks directly to `consumer`
+    /// without buffering the whole payload in memory (SL-J12 S7a).
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, ClientError> {
+        let response = self.request(method, path, headers, body)?;
+        let head = StreamHead {
+            status: response.status,
+            content_length: Some(response.body.len() as u64),
+            content_range: None,
+            content_type: None,
+            headers: Vec::new(),
+        };
+        consumer.on_head(&head)?;
+        if !response.body.is_empty() {
+            consumer.on_chunk(&response.body)?;
+        }
+        Ok(head)
+    }
+
+    /// Update or clear the cooperative abort handle on transports that own sockets (SL-J12 S7a).
+    fn set_abort(&mut self, _abort: Option<Abort>) {}
 }
 
 /// One fully built request: the transport's only job is to send it and bring the answer back.
@@ -361,6 +449,105 @@ pub fn original_answer(response: Response) -> Result<Vec<u8>, ClientError> {
     Err(server_error(response.status, &response.json()?))
 }
 
+/// Which of the three share choices a rendition entry describes (SL-J12 S7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenditionKind {
+    /// Original raw or source file from `/original/<id>`.
+    Original,
+    /// Full-quality JPEG derivative from `/rendition/<id>/<edge>?format=jpeg&q=<q>`.
+    FullJpeg,
+    /// Reduced JPEG derivative from `/rendition/<id>/<edge>?format=jpeg&q=<q>`.
+    ReducedJpeg,
+}
+
+/// One shareable rendition option answered by `GET /rendition/<id>/sizes` (SL-J12 S7b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenditionChoice {
+    pub kind: RenditionKind,
+    /// Human-facing format label (e.g. `"DNG"`, `"CR3"`, `"JPEG"`).
+    pub format: String,
+    /// Lowercase file extension without leading dot (e.g. `"dng"`, `"cr3"`, `"jpg"`).
+    pub extension: String,
+    /// HTTP MIME type (e.g. `"image/x-adobe-dng"`, `"image/jpeg"`).
+    pub mime: String,
+    /// Pixel width of this rendition.
+    pub width: u32,
+    /// Pixel height of this rendition.
+    pub height: u32,
+    /// Exact size in bytes.
+    pub bytes: u64,
+    /// Long-edge bound for `/rendition/<id>/<edge>` (`None` for [`RenditionKind::Original`]).
+    pub edge: Option<u32>,
+    /// Encoder quality (`1..=100`) for `/rendition/<id>/<edge>` (`None` for [`RenditionKind::Original`]).
+    pub quality: Option<u8>,
+}
+
+/// The three share choices for one remote photograph (`GET /rendition/<id>/sizes`, SL-J12 S7b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenditionSizes {
+    pub id: sortlens_core::PhotoId,
+    pub name: String,
+    pub choices: Vec<RenditionChoice>,
+}
+
+/// `GET /rendition/<id>/sizes` under the paired token's `read` scope (SL-J12 S7b).
+#[must_use]
+pub fn rendition_sizes_request(token: &str, id: sortlens_core::PhotoId) -> Request {
+    Request {
+        method: "GET".to_string(),
+        path: format!("/rendition/{id}/sizes"),
+        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+        body: Vec::new(),
+    }
+}
+
+/// Interpret the answer to [`rendition_sizes_request`].
+pub fn rendition_sizes_answer(response: Response) -> Result<RenditionSizes, ClientError> {
+    let body = response.json()?;
+    if response.status != 200 || body.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(server_error(response.status, &body));
+    }
+    let id_value = body.get("id").and_then(Value::as_u64).ok_or_else(|| ClientError::Server {
+        status: 200,
+        message: "the rendition sizes answer carried no photo id".to_string(),
+    })?;
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let choices_val = body.get("choices").cloned().ok_or_else(|| ClientError::Server {
+        status: 200,
+        message: "the rendition sizes answer carried no choices".to_string(),
+    })?;
+    let choices: Vec<RenditionChoice> = serde_json::from_value(choices_val).map_err(|error| ClientError::Server {
+        status: 200,
+        message: format!("invalid rendition choices: {error}"),
+    })?;
+    Ok(RenditionSizes {
+        id: sortlens_core::PhotoId(id_value),
+        name,
+        choices,
+    })
+}
+
+/// `GET /rendition/<id>/<edge>?format=jpeg&q=<quality>` under the paired token's `read` scope.
+#[must_use]
+pub fn rendition_request(token: &str, id: sortlens_core::PhotoId, edge: u32, quality: u8) -> Request {
+    let q = quality.clamp(1, 100);
+    Request {
+        method: "GET".to_string(),
+        path: format!("/rendition/{id}/{edge}?format=jpeg&q={q}"),
+        headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+        body: Vec::new(),
+    }
+}
+
+/// Interpret the answer to [`rendition_request`].
+pub fn rendition_answer(response: Response) -> Result<Vec<u8>, ClientError> {
+    if response.status == 200 {
+        return Ok(response.body);
+    }
+    Err(server_error(response.status, &response.json()?))
+}
+
 /// A response, split the way a client needs it.
 #[derive(Debug)]
 pub struct Response {
@@ -616,6 +803,34 @@ impl TcpTransport {
             Err(error) => Err(error),
         }
     }
+    fn exchange_stream_on(
+        &mut self,
+        mut stream: TcpStream,
+        call: &StreamCall<'_>,
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, StreamExchangeError> {
+        if let Some(abort) = &self.abort
+            && !abort.attach(&stream)
+        {
+            return Err(StreamExchangeError::Client(ClientError::Cancelled));
+        }
+        let outcome = exchange_stream_keep_alive(&mut stream, call, self.abort.as_ref(), consumer);
+        if let Some(abort) = &self.abort {
+            abort.clear();
+        }
+        match outcome {
+            Ok(reply) => {
+                if reply.keep_alive && !self.abort.as_ref().is_some_and(Abort::is_tripped) {
+                    self.pooled = Some(PooledTcp {
+                        stream,
+                        last_used: Instant::now(),
+                    });
+                }
+                Ok(reply.head)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Transport for TcpTransport {
@@ -643,6 +858,47 @@ impl Transport for TcpTransport {
             .map_err(|error| ClientError::Connection(error.to_string()))?;
         self.exchange_on(stream, method, path, headers, body)
             .map_err(|error| ClientError::Connection(error.into_message()))
+    }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, ClientError> {
+        if self.abort.as_ref().is_some_and(Abort::is_tripped) {
+            return Err(ClientError::Cancelled);
+        }
+        let call = StreamCall {
+            method,
+            path,
+            headers,
+            body,
+        };
+        if let Some(stream) = self.take_live_pooled() {
+            match self.exchange_stream_on(stream, &call, consumer) {
+                Ok(head) => return Ok(head),
+                Err(StreamExchangeError::IdleClosed(_)) if !self.abort.as_ref().is_some_and(Abort::is_tripped) => {}
+                Err(error) => return Err(error.into_client_error()),
+            }
+        }
+        if self.abort.as_ref().is_some_and(Abort::is_tripped) {
+            return Err(ClientError::Cancelled);
+        }
+        let stream = connect(&self.addr, self.timeout)?;
+        self.connects += 1;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
+            .map_err(|error| ClientError::Connection(error.to_string()))?;
+        self.exchange_stream_on(stream, &call, consumer)
+            .map_err(StreamExchangeError::into_client_error)
+    }
+
+    fn set_abort(&mut self, abort: Option<Abort>) {
+        TcpTransport::set_abort(self, abort);
     }
 }
 
@@ -710,6 +966,24 @@ impl Transport for Wire {
             Self::Pinned(inner) => inner.request(method, path, headers, body),
         }
     }
+
+    fn request_stream(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        consumer: &mut dyn StreamConsumer,
+    ) -> Result<StreamHead, ClientError> {
+        match self {
+            Self::Plain(inner) => inner.request_stream(method, path, headers, body, consumer),
+            Self::Pinned(inner) => inner.request_stream(method, path, headers, body, consumer),
+        }
+    }
+
+    fn set_abort(&mut self, abort: Option<Abort>) {
+        Wire::set_abort(self, abort);
+    }
 }
 
 /// One framed HTTP/1.1 response and whether the server left the socket open for reuse.
@@ -766,16 +1040,46 @@ fn has_connection_token(value: &str, token: &str) -> bool {
     value.split(',').any(|part| part.trim().eq_ignore_ascii_case(token))
 }
 
-/// Send one fully built HTTP/1.1 request and read exactly one framed response over any stream —
-/// the plain socket above, or the authenticated TLS stream `tls` hands it. Leaves the stream
-/// aligned on the next response boundary when `keep_alive` is true.
-pub(crate) fn exchange_keep_alive<S: std::io::Read + std::io::Write>(
+/// Borrowed request parts for [`exchange_stream_keep_alive`].
+pub(crate) struct StreamCall<'a> {
+    pub(crate) method: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) headers: &'a [(String, String)],
+    pub(crate) body: &'a [u8],
+}
+
+/// Framed streaming reply and whether the socket remained aligned for keep-alive reuse.
+pub(crate) struct StreamReply {
+    pub(crate) head: StreamHead,
+    pub(crate) keep_alive: bool,
+}
+
+/// Failure from one streaming HTTP/1.1 exchange.
+pub(crate) enum StreamExchangeError {
+    /// Clean EOF/reset on a reused idle socket before any response byte arrived.
+    IdleClosed(String),
+    /// Consumer or abort returned a typed [`ClientError`].
+    Client(ClientError),
+    /// Transport or framing error.
+    Connection(String),
+}
+
+impl StreamExchangeError {
+    pub(crate) fn into_client_error(self) -> ClientError {
+        match self {
+            Self::Client(error) => error,
+            Self::IdleClosed(reason) | Self::Connection(reason) => ClientError::Connection(reason),
+        }
+    }
+}
+
+fn write_http_request<S: std::io::Write>(
     stream: &mut S,
     method: &str,
     path: &str,
     headers: &[(String, String)],
     body: &[u8],
-) -> Result<HttpReply, ExchangeError> {
+) -> Result<(), ExchangeError> {
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: sortlens\r\nContent-Length: {}\r\n", body.len());
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -792,7 +1096,20 @@ pub(crate) fn exchange_keep_alive<S: std::io::Read + std::io::Write>(
             Err(ExchangeError::Connection(error.to_string()))
         };
     }
+    Ok(())
+}
 
+/// Send one fully built HTTP/1.1 request and read exactly one framed response over any stream —
+/// the plain socket above, or the authenticated TLS stream `tls` hands it. Leaves the stream
+/// aligned on the next response boundary when `keep_alive` is true.
+pub(crate) fn exchange_keep_alive<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<HttpReply, ExchangeError> {
+    write_http_request(stream, method, path, headers, body)?;
     let raw_head = read_response_head(stream)?;
     let parsed = parse_response_head(&raw_head)?;
     let (body, keep_alive) = read_response_body(stream, &parsed)?;
@@ -805,10 +1122,106 @@ pub(crate) fn exchange_keep_alive<S: std::io::Read + std::io::Write>(
     })
 }
 
+/// Streaming sibling of [`exchange_keep_alive`]: reads response chunks in 64 KiB steps straight
+/// into `consumer` without buffering the whole payload in RAM (SL-J12 S7a).
+pub(crate) fn exchange_stream_keep_alive<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    call: &StreamCall<'_>,
+    abort: Option<&Abort>,
+    consumer: &mut dyn StreamConsumer,
+) -> Result<StreamReply, StreamExchangeError> {
+    write_http_request(stream, call.method, call.path, call.headers, call.body).map_err(|err| match err {
+        ExchangeError::IdleClosed(reason) => StreamExchangeError::IdleClosed(reason),
+        ExchangeError::Connection(reason) => StreamExchangeError::Connection(reason),
+    })?;
+    let raw_head = read_response_head(stream).map_err(|err| match err {
+        ExchangeError::IdleClosed(reason) => StreamExchangeError::IdleClosed(reason),
+        ExchangeError::Connection(reason) => StreamExchangeError::Connection(reason),
+    })?;
+    let parsed = parse_response_head(&raw_head).map_err(|err| StreamExchangeError::Connection(err.into_message()))?;
+    let stream_head = parsed.to_stream_head();
+    consumer.on_head(&stream_head).map_err(StreamExchangeError::Client)?;
+
+    if parsed.status == 304 || parsed.status == 204 || (100..200).contains(&parsed.status) {
+        return Ok(StreamReply {
+            head: stream_head,
+            keep_alive: parsed.keep_alive,
+        });
+    }
+
+    let keep_alive = stream_response_body(stream, &parsed, abort, consumer)?;
+    Ok(StreamReply {
+        head: stream_head,
+        keep_alive,
+    })
+}
+
+fn stream_response_body<S: std::io::Read>(
+    stream: &mut S,
+    head: &ResponseHead,
+    abort: Option<&Abort>,
+    consumer: &mut dyn StreamConsumer,
+) -> Result<bool, StreamExchangeError> {
+    let mut buf = vec![0u8; DOWNLOAD_STREAM_CHUNK];
+    if let Some(mut remaining) = head.content_length {
+        while remaining > 0 {
+            if abort.is_some_and(Abort::is_tripped) {
+                return Err(StreamExchangeError::Client(ClientError::Cancelled));
+            }
+            let cap = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+            match stream.read(&mut buf[..cap]) {
+                Ok(0) => {
+                    return Err(StreamExchangeError::Connection("stream ended before Content-Length".to_string()));
+                }
+                Ok(n) => {
+                    consumer.on_chunk(&buf[..n]).map_err(StreamExchangeError::Client)?;
+                    remaining -= n as u64;
+                }
+                Err(error) if abort.is_some_and(Abort::is_tripped) => {
+                    let _ = error;
+                    return Err(StreamExchangeError::Client(ClientError::Cancelled));
+                }
+                Err(error) => return Err(StreamExchangeError::Connection(error.to_string())),
+            }
+        }
+        return Ok(head.keep_alive);
+    }
+
+    loop {
+        if abort.is_some_and(Abort::is_tripped) {
+            return Err(StreamExchangeError::Client(ClientError::Cancelled));
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => return Ok(false),
+            Ok(n) => consumer.on_chunk(&buf[..n]).map_err(StreamExchangeError::Client)?,
+            Err(error) if abort.is_some_and(Abort::is_tripped) => {
+                let _ = error;
+                return Err(StreamExchangeError::Client(ClientError::Cancelled));
+            }
+            Err(error) => return Err(StreamExchangeError::Connection(error.to_string())),
+        }
+    }
+}
+
 struct ResponseHead {
     status: u16,
-    content_length: Option<usize>,
+    content_length: Option<u64>,
+    content_range: Option<String>,
+    content_type: Option<String>,
+    headers: Vec<(String, String)>,
     keep_alive: bool,
+}
+
+impl ResponseHead {
+    fn to_stream_head(&self) -> StreamHead {
+        StreamHead {
+            status: self.status,
+            content_length: self.content_length,
+            content_range: self.content_range.clone(),
+            content_type: self.content_type.clone(),
+            headers: self.headers.clone(),
+        }
+    }
 }
 
 fn read_response_head<S: std::io::Read>(stream: &mut S) -> Result<Vec<u8>, ExchangeError> {
@@ -855,15 +1268,23 @@ fn parse_response_head(raw_head: &[u8]) -> Result<ResponseHead, ExchangeError> {
         .ok_or_else(|| ExchangeError::Connection("invalid HTTP status code".into()))?;
 
     let mut content_length = None;
+    let mut content_range = None;
+    let mut content_type = None;
+    let mut headers = Vec::new();
     let mut saw_close = false;
     let mut saw_keep_alive = false;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let name = name.trim();
             let value = value.trim();
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.parse::<usize>().ok();
-            } else if name.eq_ignore_ascii_case("connection") {
+            let lower = name.to_ascii_lowercase();
+            if lower == "content-length" {
+                content_length = value.parse::<u64>().ok();
+            } else if lower == "content-range" {
+                content_range = Some(value.to_string());
+            } else if lower == "content-type" {
+                content_type = Some(value.to_string());
+            } else if lower == "connection" {
                 if has_connection_token(value, "close") {
                     saw_close = true;
                 }
@@ -871,6 +1292,7 @@ fn parse_response_head(raw_head: &[u8]) -> Result<ResponseHead, ExchangeError> {
                     saw_keep_alive = true;
                 }
             }
+            headers.push((lower, value.to_string()));
         }
     }
     let http10 = version.eq_ignore_ascii_case("HTTP/1.0");
@@ -884,6 +1306,9 @@ fn parse_response_head(raw_head: &[u8]) -> Result<ResponseHead, ExchangeError> {
     Ok(ResponseHead {
         status,
         content_length,
+        content_range,
+        content_type,
+        headers,
         keep_alive,
     })
 }
@@ -893,6 +1318,7 @@ fn read_response_body<S: std::io::Read>(stream: &mut S, head: &ResponseHead) -> 
         return Ok((Vec::new(), head.keep_alive));
     }
     if let Some(len) = head.content_length {
+        let len = usize::try_from(len).map_err(|_| ExchangeError::Connection("response too large".into()))?;
         let mut body = vec![0u8; len];
         stream
             .read_exact(&mut body)
@@ -1332,6 +1758,182 @@ impl<T: Transport> Client<T> {
         original_answer(self.send(original_request(&token, id))?)
     }
 
+    /// Stream one photograph's original bytes straight to `dest` without buffering the file in
+    /// RAM (SL-J12 S7a).
+    ///
+    /// Writes chunks to `dest.part`, resumes from an existing `dest.part` length with
+    /// `Range: bytes=<offset>-` (handling `206` append, `200` restart, or `416` stale partial),
+    /// honours cooperative [`Abort`], and atomically renames `dest.part` to `dest` on completion.
+    pub fn download<F>(&mut self, id: sortlens_core::PhotoId, dest: &Path, progress: F, cancel: &Abort) -> Result<Downloaded, ClientError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        let path = format!("/original/{}", id.0);
+        self.download_path(&path, dest, progress, cancel)
+    }
+
+    /// Ask the server for the three share rendition choices and their exact byte sizes
+    /// (`GET /rendition/<id>/sizes`, SL-J12 S7b).
+    pub fn rendition_sizes(&mut self, id: sortlens_core::PhotoId) -> Result<RenditionSizes, ClientError> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
+        rendition_sizes_answer(self.send(rendition_sizes_request(&token, id))?)
+    }
+
+    /// Fetch a JPEG share rendition into memory (`GET /rendition/<id>/<edge>?format=jpeg&q=<q>`).
+    pub fn rendition(&mut self, id: sortlens_core::PhotoId, edge: u32, quality: u8) -> Result<Vec<u8>, ClientError> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
+        rendition_answer(self.send(rendition_request(&token, id, edge, quality))?)
+    }
+
+    /// Stream a JPEG share rendition straight to `dest` with `Range` resume, progress, and
+    /// cooperative cancellation (`GET /rendition/<id>/<edge>?format=jpeg&q=<q>`, SL-J12 S7b).
+    pub fn download_rendition<F>(
+        &mut self,
+        id: sortlens_core::PhotoId,
+        edge: u32,
+        quality: u8,
+        dest: &Path,
+        progress: F,
+        cancel: &Abort,
+    ) -> Result<Downloaded, ClientError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        let q = quality.clamp(1, 100);
+        let path = format!("/rendition/{}/{edge}?format=jpeg&q={q}", id.0);
+        self.download_path(&path, dest, progress, cancel)
+    }
+
+    /// Stream whichever choice the person picked in the share sheet (`Original` via `/original`,
+    /// or `FullJpeg`/`ReducedJpeg` via `/rendition`) to `dest` (SL-J12 S7b).
+    pub fn download_choice<F>(
+        &mut self,
+        id: sortlens_core::PhotoId,
+        choice: &RenditionChoice,
+        dest: &Path,
+        progress: F,
+        cancel: &Abort,
+    ) -> Result<Downloaded, ClientError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        match choice.kind {
+            RenditionKind::Original => self.download(id, dest, progress, cancel),
+            RenditionKind::FullJpeg | RenditionKind::ReducedJpeg => {
+                let edge = choice.edge.unwrap_or(2048);
+                let quality = choice.quality.unwrap_or(85);
+                self.download_rendition(id, edge, quality, dest, progress, cancel)
+            }
+        }
+    }
+
+    /// Stream any bearer-authenticated `GET <path>` to `dest` via `dest.part` with HTTP `Range`
+    /// resume, progress updates, cooperative cancellation, and atomic rename (SL-J12 S7a/S7b).
+    pub(crate) fn download_path<F>(&mut self, path: &str, dest: &Path, mut progress: F, cancel: &Abort) -> Result<Downloaded, ClientError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| ClientError::Connection("the client is not paired".into()))?;
+        if cancel.is_tripped() {
+            return Err(ClientError::Cancelled);
+        }
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| ClientError::Connection(error.to_string()))?;
+        }
+        let part = part_path(dest);
+        self.transport.set_abort(Some(cancel.clone()));
+        let outcome = self.download_loop(&token, path, dest, &part, &mut progress, cancel);
+        self.transport.set_abort(None);
+        outcome
+    }
+
+    fn download_loop(
+        &mut self,
+        token: &str,
+        path: &str,
+        dest: &Path,
+        part: &Path,
+        progress: &mut dyn FnMut(DownloadProgress),
+        cancel: &Abort,
+    ) -> Result<Downloaded, ClientError> {
+        let mut resumes = 0usize;
+        let mut reset_on_416 = false;
+        loop {
+            if cancel.is_tripped() {
+                return Err(ClientError::Cancelled);
+            }
+            let existing = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
+            match self.download_once(token, path, part, existing, progress, cancel)? {
+                DownloadAttempt::Done {
+                    bytes,
+                    content_type,
+                    resumed,
+                } => {
+                    if cancel.is_tripped() {
+                        return Err(ClientError::Cancelled);
+                    }
+                    std::fs::rename(part, dest).map_err(|error| ClientError::Connection(error.to_string()))?;
+                    return Ok(Downloaded {
+                        bytes,
+                        content_type,
+                        resumed,
+                    });
+                }
+                DownloadAttempt::RetryConnection { advanced, reason } => {
+                    if !cancel.is_tripped() && advanced && resumes < DOWNLOAD_MAX_RESUMES {
+                        resumes += 1;
+                        continue;
+                    }
+                    return Err(if cancel.is_tripped() {
+                        ClientError::Cancelled
+                    } else {
+                        ClientError::Connection(reason)
+                    });
+                }
+                DownloadAttempt::StalePart => {
+                    if reset_on_416 {
+                        return Err(ClientError::Server {
+                            status: 416,
+                            message: "range not satisfiable".to_string(),
+                        });
+                    }
+                    reset_on_416 = true;
+                    let _ = std::fs::remove_file(part);
+                }
+            }
+        }
+    }
+
+    fn download_once(
+        &mut self,
+        token: &str,
+        path: &str,
+        part: &Path,
+        existing: u64,
+        progress: &mut dyn FnMut(DownloadProgress),
+        cancel: &Abort,
+    ) -> Result<DownloadAttempt, ClientError> {
+        let mut headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
+        if existing > 0 {
+            headers.push(("Range".to_string(), format!("bytes={existing}-")));
+        }
+
+        let mut state = DownloadSink::new(part, existing, progress, cancel);
+        let stream_result = self.transport.request_stream("GET", path, &headers, &[], &mut state);
+        state.finish(stream_result)
+    }
+
     /// Send one photograph, and apply the keep-or-remove decision on the ack.
     ///
     /// A file at or under the chunk size goes in one request; anything larger goes as
@@ -1435,6 +2037,203 @@ impl<T: Transport> Client<T> {
         self.transport
             .request(&request.method, &request.path, &request.headers, &request.body)
     }
+}
+
+/// One attempt inside [`Client::download_loop`].
+enum DownloadAttempt {
+    Done {
+        bytes: u64,
+        content_type: Option<String>,
+        resumed: bool,
+    },
+    RetryConnection {
+        advanced: bool,
+        reason: String,
+    },
+    StalePart,
+}
+
+/// Stateful sink capturing headers, streaming chunks to `part`, or collecting small error bodies.
+struct DownloadSink<'a> {
+    part: &'a Path,
+    existing: u64,
+    progress: &'a mut dyn FnMut(DownloadProgress),
+    cancel: &'a Abort,
+    file: Option<std::fs::File>,
+    received: u64,
+    total: Option<u64>,
+    resumed: bool,
+    content_type: Option<String>,
+    status: u16,
+    already_complete_on_416: bool,
+    stale_on_416: bool,
+    error_body: Vec<u8>,
+}
+
+impl<'a> DownloadSink<'a> {
+    fn new(part: &'a Path, existing: u64, progress: &'a mut dyn FnMut(DownloadProgress), cancel: &'a Abort) -> Self {
+        Self {
+            part,
+            existing,
+            progress,
+            cancel,
+            file: None,
+            received: 0,
+            total: None,
+            resumed: false,
+            content_type: None,
+            status: 0,
+            already_complete_on_416: false,
+            stale_on_416: false,
+            error_body: Vec::new(),
+        }
+    }
+
+    fn finish(mut self, result: Result<StreamHead, ClientError>) -> Result<DownloadAttempt, ClientError> {
+        if let Some(mut file) = self.file.take() {
+            let _ = file.flush();
+        }
+        if let Err(error) = result {
+            return match error {
+                ClientError::Cancelled => Err(ClientError::Cancelled),
+                ClientError::Connection(reason) => {
+                    let advanced = if self.resumed {
+                        self.received > self.existing
+                    } else {
+                        self.received > 0
+                    };
+                    Ok(DownloadAttempt::RetryConnection { advanced, reason })
+                }
+                other => Err(other),
+            };
+        }
+        if self.cancel.is_tripped() {
+            return Err(ClientError::Cancelled);
+        }
+        if self.already_complete_on_416 {
+            return Ok(DownloadAttempt::Done {
+                bytes: self.received,
+                content_type: self.content_type,
+                resumed: true,
+            });
+        }
+        if self.stale_on_416 {
+            return Ok(DownloadAttempt::StalePart);
+        }
+        if self.status != 200 && self.status != 206 {
+            let parsed = serde_json::from_slice::<Value>(&self.error_body).unwrap_or(Value::Null);
+            return Err(server_error(self.status, &parsed));
+        }
+        if let Some(expected) = self.total
+            && self.received != expected
+        {
+            return Ok(DownloadAttempt::RetryConnection {
+                advanced: self.received > self.existing,
+                reason: format!("download ended at {} of {expected} bytes", self.received),
+            });
+        }
+        Ok(DownloadAttempt::Done {
+            bytes: self.received,
+            content_type: self.content_type,
+            resumed: self.resumed,
+        })
+    }
+}
+
+impl StreamConsumer for DownloadSink<'_> {
+    fn on_head(&mut self, head: &StreamHead) -> Result<(), ClientError> {
+        self.status = head.status;
+        self.content_type = head.content_type.clone();
+        match head.status {
+            206 => {
+                if self.existing == 0 {
+                    return Err(ClientError::Connection("unexpected 206 without Range".into()));
+                }
+                if let Some(range) = head.content_range.as_deref()
+                    && let Some(start) = parse_content_range_start(range)
+                    && start != self.existing
+                {
+                    return Err(ClientError::Connection(format!(
+                        "server answered Content-Range starting at {start}, expected {}",
+                        self.existing
+                    )));
+                }
+                self.total = head
+                    .content_range
+                    .as_deref()
+                    .and_then(parse_content_range_total)
+                    .or_else(|| head.content_length.map(|len| self.existing.saturating_add(len)));
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.part)
+                    .map_err(|error| ClientError::Connection(error.to_string()))?;
+                self.file = Some(file);
+                self.received = self.existing;
+                self.resumed = true;
+                Ok(())
+            }
+            200 => {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(self.part)
+                    .map_err(|error| ClientError::Connection(error.to_string()))?;
+                self.file = Some(file);
+                self.received = 0;
+                self.total = head.content_length;
+                self.resumed = false;
+                Ok(())
+            }
+            416 => {
+                let server_total = head.content_range.as_deref().and_then(parse_content_range_total);
+                if server_total == Some(self.existing) && self.existing > 0 {
+                    self.already_complete_on_416 = true;
+                    self.received = self.existing;
+                    self.total = server_total;
+                    self.resumed = true;
+                } else {
+                    self.stale_on_416 = true;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn on_chunk(&mut self, chunk: &[u8]) -> Result<(), ClientError> {
+        if self.cancel.is_tripped() {
+            return Err(ClientError::Cancelled);
+        }
+        if let Some(file) = self.file.as_mut() {
+            file.write_all(chunk).map_err(|error| ClientError::Connection(error.to_string()))?;
+            self.received = self.received.saturating_add(chunk.len() as u64);
+            (self.progress)(DownloadProgress {
+                received: self.received,
+                total: self.total,
+            });
+            return Ok(());
+        }
+        if self.error_body.len() < 64 * 1024 {
+            let room = (64 * 1024_usize).saturating_sub(self.error_body.len());
+            self.error_body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        Ok(())
+    }
+}
+
+fn parse_content_range_start(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range, _) = rest.split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    start.trim().parse::<u64>().ok()
+}
+
+fn parse_content_range_total(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (_, total) = rest.split_once('/')?;
+    total.trim().parse::<u64>().ok()
 }
 
 /// What one server answer to an upload chunk means, decoded once here for every client:
@@ -2891,5 +3690,128 @@ mod tests {
         drop(client);
         server.join().expect("server finishes");
         assert_eq!(accepts.load(Ordering::SeqCst), 2, "server accepted original plus one reconnect");
+    }
+
+    /// A download that drops mid-stream leaves the received prefix in `dest.part`, resumes with
+    /// `Range: bytes=<offset>-`, appends the `206` remainder, and atomically renames to `dest`
+    /// byte-for-byte equal with no `.part` file left behind (SL-J12 S7a).
+    #[test]
+    fn an_interrupted_download_resumes_and_ends_byte_equal() {
+        struct DropOnceTransport {
+            payload: Vec<u8>,
+            cut: usize,
+            dropped: bool,
+            seen_ranges: Vec<Option<String>>,
+        }
+
+        impl Transport for DropOnceTransport {
+            fn request(
+                &mut self,
+                _method: &str,
+                _path: &str,
+                _headers: &[(String, String)],
+                _body: &[u8],
+            ) -> Result<Response, ClientError> {
+                unreachable!("Client::download must use request_stream, not buffered request")
+            }
+
+            fn request_stream(
+                &mut self,
+                method: &str,
+                path: &str,
+                headers: &[(String, String)],
+                _body: &[u8],
+                consumer: &mut dyn StreamConsumer,
+            ) -> Result<StreamHead, ClientError> {
+                assert_eq!(method, "GET");
+                assert_eq!(path, "/original/7");
+                let range = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+                    .map(|(_, v)| v.clone());
+                self.seen_ranges.push(range.clone());
+
+                let total = self.payload.len() as u64;
+                if let Some(range_val) = range {
+                    let start: usize = range_val
+                        .strip_prefix("bytes=")
+                        .and_then(|s| s.strip_suffix('-'))
+                        .and_then(|s| s.parse().ok())
+                        .expect("valid open-ended Range header");
+                    let remaining = &self.payload[start..];
+                    let head = StreamHead {
+                        status: 206,
+                        content_length: Some(remaining.len() as u64),
+                        content_range: Some(format!("bytes {start}-{}/{total}", self.payload.len() - 1)),
+                        content_type: Some("image/x-adobe-dng".to_string()),
+                        headers: vec![
+                            (
+                                "content-range".to_string(),
+                                format!("bytes {start}-{}/{total}", self.payload.len() - 1),
+                            ),
+                            ("content-type".to_string(), "image/x-adobe-dng".to_string()),
+                        ],
+                    };
+                    consumer.on_head(&head)?;
+                    for chunk in remaining.chunks(16 * 1024) {
+                        consumer.on_chunk(chunk)?;
+                    }
+                    Ok(head)
+                } else {
+                    let head = StreamHead {
+                        status: 200,
+                        content_length: Some(total),
+                        content_range: None,
+                        content_type: Some("image/x-adobe-dng".to_string()),
+                        headers: vec![("content-type".to_string(), "image/x-adobe-dng".to_string())],
+                    };
+                    consumer.on_head(&head)?;
+                    if !self.dropped {
+                        self.dropped = true;
+                        for chunk in self.payload[..self.cut].chunks(16 * 1024) {
+                            consumer.on_chunk(chunk)?;
+                        }
+                        return Err(ClientError::Connection("simulated mid-stream drop".to_string()));
+                    }
+                    for chunk in self.payload.chunks(16 * 1024) {
+                        consumer.on_chunk(chunk)?;
+                    }
+                    Ok(head)
+                }
+            }
+        }
+
+        let payload: Vec<u8> = (0..(256 * 1024 + 777)).map(|i| ((i * 31 + 17) & 0xff) as u8).collect();
+        let cut = 90_000;
+        let dir = std::env::temp_dir().join(format!("sortlens-s7a-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dest = dir.join("IMG_0007.dng");
+
+        let transport = DropOnceTransport {
+            payload: payload.clone(),
+            cut,
+            dropped: false,
+            seen_ranges: Vec::new(),
+        };
+        let mut client = Client::paired("tok-dl", transport);
+        let cancel = Abort::new();
+        let mut updates = Vec::new();
+        let done = client
+            .download(sortlens_core::PhotoId(7), &dest, |p| updates.push(p), &cancel)
+            .expect("download resumes and succeeds");
+
+        assert_eq!(done.bytes, payload.len() as u64);
+        assert!(done.resumed, "second attempt resumed via 206");
+        assert_eq!(done.content_type.as_deref(), Some("image/x-adobe-dng"));
+        assert_eq!(
+            client.transport().seen_ranges,
+            vec![None, Some(format!("bytes={cut}-"))],
+            "first request had no Range; retry resumed from exact partial length"
+        );
+        assert_eq!(std::fs::read(&dest).expect("dest readable"), payload);
+        assert!(!part_path(&dest).exists(), "no .part file remains after atomic rename");
+        assert!(updates.last().is_some_and(|p| p.received == payload.len() as u64));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

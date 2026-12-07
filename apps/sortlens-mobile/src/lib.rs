@@ -291,6 +291,8 @@ pub struct App {
     /// The system backs the host has recorded since the last frame. iOS's left-edge pan has no
     /// navigation stack to pop here, so the viewer answers it like Back; the flag reaches the shell.
     back: back::Watch,
+    /// The server's `/rendition/<id>/sizes` payload for the currently open remote share sheet.
+    share_choices: Option<sortlens_remote::client::RenditionSizes>,
 }
 
 /// The folders a reload rescans: the app's own folders whose contents moved since their last
@@ -341,6 +343,12 @@ impl App {
         // the copy this launch opened from the mirror file's own date, before the wire is asked
         // anything — so a phone that has not reached the computer still says how old its copy is.
         ui.library_synced = mirror::synced_at(&data_dir);
+        // Sweep any temp share files left over from a prior terminated launch and read the exact
+        // byte size of explicitly downloaded originals for Settings (SL-J12 S7b).
+        share::cleanup_stale_share_temp(&places::share_temp_dir(&data_dir));
+        let downloads_folder = places::documents_downloads_dir(&data_dir);
+        ui.downloaded_bytes = copy::downloaded_bytes(&downloads_folder);
+        ui.downloaded_count = copy::downloaded_count(&downloads_folder);
         // The trait handler runs outside a frame, so the context it should wake is kept where the
         // host's call can find it. The edge-back recognizer needs the same kind of door.
 
@@ -424,6 +432,7 @@ impl App {
             own_folders,
             appearance: appearance::Watch::new(style),
             back: back::Watch::new(),
+            share_choices: None,
         };
         // What the computer's last copy says it holds badges this phone's cells before the wire
         // is asked anything (SL-J11.6), so a launch with the computer away still shows it.
@@ -945,9 +954,25 @@ impl App {
     }
 
     /// Hand the chosen frames to the system's share sheet, as the viewer's overflow and the
-    /// selection page ask. One sheet carries the run; a photograph whose file is gone is named in
-    /// the answer rather than dropped, and a host without a sheet shows its own sentence.
+    /// selection page ask. Local phone photos share directly from disk; remote computer photos
+    /// open the three-rendition share sheet (Original, Full JPEG, Reduced JPEG) with exact sizes
+    /// from `GET /rendition/<id>/sizes` (SL-J12 S7b).
     fn share_photos(&mut self, ids: &[sortlens_core::PhotoId]) {
+        if self.sources.active() == ActiveSource::Server {
+            let Some(&id) = ids.first() else {
+                self.ui.notice(share::nothing());
+                return;
+            };
+            if !self.link.token_held() {
+                self.ui.notice(share::nothing());
+                return;
+            }
+            let name = self.sources.engine().photo(id).map(|photo| photo.name.clone()).unwrap_or_default();
+            self.share_choices = None;
+            self.ui.share_sheet = Some(sortlens_ui::ShareSheetState::loading(id, name));
+            self.link.fetch_rendition_sizes(id);
+            return;
+        }
         match share::share(self.sources.engine(), ids, &mut share::sheet) {
             Ok(report) => {
                 let shared = i18n::count(report.paths.len() as u64);
@@ -962,6 +987,54 @@ impl App {
                 }
             }
             Err(reason) => self.ui.notice(reason),
+        }
+    }
+
+    fn share_choose_rendition(&mut self, photo_id: sortlens_core::PhotoId, kind: sortlens_ui::ShareRenditionKind) {
+        let target_kind = match kind {
+            sortlens_ui::ShareRenditionKind::Original => sortlens_remote::client::RenditionKind::Original,
+            sortlens_ui::ShareRenditionKind::FullJpeg => sortlens_remote::client::RenditionKind::FullJpeg,
+            sortlens_ui::ShareRenditionKind::ReducedJpeg => sortlens_remote::client::RenditionKind::ReducedJpeg,
+        };
+        let Some(sizes) = self.share_choices.as_ref().filter(|s| s.id == photo_id) else {
+            return;
+        };
+        let Some(choice) = sizes.choices.iter().find(|c| c.kind == target_kind).cloned() else {
+            return;
+        };
+        let name = sizes.name.clone();
+        self.ui.share_sheet = Some(sortlens_ui::ShareSheetState {
+            photo_id,
+            name: name.clone(),
+            phase: sortlens_ui::ShareSheetPhase::Downloading {
+                kind,
+                received: 0,
+                total: Some(choice.bytes),
+            },
+        });
+        self.link
+            .download_share_choice(places::share_temp_dir(&self.data_dir), photo_id, name, choice);
+    }
+
+    fn refresh_downloaded_summary(&mut self) {
+        let dir = places::documents_downloads_dir(&self.data_dir);
+        self.ui.downloaded_bytes = copy::downloaded_bytes(&dir);
+        self.ui.downloaded_count = copy::downloaded_count(&dir);
+    }
+
+    fn remove_downloaded_copies(&mut self) {
+        let dir = places::documents_downloads_dir(&self.data_dir);
+        match copy::remove_downloaded_copies(&dir) {
+            Ok(removed) => {
+                self.refresh_downloaded_summary();
+                let n = i18n::count(removed.removed as u64);
+                let size = i18n::size(removed.freed);
+                self.ui.notice(i18n::fmt(
+                    "Removed {n} downloaded copy(ies), freeing {size}",
+                    &[("n", &n), ("size", &size)],
+                ));
+            }
+            Err(error) => self.ui.notice_problem(error.to_string()),
         }
     }
 
@@ -1111,6 +1184,11 @@ impl App {
         if !self.link.token_held() {
             return;
         }
+        if !network::allows(self.ui.send_wifi_only, network::kind()) {
+            self.ui
+                .notice(i18n::tr("Wi-Fi only is on; this download waits until you are on Wi-Fi"));
+            return;
+        }
         let items: Vec<copy::Item> = ids
             .iter()
             .filter_map(|id| self.sources.engine().photo(*id))
@@ -1129,9 +1207,10 @@ impl App {
         self.ui.notice(i18n::fmt("Copying {n} photo(s) from the computer…", &[("n", &n)]));
         self.link.copy(
             items,
-            places::computer_copy_dir(&self.data_dir),
+            places::documents_downloads_dir(&self.data_dir),
             backup::open_library(&self.data_dir),
         );
+        self.ui.download_progress = self.link.copy_progress();
     }
 
     /// The Wi-Fi-only switch moved (SL-J11.6): hold the answer in the frame's state and write it to
@@ -1325,6 +1404,18 @@ impl App {
             Action::CopyToPhone(ids) => self.copy_to_phone(&ids),
             Action::ViewOriginal(id) => self.start_view_original(ctx, id),
             Action::CancelViewOriginal(id) => self.cancel_view_original(ctx, id),
+            Action::ShareChooseRendition { photo_id, kind } => self.share_choose_rendition(photo_id, kind),
+            Action::ShareCancel => {
+                self.link.cancel_share();
+                self.share_choices = None;
+                self.ui.share_sheet = None;
+                self.ui.notice(i18n::tr("Share cancelled"));
+            }
+            Action::DownloadCancel => {
+                self.link.cancel_copy();
+                self.ui.notice(i18n::tr("Stopping the download…"));
+            }
+            Action::RemoveDownloadedCopies => self.remove_downloaded_copies(),
             Action::ClearLocalData => {
                 // The link owns the token, the pinned fingerprint and the kept remote page;
                 // forgetting it writes the emptied address and drops the vault's pair. The
@@ -2095,12 +2186,24 @@ impl App {
     /// reported marks the computer away; a library that could not read the bytes does not,
     /// because the computer answered and the files are on this phone.
     fn poll_copy(&mut self, ctx: &egui::Context) {
+        if let Some(progress) = self.link.copy_progress() {
+            self.ui.download_progress = Some(progress);
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         let Some(answer) = self.link.poll_copy() else {
             return;
         };
+        self.ui.download_progress = None;
+        self.refresh_downloaded_summary();
         match answer {
-            Ok(send::CopyAnswer { report, library_error }) => {
-                if report.failed > 0 {
+            Ok(send::CopyAnswer {
+                report,
+                library_error,
+                cancelled,
+            }) => {
+                if cancelled {
+                    self.ui.notice(i18n::tr("Download cancelled"));
+                } else if report.failed > 0 {
                     let copied = i18n::count(report.copied.len() as u64);
                     let n = i18n::count(report.total() as u64);
                     self.ui.notice_problem(i18n::fmt(
@@ -2125,6 +2228,63 @@ impl App {
                 .notice_problem(i18n::fmt("The computer could not copy the photos: {error}", &[("error", &error)])),
         }
         ctx.request_repaint();
+    }
+
+    fn poll_share(&mut self, ctx: &egui::Context) {
+        if let Some((photo_id, answer)) = self.link.poll_rendition_sizes()
+            && self.ui.share_sheet.as_ref().is_some_and(|s| s.photo_id == photo_id)
+        {
+            match answer {
+                Ok(sizes) => {
+                    let rows = share::share_rows_from_sizes(&sizes);
+                    self.ui.share_sheet = Some(sortlens_ui::ShareSheetState::from_choices(sizes.id, sizes.name.clone(), rows));
+                    self.share_choices = Some(sizes);
+                }
+                Err(error) => {
+                    if let Some(sheet) = self.ui.share_sheet.as_mut() {
+                        sheet.phase =
+                            sortlens_ui::ShareSheetPhase::Failed(i18n::fmt("Could not prepare share: {error}", &[("error", &error)]));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some((photo_id, dp)) = self.link.share_download_progress()
+            && let Some(sheet) = self.ui.share_sheet.as_mut()
+            && sheet.photo_id == photo_id
+            && let sortlens_ui::ShareSheetPhase::Downloading { kind, .. } = sheet.phase
+        {
+            sheet.phase = sortlens_ui::ShareSheetPhase::Downloading {
+                kind,
+                received: dp.received,
+                total: dp.total,
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        if let Some((photo_id, answer)) = self.link.poll_share_download() {
+            match answer {
+                Ok(temp_path) => {
+                    if self.ui.share_sheet.as_ref().is_some_and(|s| s.photo_id == photo_id) {
+                        self.ui.share_sheet = None;
+                        self.share_choices = None;
+                        if let Err(reason) = share::sheet_temp(&temp_path) {
+                            self.ui.notice(reason);
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&temp_path);
+                    }
+                }
+                Err(error) => {
+                    if let Some(sheet) = self.ui.share_sheet.as_mut()
+                        && sheet.photo_id == photo_id
+                    {
+                        sheet.phase =
+                            sortlens_ui::ShareSheetPhase::Failed(i18n::fmt("Could not prepare share: {error}", &[("error", &error)]));
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn poll_link(&mut self, ctx: &egui::Context) {
@@ -2195,6 +2355,7 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_copy(ctx);
+        self.poll_share(ctx);
         self.poll_mirror_clock(ctx);
         // A transport failure is the chip's own answer — the computer is away — and the mirror
         // the phone reads stays exactly as it was.

@@ -1384,3 +1384,22 @@
 	Cancelled downloading the original	オリジナルのダウンロードをキャンセルしました
 	Showing the full preview because this phone cannot decode the original format.	このスマートフォンは元の形式をデコードできないため、フルプレビューを表示しています。
 	Could not download the original: {reason}	オリジナルをダウンロードできませんでした: {reason}
+	Share photo	写真を共有
+	Calculating share sizes…	共有サイズを計算中…
+	Full JPEG	フル JPEG
+	Reduced JPEG	縮小 JPEG
+	slight loss, opens anywhere	わずかな劣化、どこでも開けます
+	smaller, visible on zoom	小容量、拡大時に差が見えます
+	Preparing file to share…	共有するファイルを準備中…
+	Could not prepare share: {error}	共有を準備できませんでした: {error}
+	Downloading originals	オリジナルをダウンロード中
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	Wi-Fi のみがオンです。Wi-Fi に接続されるまでダウンロードを待機します
+	Downloaded originals: {size}	ダウンロード済みのオリジナル: {size}
+	No downloaded copies on this phone	このスマートフォンにダウンロード済みのコピーはありません
+	Remove downloaded copies	ダウンロード済みのコピーを削除
+	Remove downloaded copies?	ダウンロード済みのコピーを削除しますか？
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	このスマートフォンから {size} のダウンロード済みオリジナルを削除します。コンピューター上のオリジナルには影響しません。
+	Removed {n} downloaded copy(ies), freeing {size}	{n} 件のダウンロード済みコピーを削除し、{size} を解放しました
+	Download cancelled	ダウンロードをキャンセルしました
+	Share cancelled	共有をキャンセルしました
+	Stopping the download…	ダウンロードを停止中…

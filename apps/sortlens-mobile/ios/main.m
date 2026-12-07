@@ -166,6 +166,45 @@ intptr_t sortlens_mobile_share_files(const char *const *paths, size_t count) {
     return 0;
 }
 
+// Present a single temporary file in the system share sheet and delete it once the sheet finishes
+// or is dismissed (SL-J12 S7b). Returns 0 on success, 1 when no window/file, 2 off main thread.
+intptr_t sortlens_mobile_share_temp_file(const char *path) {
+    if (path == NULL) {
+        return 1;
+    }
+    if (![NSThread isMainThread]) {
+        return 2;
+    }
+    NSString *ownedPath = [NSString stringWithUTF8String:path];
+    if (ownedPath.length == 0) {
+        return 1;
+    }
+    UIWindow *window = SortlensShareWindow();
+    UIViewController *presenter = window == nil ? nil : SortlensSharePresenter(window);
+    if (presenter == nil) {
+        [[NSFileManager defaultManager] removeItemAtPath:ownedPath error:nil];
+        return 1;
+    }
+    NSURL *url = [NSURL fileURLWithPath:ownedPath];
+    UIActivityViewController *sheet =
+        [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+    sheet.excludedActivityTypes = @[ UIActivityTypeAssignToContact, UIActivityTypeAddToReadingList ];
+    sheet.completionWithItemsHandler =
+        ^(UIActivityType _Nullable activityType, BOOL completed, NSArray * _Nullable returnedItems, NSError * _Nullable activityError) {
+            (void)activityType;
+            (void)completed;
+            (void)returnedItems;
+            (void)activityError;
+            [[NSFileManager defaultManager] removeItemAtPath:ownedPath error:nil];
+        };
+    sheet.popoverPresentationController.sourceView = presenter.view;
+    sheet.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMaxY(presenter.view.bounds) - 80.0, 1.0, 1.0);
+    sheet.popoverPresentationController.permittedArrowDirections = 0;
+    [presenter presentViewController:sheet animated:YES completion:nil];
+    return 0;
+}
+
 void sortlens_ios_main(void);
 void sortlens_photos_install(void);
 void sortlens_mobile_register_activation(uint64_t (*generation)(void));

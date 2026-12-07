@@ -1056,3 +1056,56 @@ fn a_paired_device_receives_snapshot_hints_only_for_cached_grid_tiers() {
     assert!(rgba.rgba[0] > rgba.rgba[1] && rgba.rgba[0] > rgba.rgba[2], "photo 1 hint is red");
     assert!(row2.get("hint").is_none(), "cold photo 2 still omits hint");
 }
+
+/// End-to-end over a real TCP socket: `Client::download` streams `/original/1`, resumes cleanly
+/// from an existing `.part` file via `206 Partial Content`, preserves keep-alive connection reuse,
+/// and `/rendition/1/sizes` matches the bytes streamed by `Client::download_choice` (SL-J12 S7a/b).
+#[test]
+fn download_resumes_and_renditions_match_sizes_over_tcp() {
+    let library = Library::build("client-s7-stream-renditions");
+    let server = Server::spawn(&library, &["--code", "737373"]);
+    let mut device = server.device();
+    device.pair(&server.code, "phone").expect("pair");
+    let token = device.token().expect("paired").to_string();
+
+    let mut client = Client::paired(token, TcpTransport::new(server.addr.clone()));
+    let expected_original = client.original(sortlens_core::PhotoId(1)).expect("original");
+    let work = library._fixture.root().join("s7-work");
+    std::fs::create_dir_all(&work).expect("work dir");
+
+    // Seed a partial `.part` file with the first half of the original, then resume via Range.
+    let dest = work.join("photo-1.jpg");
+    let part = sortlens_remote::client::part_path(&dest);
+    let half = expected_original.len() / 2;
+    std::fs::write(&part, &expected_original[..half]).expect("seed partial");
+
+    let cancel = sortlens_remote::client::Abort::new();
+    let resumed = client
+        .download(sortlens_core::PhotoId(1), &dest, |_| {}, &cancel)
+        .expect("resumed download succeeds");
+    assert!(resumed.resumed, "server answered 206 Partial Content");
+    assert_eq!(resumed.bytes, expected_original.len() as u64);
+    assert_eq!(std::fs::read(&dest).expect("downloaded original"), expected_original);
+    assert!(!part.exists(), "no .part file remains");
+
+    // Now request /rendition/1/sizes and stream both JPEG choices on the same keep-alive socket.
+    let sizes = client.rendition_sizes(sortlens_core::PhotoId(1)).expect("rendition sizes");
+    assert_eq!(sizes.choices.len(), 3);
+    assert_eq!(sizes.choices[0].bytes, expected_original.len() as u64);
+
+    for choice in &sizes.choices[1..] {
+        let rend_dest = work.join(format!("rend-{:?}.{}", choice.kind, choice.extension));
+        let done = client
+            .download_choice(sortlens_core::PhotoId(1), choice, &rend_dest, |_| {}, &cancel)
+            .expect("rendition download succeeds");
+        let bytes = std::fs::read(&rend_dest).expect("rendition readable");
+        assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "JPEG magic");
+        assert_eq!(done.bytes, choice.bytes, "exact size matches /sizes");
+        assert_eq!(bytes.len() as u64, choice.bytes);
+    }
+    assert_eq!(
+        client.transport().connect_count(),
+        1,
+        "keep-alive connection served original, 206 resume, sizes, and both renditions on one socket"
+    );
+}

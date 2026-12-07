@@ -10,6 +10,7 @@ use sortlens_remote::pairing::{PairError, PairingGate};
 use sortlens_remote::tokens::{Permission, Permissions, TokenStore};
 use sortlens_thumbs::derived::{self, DerivativeCache};
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -30,6 +31,10 @@ pub struct PhotoRow {
     pub key: u64,
     #[allow(dead_code)]
     pub size: u64,
+    #[allow(dead_code)]
+    pub width: u32,
+    #[allow(dead_code)]
+    pub height: u32,
 }
 
 /// Immutable catalog projection swapped atomically after scans or catalog mutations.
@@ -46,6 +51,8 @@ fn snapshot_rows(engine: &Engine) -> PhotoRows {
                 rel: photo.rel,
                 key: photo.key,
                 size: photo.size,
+                width: photo.width,
+                height: photo.height,
             },
         );
     }
@@ -249,9 +256,10 @@ impl Server {
             ("GET", path) if path.starts_with("/upload/") => self.upload_status(request, &path["/upload/".len()..]),
             ("GET", path) if path.starts_with("/thumb/") => self.thumb(request, &path["/thumb/".len()..]),
             ("GET", path) if path.starts_with("/original/") => self.original(request, &path["/original/".len()..]),
+            ("GET", path) if path.starts_with("/rendition/") => self.rendition(request, &path["/rendition/".len()..]),
             ("GET", "/") => Response::json(
                 200,
-                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/revoke", "/api", "/upload", "/thumb", "/original"] }),
+                json!({ "ok": true, "name": "sortlens-server", "version": sortlens_remote::VERSION, "routes": ["/health", "/pair", "/revoke", "/api", "/upload", "/thumb", "/original", "/rendition"] }),
             ),
             ("GET", _) | ("POST", _) => Response::json(404, json!({ "ok": false, "error": "no such route" })),
             _ => Response::json(405, json!({ "ok": false, "error": "method not allowed" })),
@@ -522,8 +530,9 @@ impl Server {
     }
 
     /// One photograph's own file as the bytes the catalog holds: `GET /original/<photo-id>`
-    /// under the paired token's `read` scope. Reads the immutable [`PhotoRows`] snapshot without
-    /// locking the engine mutex.
+    /// under the paired token's `read` scope. Streams in 64 KiB chunks directly from disk without
+    /// buffering the file in RAM, and honours HTTP `Range: bytes=<start>-[<end>]` for resume
+    /// (SL-J12 S7a).
     fn original(&self, request: &Request, rest: &str) -> Response {
         let device = match self.authorise(request, Permission::Read) {
             Ok(device) => device,
@@ -538,11 +547,256 @@ impl Server {
             return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
         };
         let path = photo.root.join(&photo.rel);
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(mut file) = std::fs::File::open(&path) else {
             return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
         };
-        println!("remote {} original {} {} bytes", device.device, id, bytes.len());
-        Response::bytes(200, original_content_type(&photo.rel), bytes)
+        let Ok(meta) = file.metadata() else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        let total = meta.len();
+        let content_type = original_content_type(&photo.rel);
+        if let Some(range_header) = request.header("range") {
+            match parse_byte_range(range_header, total) {
+                ByteRange::Valid { start, end } => {
+                    if file.seek(SeekFrom::Start(start)).is_err() {
+                        return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+                    }
+                    let len = end - start + 1;
+                    println!("remote {} original {} bytes {start}-{end}/{total}", device.device, id);
+                    return Response::stream_with(
+                        206,
+                        content_type,
+                        len,
+                        file.take(len),
+                        vec![
+                            ("Accept-Ranges", "bytes".to_string()),
+                            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                        ],
+                    );
+                }
+                ByteRange::Unsatisfiable => {
+                    return range_not_satisfiable(total);
+                }
+            }
+        }
+        println!("remote {} original {} {} bytes", device.device, id, total);
+        Response::stream_with(
+            200,
+            content_type,
+            total,
+            file.take(total),
+            vec![("Accept-Ranges", "bytes".to_string())],
+        )
+    }
+
+    /// Share renditions (SL-J12 S7b):
+    /// - `GET /rendition/<id>/sizes`: JSON describing Original, Full JPEG, and Reduced JPEG with
+    ///   exact byte counts and pixel dimensions, caching the generated renditions for immediate
+    ///   reuse when the person chooses a format.
+    /// - `GET /rendition/<id>/<edge>?format=jpeg&q=<n>`: cached rendition bytes with `ETag`,
+    ///   `If-None-Match` (`304`), `Cache-Control`, and `Range` (`206`/`416`) support.
+    fn rendition(&self, request: &Request, rest: &str) -> Response {
+        let Some((id_text, tail)) = rest.split_once('/') else {
+            return Response::json(
+                400,
+                json!({ "ok": false, "error": "the path is /rendition/<photo-id>/sizes or /rendition/<photo-id>/<edge>" }),
+            );
+        };
+        let Ok(id_value) = id_text.parse::<u64>() else {
+            return Response::json(400, json!({ "ok": false, "error": "the photo id is not a number" }));
+        };
+        let id = PhotoId(id_value);
+        if tail == "sizes" {
+            return self.rendition_sizes(request, id);
+        }
+        let Ok(edge) = tail.parse::<u32>() else {
+            return Response::json(400, json!({ "ok": false, "error": "the edge is not a number" }));
+        };
+        if !(derived::RENDITION_MIN_EDGE..=derived::RENDITION_MAX_EDGE).contains(&edge) {
+            return Response::json(
+                400,
+                json!({
+                    "ok": false,
+                    "error": format!(
+                        "the edge is {} to {} pixels",
+                        derived::RENDITION_MIN_EDGE,
+                        derived::RENDITION_MAX_EDGE
+                    )
+                }),
+            );
+        }
+        self.rendition_bytes(request, id, edge)
+    }
+
+    fn rendition_sizes(&self, request: &Request, id: PhotoId) -> Response {
+        let device = match self.authorise(request, Permission::Read) {
+            Ok(device) => device,
+            Err(response) => return response,
+        };
+        let rows = self.rows_snapshot();
+        let Some(photo) = rows.get(&id) else {
+            return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
+        };
+        let path = photo.root.join(&photo.rel);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        let original_bytes = meta.len();
+        let full_edge = derived::RENDITION_FULL_EDGE;
+        let full_q = derived::RENDITION_FULL_QUALITY;
+        let reduced_edge = derived::RENDITION_REDUCED_EDGE;
+        let reduced_q = derived::RENDITION_REDUCED_QUALITY;
+
+        let Ok((full_bytes, full_hit)) =
+            self.derivatives
+                .get_or_encode_rendition(photo.key, full_edge, full_q, derived::EncodedFormat::Jpeg, || {
+                    sortlens_thumbs::decode_file(&path, full_edge)
+                })
+        else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        let Ok((reduced_bytes, reduced_hit)) =
+            self.derivatives
+                .get_or_encode_rendition(photo.key, reduced_edge, reduced_q, derived::EncodedFormat::Jpeg, || {
+                    sortlens_thumbs::decode_file(&path, reduced_edge)
+                })
+        else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        if !full_hit || !reduced_hit {
+            let _ = self.derivatives.enforce_budget();
+        }
+
+        let (full_w, full_h) = derived::jpeg_dimensions(&full_bytes).unwrap_or((photo.width, photo.height));
+        let (reduced_w, reduced_h) = derived::jpeg_dimensions(&reduced_bytes).unwrap_or((full_w, full_h));
+        let (orig_w, orig_h) = if photo.width > 0 && photo.height > 0 {
+            (photo.width, photo.height)
+        } else {
+            (full_w, full_h)
+        };
+        let name = std::path::Path::new(&photo.rel)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| photo.rel.clone());
+        let (orig_format, orig_ext) = original_format_and_ext(&photo.rel);
+        let orig_mime = original_content_type(&photo.rel);
+
+        println!(
+            "remote {} rendition sizes {} orig={}B full={}B reduced={}B",
+            device.device,
+            id,
+            original_bytes,
+            full_bytes.len(),
+            reduced_bytes.len()
+        );
+        Response::json(
+            200,
+            json!({
+                "ok": true,
+                "id": id.0,
+                "name": name,
+                "choices": [
+                    {
+                        "kind": "original",
+                        "format": orig_format,
+                        "extension": orig_ext,
+                        "mime": orig_mime,
+                        "width": orig_w,
+                        "height": orig_h,
+                        "bytes": original_bytes,
+                        "edge": Value::Null,
+                        "quality": Value::Null
+                    },
+                    {
+                        "kind": "full_jpeg",
+                        "format": "JPEG",
+                        "extension": "jpg",
+                        "mime": "image/jpeg",
+                        "width": full_w,
+                        "height": full_h,
+                        "bytes": full_bytes.len() as u64,
+                        "edge": full_edge,
+                        "quality": full_q
+                    },
+                    {
+                        "kind": "reduced_jpeg",
+                        "format": "JPEG",
+                        "extension": "jpg",
+                        "mime": "image/jpeg",
+                        "width": reduced_w,
+                        "height": reduced_h,
+                        "bytes": reduced_bytes.len() as u64,
+                        "edge": reduced_edge,
+                        "quality": reduced_q
+                    }
+                ]
+            }),
+        )
+    }
+
+    fn rendition_bytes(&self, request: &Request, id: PhotoId, edge: u32) -> Response {
+        let device = match self.authorise(request, Permission::Read) {
+            Ok(device) => device,
+            Err(response) => return response,
+        };
+        let format = match parse_rendition_format(request.query_param("format")) {
+            Ok(fmt) => fmt,
+            Err(resp) => return resp,
+        };
+        let quality = match parse_rendition_quality(request.query_param("q")) {
+            Ok(q) => q,
+            Err(resp) => return resp,
+        };
+        let rows = self.rows_snapshot();
+        let Some(photo) = rows.get(&id) else {
+            return Response::json(404, json!({ "ok": false, "error": "no such photo" }));
+        };
+        let etag = derived::rendition_etag(photo.key, edge, quality, format);
+        let mut headers = vec![
+            ("ETag", etag.clone()),
+            ("Cache-Control", "immutable, max-age=31536000".to_string()),
+            ("Accept-Ranges", "bytes".to_string()),
+        ];
+        if request.header("range").is_none()
+            && request
+                .header("if-none-match")
+                .is_some_and(|header| derived::etag_matches(header, &etag))
+        {
+            return Response::not_modified(headers);
+        }
+        let path = photo.root.join(&photo.rel);
+        let Ok((bytes, hit)) = self
+            .derivatives
+            .get_or_encode_rendition(photo.key, edge, quality, format, || sortlens_thumbs::decode_file(&path, edge))
+        else {
+            return Response::json(404, json!({ "ok": false, "error": "the photo's file could not be read" }));
+        };
+        if !hit {
+            let _ = self.derivatives.enforce_budget();
+        }
+        let cache_state = if hit { "hit" } else { "miss" };
+        headers.push(("X-Sortlens-Cache", cache_state.to_string()));
+        let total = bytes.len() as u64;
+        if let Some(range_header) = request.header("range") {
+            match parse_byte_range(range_header, total) {
+                ByteRange::Valid { start, end } => {
+                    let slice = bytes[start as usize..=end as usize].to_vec();
+                    let len = slice.len() as u64;
+                    headers.push(("Content-Range", format!("bytes {start}-{end}/{total}")));
+                    return Response::stream_with(206, format.mime(), len, std::io::Cursor::new(slice), headers);
+                }
+                ByteRange::Unsatisfiable => return range_not_satisfiable(total),
+            }
+        }
+        println!(
+            "remote {} rendition {} {}px q={} {} {cache_state} ({total} B)",
+            device.device,
+            id,
+            edge,
+            quality,
+            format.ext()
+        );
+        Response::stream_with(200, format.mime(), total, std::io::Cursor::new(bytes), headers)
     }
 
     /// The device behind a bearer token with `permission` granted, or the reply to send.
@@ -583,6 +837,68 @@ fn may_mutate_rows(method: &str) -> bool {
     )
 }
 
+/// Parsed single-range `Range: bytes=...` specification (RFC 9110 §14.1.2).
+enum ByteRange {
+    Valid { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+fn parse_byte_range(header: &str, total: u64) -> ByteRange {
+    if total == 0 {
+        return ByteRange::Unsatisfiable;
+    }
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return ByteRange::Unsatisfiable;
+    };
+    if spec.contains(',') {
+        return ByteRange::Unsatisfiable;
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return ByteRange::Unsatisfiable;
+    };
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+    if start_str.is_empty() {
+        let Ok(suffix) = end_str.parse::<u64>() else {
+            return ByteRange::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return ByteRange::Valid { start, end: total - 1 };
+    }
+    let Ok(start) = start_str.parse::<u64>() else {
+        return ByteRange::Unsatisfiable;
+    };
+    if start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+    let end = if end_str.is_empty() {
+        total - 1
+    } else {
+        let Ok(parsed_end) = end_str.parse::<u64>() else {
+            return ByteRange::Unsatisfiable;
+        };
+        if parsed_end < start {
+            return ByteRange::Unsatisfiable;
+        }
+        parsed_end.min(total - 1)
+    };
+    ByteRange::Valid { start, end }
+}
+
+fn range_not_satisfiable(total: u64) -> Response {
+    Response::json_with(
+        416,
+        json!({ "ok": false, "error": "range not satisfiable" }),
+        vec![
+            ("Accept-Ranges", "bytes".to_string()),
+            ("Content-Range", format!("bytes */{total}")),
+        ],
+    )
+}
+
 /// The media type a catalogued file's extension names, for the original route. The row keeps
 /// the name the file had, and whoever copies it needs a type to decide what to do with it; a
 /// container this build does not know is `application/octet-stream`, never a guess.
@@ -599,10 +915,56 @@ fn original_content_type(rel: &str) -> &'static str {
         Some("tif" | "tiff") => "image/tiff",
         Some("heic" | "heif") => "image/heic",
         Some("dng") => "image/x-adobe-dng",
+        Some("cr2") => "image/x-canon-cr2",
+        Some("cr3") => "image/x-canon-cr3",
+        Some("nef") => "image/x-nikon-nef",
+        Some("arw") => "image/x-sony-arw",
+        Some("raf") => "image/x-fuji-raf",
+        Some("rw2") => "image/x-panasonic-rw2",
+        Some("orf") => "image/x-olympus-orf",
         Some("mov") => "video/quicktime",
         Some("mp4") => "video/mp4",
         _ => "application/octet-stream",
     }
+}
+
+fn parse_rendition_format(raw: Option<&str>) -> Result<derived::EncodedFormat, Response> {
+    match raw.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("jpeg" | "jpg") => Ok(derived::EncodedFormat::Jpeg),
+        Some("webp") => Ok(derived::EncodedFormat::WebP),
+        Some(_) => Err(Response::json(
+            400,
+            json!({ "ok": false, "error": "supported rendition formats are jpeg and webp" }),
+        )),
+    }
+}
+
+fn parse_rendition_quality(raw: Option<&str>) -> Result<u8, Response> {
+    let Some(text) = raw else {
+        return Ok(85);
+    };
+    let Ok(q) = text.parse::<u8>() else {
+        return Err(Response::json(400, json!({ "ok": false, "error": "quality q must be 1 to 100" })));
+    };
+    if !(1..=100).contains(&q) {
+        return Err(Response::json(400, json!({ "ok": false, "error": "quality q must be 1 to 100" })));
+    }
+    Ok(q)
+}
+
+fn original_format_and_ext(rel: &str) -> (String, String) {
+    let ext = std::path::Path::new(rel)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "bin".to_string());
+    let label = match ext.as_str() {
+        "jpg" | "jpeg" => "JPEG".to_string(),
+        "tif" | "tiff" => "TIFF".to_string(),
+        "heic" | "heif" => "HEIC".to_string(),
+        other => other.to_ascii_uppercase(),
+    };
+    (label, ext)
 }
 
 fn parse_thumb_target(rest: &str) -> Result<(PhotoId, u32), Response> {
@@ -675,6 +1037,7 @@ mod tests {
         let req = Request {
             method: "GET".to_string(),
             path: "/thumb/1/320".to_string(),
+            query: None,
             http10: false,
             headers: vec![
                 ("authorization".to_string(), format!("Bearer {token}")),
@@ -694,6 +1057,7 @@ mod tests {
         let cond = Request {
             method: "GET".to_string(),
             path: "/thumb/1/320".to_string(),
+            query: None,
             http10: false,
             headers: vec![
                 ("authorization".to_string(), format!("Bearer {token}")),
@@ -706,5 +1070,278 @@ mod tests {
         assert_eq!(third.status(), 304);
         assert!(third.body().is_empty());
         assert_eq!(server.thumb_encodes(), 1, "304 does zero recomputation");
+    }
+
+    struct CountingWriter {
+        buf: Vec<u8>,
+        writes: usize,
+        largest_write: usize,
+    }
+
+    impl CountingWriter {
+        fn new() -> Self {
+            Self {
+                buf: Vec::new(),
+                writes: 0,
+                largest_write: 0,
+            }
+        }
+    }
+
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.largest_write = self.largest_write.max(data.len());
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn split_http_response(raw: &[u8]) -> (String, &[u8]) {
+        let pos = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header separator present");
+        let head = String::from_utf8_lossy(&raw[..pos]).into_owned();
+        (head, &raw[pos + 4..])
+    }
+
+    fn test_server_with_large_original(name: &str, target_len: usize) -> (Fixture, Server, String, Vec<u8>) {
+        let fixture = Fixture::new(name);
+        let photo_path = fixture.jpeg_detailed("Photos/big.jpg", 640, 480, 17);
+        let mut bytes = std::fs::read(&photo_path).expect("read seed jpeg");
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        while bytes.len() < target_len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            bytes.extend_from_slice(&state.to_le_bytes());
+        }
+        bytes.truncate(target_len);
+        std::fs::write(&photo_path, &bytes).expect("write 5MB fixture");
+
+        let library = fixture.root().join("library");
+        let photos = fixture.root().join("Photos");
+        let mut engine = Engine::open(&library).expect("open");
+        engine
+            .run("library.addFolder", &json!({ "path": photos.to_string_lossy() }))
+            .expect("scan");
+        while engine.poll().is_some() || engine.scan_progress().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut tokens = TokenStore::load(library.join("remote-tokens.json")).expect("tokens");
+        let token = "b".repeat(64);
+        tokens
+            .issue_for_install(token.clone(), "phone", "", Permissions::from_list(&[Permission::Read]), 100)
+            .expect("issue");
+        let gate = PairingGate::new("123456".to_string(), 100, 600);
+        let config = ServerConfig {
+            album: fixture.root().join("inbox"),
+            derivatives: DerivativeCache::new(library.join("derivatives"), 64 * 1024 * 1024),
+            grants: Permissions::from_list(&[Permission::Read]),
+            max_upload: 1024 * 1024,
+            pairing_file: None,
+        };
+        let server = Server::new(engine, tokens, gate, config);
+        (fixture, server, token, bytes)
+    }
+
+    #[test]
+    fn an_original_is_streamed_in_chunks_not_read_whole() {
+        let five_mb = 5 * 1024 * 1024 + 1234;
+        let (_fixture, server, token, expected) = test_server_with_large_original("api-stream-5mb", five_mb);
+        let req = Request {
+            method: "GET".to_string(),
+            path: "/original/1".to_string(),
+            query: None,
+            http10: false,
+            headers: vec![("authorization".to_string(), format!("Bearer {token}"))],
+            body: Vec::new(),
+        };
+        let mut response = server.handle(&req, 100);
+        assert_eq!(response.status(), 200);
+        let mut sink = CountingWriter::new();
+        response.write_to_keep_alive(&mut sink, true).expect("write streamed response");
+        let (head, body) = split_http_response(&sink.buf);
+        assert!(head.contains("200 OK"), "head: {head}");
+        assert!(head.contains(&format!("Content-Length: {}", expected.len())), "head: {head}");
+        assert!(head.contains("Accept-Ranges: bytes"), "head: {head}");
+        assert!(
+            sink.writes > 10,
+            "5 MB original must stream in chunks (64 KiB), saw {} writes (largest {} bytes)",
+            sink.writes,
+            sink.largest_write
+        );
+        assert!(
+            sink.largest_write <= 64 * 1024,
+            "single write must not buffer whole 5 MB file, largest write was {} bytes",
+            sink.largest_write
+        );
+        assert_eq!(body, expected.as_slice(), "streamed body must equal the file byte-for-byte");
+    }
+
+    #[test]
+    fn a_range_request_answers_206_with_the_remaining_bytes() {
+        let len = 200 * 1024 + 321;
+        let (_fixture, server, token, expected) = test_server_with_large_original("api-range-206", len);
+
+        let offset = 70_000_usize;
+        let req = Request {
+            method: "GET".to_string(),
+            path: "/original/1".to_string(),
+            query: None,
+            http10: false,
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("range".to_string(), format!("bytes={offset}-")),
+            ],
+            body: Vec::new(),
+        };
+        let mut response = server.handle(&req, 100);
+        assert_eq!(response.status(), 206);
+        let mut sink = CountingWriter::new();
+        response.write_to_keep_alive(&mut sink, true).expect("write 206");
+        let (head, body) = split_http_response(&sink.buf);
+        assert!(head.contains("206 Partial Content"), "head: {head}");
+        assert!(head.contains("Accept-Ranges: bytes"), "head: {head}");
+        assert!(
+            head.contains(&format!("Content-Range: bytes {offset}-{}/{}", len - 1, len)),
+            "head: {head}"
+        );
+        assert!(head.contains(&format!("Content-Length: {}", len - offset)), "head: {head}");
+        assert_eq!(body, &expected[offset..], "206 body must carry the remaining bytes");
+
+        // Explicit start-end range.
+        let bounded = Request {
+            method: "GET".to_string(),
+            path: "/original/1".to_string(),
+            query: None,
+            http10: false,
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("range".to_string(), "bytes=100-199".to_string()),
+            ],
+            body: Vec::new(),
+        };
+        let mut response = server.handle(&bounded, 100);
+        assert_eq!(response.status(), 206);
+        let mut sink = CountingWriter::new();
+        response.write_to_keep_alive(&mut sink, true).expect("write bounded 206");
+        let (head, body) = split_http_response(&sink.buf);
+        assert!(head.contains(&format!("Content-Range: bytes 100-199/{len}")), "head: {head}");
+        assert_eq!(body, &expected[100..=199]);
+
+        // Out-of-bounds range must return 416 with Content-Range: bytes */<total>.
+        let oob = Request {
+            method: "GET".to_string(),
+            path: "/original/1".to_string(),
+            query: None,
+            http10: false,
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("range".to_string(), format!("bytes={len}-")),
+            ],
+            body: Vec::new(),
+        };
+        let mut response = server.handle(&oob, 100);
+        assert_eq!(response.status(), 416);
+        let mut sink = CountingWriter::new();
+        response.write_to_keep_alive(&mut sink, true).expect("write 416");
+        let (head, _) = split_http_response(&sink.buf);
+        assert!(head.contains("416 Range Not Satisfiable"), "head: {head}");
+        assert!(head.contains(&format!("Content-Range: bytes */{len}")), "head: {head}");
+    }
+
+    #[test]
+    fn rendition_sizes_and_rendition_route_cache_and_stream() {
+        let (_fixture, server, token) = test_server("api-renditions");
+        let sizes_req = Request {
+            method: "GET".to_string(),
+            path: "/rendition/1/sizes".to_string(),
+            query: None,
+            http10: false,
+            headers: vec![("authorization".to_string(), format!("Bearer {token}"))],
+            body: Vec::new(),
+        };
+        let sizes_resp = server.handle(&sizes_req, 100);
+        assert_eq!(sizes_resp.status(), 200);
+        let parsed: Value = serde_json::from_slice(sizes_resp.body()).expect("sizes json");
+        assert_eq!(parsed["ok"], true);
+        let choices = parsed["choices"].as_array().expect("three choices");
+        assert_eq!(choices.len(), 3);
+        assert_eq!(choices[0]["kind"], "original");
+        assert_eq!(choices[1]["kind"], "full_jpeg");
+        assert_eq!(choices[2]["kind"], "reduced_jpeg");
+
+        let full_edge = choices[1]["edge"].as_u64().expect("full edge");
+        let full_q = choices[1]["quality"].as_u64().expect("full q");
+        let full_bytes_reported = choices[1]["bytes"].as_u64().expect("full bytes");
+        assert!(full_bytes_reported > 100);
+
+        // Sharing after sizing must reuse cached bytes (`X-Sortlens-Cache: hit`) with exact length!
+        let rend_req = Request {
+            method: "GET".to_string(),
+            path: format!("/rendition/1/{full_edge}"),
+            query: Some(format!("format=jpeg&q={full_q}")),
+            http10: false,
+            headers: vec![("authorization".to_string(), format!("Bearer {token}"))],
+            body: Vec::new(),
+        };
+        let mut rend_resp = server.handle(&rend_req, 100);
+        assert_eq!(rend_resp.status(), 200);
+        let mut sink = CountingWriter::new();
+        rend_resp.write_to_keep_alive(&mut sink, true).expect("write rendition");
+        let (head, body) = split_http_response(&sink.buf);
+        assert!(
+            head.contains("X-Sortlens-Cache: hit"),
+            "must reuse rendition cached during /sizes: {head}"
+        );
+        assert!(head.contains("Content-Type: image/jpeg"), "head: {head}");
+        assert!(head.contains("Accept-Ranges: bytes"), "head: {head}");
+        assert!(body.starts_with(&[0xFF, 0xD8, 0xFF]), "valid JPEG magic");
+        assert_eq!(body.len() as u64, full_bytes_reported, "exact byte match with /sizes");
+
+        // Extract ETag and verify If-None-Match -> 304 Not Modified.
+        let etag = head
+            .lines()
+            .find_map(|line| line.strip_prefix("ETag: "))
+            .expect("ETag present")
+            .trim()
+            .to_string();
+        let cond_req = Request {
+            method: "GET".to_string(),
+            path: format!("/rendition/1/{full_edge}"),
+            query: Some(format!("format=jpeg&q={full_q}")),
+            http10: false,
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("if-none-match".to_string(), etag),
+            ],
+            body: Vec::new(),
+        };
+        let cond_resp = server.handle(&cond_req, 100);
+        assert_eq!(cond_resp.status(), 304);
+
+        // Range request on /rendition returns 206 with the remaining bytes.
+        let range_req = Request {
+            method: "GET".to_string(),
+            path: format!("/rendition/1/{full_edge}"),
+            query: Some(format!("format=jpeg&q={full_q}")),
+            http10: false,
+            headers: vec![
+                ("authorization".to_string(), format!("Bearer {token}")),
+                ("range".to_string(), "bytes=128-".to_string()),
+            ],
+            body: Vec::new(),
+        };
+        let mut range_resp = server.handle(&range_req, 100);
+        assert_eq!(range_resp.status(), 206);
+        let mut range_sink = CountingWriter::new();
+        range_resp.write_to_keep_alive(&mut range_sink, true).expect("write 206 rendition");
+        let (rhead, rbody) = split_http_response(&range_sink.buf);
+        assert!(rhead.contains("206 Partial Content"), "rhead: {rhead}");
+        assert_eq!(rbody, &body[128..]);
     }
 }

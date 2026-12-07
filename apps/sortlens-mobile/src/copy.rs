@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use sortlens_core::PhotoId;
 use sortlens_engine::Engine;
+use sortlens_remote::client::{Abort, part_path};
 
 /// One photograph the phone asks the computer for: the id the wire names, the file name the
 /// computer lists, and the content key over the bytes (SL-J11.6's key, the same scan's).
@@ -178,6 +179,181 @@ fn free_name(dir: &Path, leaf: &str, key: u64) -> PathBuf {
         }
     }
     first
+}
+
+/// Outcome of verifying and committing one downloaded temporary file into the Downloads folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// Verified bytes were moved into the folder under this file name.
+    Copied(Copied),
+    /// An identical file (by content key) was already in the folder; the temp file was removed.
+    AlreadyHere,
+}
+
+/// Summary of clearing the phone's dedicated Downloads folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovedDownloads {
+    /// How many downloaded original files were removed.
+    pub removed: usize,
+    /// Total bytes freed.
+    pub freed: u64,
+}
+
+/// Verify a downloaded temp file against `item.key` (when non-zero) and publish it into `dir`.
+///
+/// If the computed content key does not match `item.key`, the temp file (and any sibling `.part`
+/// file) is deleted immediately and `Err` is returned — bad bytes are never published or kept
+/// (SL-J12 S7a).
+pub fn verify_and_commit(dir: &Path, temp: &Path, item: &Item) -> Result<CommitOutcome, String> {
+    let cleanup = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(part_path(p));
+    };
+    let len = match std::fs::metadata(temp).map(|meta| meta.len()) {
+        Ok(len) => len,
+        Err(error) => {
+            cleanup(temp);
+            return Err(format!("{}: {error}", temp.display()));
+        }
+    };
+    let key = match sortlens_scan::content_key(temp, len) {
+        Ok(key) => key,
+        Err(error) => {
+            cleanup(temp);
+            return Err(format!("could not hash downloaded file: {error}"));
+        }
+    };
+    if item.key != 0 && key != item.key {
+        cleanup(temp);
+        return Err("downloaded file failed content-key verification".to_owned());
+    }
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let leaf = safe_name(&item.name, &format!("photo-{}.bin", item.id.0));
+    if already_here(dir, &leaf, key) {
+        cleanup(temp);
+        return Ok(CommitOutcome::AlreadyHere);
+    }
+    let target = free_name(dir, &leaf, key);
+    if let Err(error) = std::fs::rename(temp, &target) {
+        cleanup(temp);
+        return Err(format!("{}: {error}", target.display()));
+    }
+    let _ = std::fs::remove_file(part_path(temp));
+    let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or(leaf);
+    Ok(CommitOutcome::Copied(Copied { name, bytes: len }))
+}
+
+/// Verify one downloaded temp file against `item.key`, publish it into `downloads_dir`, and
+/// index `downloads_dir` into `library_dir`. If verification fails, the temp file is deleted and
+/// nothing is added to `downloads_dir` or `library_dir` (SL-J12 S7a).
+pub fn ingest_downloaded(library_dir: &Path, downloads_dir: &Path, temp: &Path, item: &Item) -> Result<CommitOutcome, String> {
+    let outcome = verify_and_commit(downloads_dir, temp, item)?;
+    if matches!(outcome, CommitOutcome::Copied(_)) {
+        let _ = ingest(library_dir, downloads_dir)?;
+    }
+    Ok(outcome)
+}
+
+/// Stream every item into a staging file inside `dir` via `fetch_to(item, index, total, dest)`,
+/// verify each file's content key before publishing into `dir`, delete any mismatched/failed
+/// staging file immediately, and return the [`CopyReport`] (SL-J12 S7a).
+pub fn copy_all_streaming<F>(dir: &Path, items: &[Item], cancel: &Abort, mut fetch_to: F) -> Result<CopyReport, String>
+where
+    F: FnMut(&Item, usize, usize, &Path) -> Result<u64, String>,
+{
+    let staging = dir.join(STAGING);
+    std::fs::create_dir_all(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
+    let mut report = CopyReport::default();
+    let total = items.len();
+    for (index, item) in items.iter().enumerate() {
+        if cancel.is_tripped() {
+            break;
+        }
+        let leaf = safe_name(&item.name, &format!("photo-{}.bin", item.id.0));
+        // Skip hitting the wire when the verified bytes are already on disk.
+        if item.key != 0 && already_here(dir, &leaf, item.key) {
+            report.already_here += 1;
+            continue;
+        }
+        let temp = staging.join(format!("{}-{index}.tmp", item.id.0));
+        match fetch_to(item, index, total, &temp) {
+            Ok(_) => match verify_and_commit(dir, &temp, item) {
+                Ok(CommitOutcome::Copied(copied)) => report.copied.push(copied),
+                Ok(CommitOutcome::AlreadyHere) => report.already_here += 1,
+                Err(_) => report.failed += 1,
+            },
+            Err(_) => {
+                if cancel.is_tripped() {
+                    // Clean up partial temp files on explicit cancel.
+                    let _ = std::fs::remove_file(&temp);
+                    let _ = std::fs::remove_file(part_path(&temp));
+                    break;
+                }
+                // Keep `.part` only if a resumable retry will target the same staging path; remove
+                // any stray completed temp file that wasn't verified.
+                let _ = std::fs::remove_file(&temp);
+                report.failed += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&staging);
+    Ok(report)
+}
+
+/// Total size in bytes of downloaded copies stored in `dir` (excluding internal staging files).
+#[must_use]
+pub fn downloaded_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if name.to_str() == Some(STAGING) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            meta.is_file().then_some(meta.len())
+        })
+        .sum()
+}
+
+/// Number of downloaded original files stored in `dir`.
+#[must_use]
+pub fn downloaded_count(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str() != Some(STAGING) && entry.metadata().is_ok_and(|m| m.is_file()))
+        .count()
+}
+
+/// Remove every downloaded original in `dir` (the explicit "Remove downloaded copies" action).
+pub fn remove_downloaded_copies(dir: &Path) -> std::io::Result<RemovedDownloads> {
+    let mut result = RemovedDownloads::default();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(result),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_str() == Some(STAGING) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && std::fs::remove_file(&path).is_ok()
+        {
+            result.removed += 1;
+            result.freed = result.freed.saturating_add(meta.len());
+        }
+    }
+    Ok(result)
 }
 
 /// Read `folder` into the phone's own library and answer how many photographs it added.
@@ -349,5 +525,114 @@ mod tests {
         let page = engine.page(&Filter::default(), Sort::Natural, 0, 10);
         assert_eq!(page.photos.len(), 2, "the copied photographs are the library's: {page:?}");
         assert!(page.photos.iter().all(|photo| photo.key != 0));
+    }
+
+    /// A streamed download whose bytes fail the expected content-key check is deleted immediately
+    /// — neither the staging/temp file, nor any `.part` file, nor a destination copy is kept
+    /// (SL-J12 S7a).
+    #[test]
+    fn a_download_that_fails_its_key_is_deleted_not_kept() {
+        let fixture = sortlens_testkit::Fixture::new("copy-bad-key-deleted");
+        let downloads = fixture.root().join("Downloads");
+        let library = fixture.root().join("Library");
+        let expected_bytes = jpeg(&fixture, "IMG_0010.jpg", [15, 45, 95]);
+        let wrong_bytes = jpeg(&fixture, "IMG_0011.jpg", [210, 170, 40]);
+
+        let item = Item {
+            id: PhotoId(10),
+            name: "IMG_0010.jpg".to_owned(),
+            key: key_of(&expected_bytes),
+        };
+        let cancel = Abort::new();
+        let report = copy_all_streaming(&downloads, std::slice::from_ref(&item), &cancel, |_item, _idx, _total, dest| {
+            std::fs::write(dest, &wrong_bytes).map_err(|e| e.to_string())?;
+            Ok(wrong_bytes.len() as u64)
+        })
+        .expect("streaming copy finishes reporting failure");
+
+        assert!(report.copied.is_empty(), "mismatched download must not be reported as copied");
+        assert_eq!(report.failed, 1, "mismatched download counts as failed");
+        assert!(
+            !downloads.join("IMG_0010.jpg").exists(),
+            "mismatched file must not land in Downloads"
+        );
+        assert!(
+            downloaded_bytes(&downloads) == 0,
+            "no leftover bytes (temp or part) remain in Downloads"
+        );
+
+        // Also test single-file verify + ingest directly: the bad temp file is deleted.
+        let staging_temp = fixture.root().join("bad-download.tmp");
+        std::fs::write(&staging_temp, &wrong_bytes).expect("write bad temp");
+        let err = ingest_downloaded(&library, &downloads, &staging_temp, &item).expect_err("bad key must be refused");
+        assert!(err.contains("key"), "refusal explains the key mismatch: {err}");
+        assert!(!staging_temp.exists(), "bad temp file must be deleted, not kept");
+        assert!(!downloads.join("IMG_0010.jpg").exists(), "nothing published to Downloads");
+    }
+
+    /// Downloaded originals live in their own Downloads folder with NO automatic eviction by the
+    /// thumbnail cache budget (`cache_dir`, `mirror_cache_dir`, or `photos_cache`), and are freed
+    /// only when the person explicitly removes downloaded copies (SL-J12 S7b).
+    #[test]
+    fn downloaded_copies_are_not_evicted_by_the_thumbnail_budget() {
+        let fixture = sortlens_testkit::Fixture::new("downloads-survive-budget");
+        let data_dir = fixture.root();
+        let downloads = crate::places::downloads_dir(data_dir);
+        let original = jpeg(&fixture, "IMG_0077.jpg", [40, 120, 200]);
+        let item = Item {
+            id: PhotoId(77),
+            name: "IMG_0077.jpg".to_owned(),
+            key: key_of(&original),
+        };
+        let cancel = Abort::new();
+        let report = copy_all_streaming(&downloads, &[item], &cancel, |_item, _i, _n, dest| {
+            std::fs::write(dest, &original).map_err(|e| e.to_string())?;
+            Ok(original.len() as u64)
+        })
+        .expect("download lands");
+        assert_eq!(report.copied.len(), 1);
+        let expected_bytes = original.len() as u64;
+        assert_eq!(downloaded_bytes(&downloads), expected_bytes);
+
+        // Fill phone thumbnail cache, remote mirror thumbnail cache, and Photos import cache well
+        // over tiny budgets and enforce eviction on all three.
+        let phone_thumbs = sortlens_thumbs::Cache::new(crate::places::cache_dir(data_dir));
+        let mirror_thumbs = sortlens_thumbs::Cache::new(crate::places::mirror_cache_dir(data_dir));
+        let thumb = sortlens_thumbs::Thumbnail {
+            width: 32,
+            height: 32,
+            rgba: vec![0x55; 32 * 32 * 4],
+        };
+        for key in 1..=6_u64 {
+            phone_thumbs.put(key, 320, &thumb).expect("phone thumb");
+            mirror_thumbs.put(key, 320, &thumb).expect("mirror thumb");
+        }
+        let pruned_phone = phone_thumbs.enforce_budget(1024).expect("phone enforce");
+        let pruned_mirror = mirror_thumbs.enforce_budget(1024).expect("mirror enforce");
+        assert!(pruned_phone.removed > 0, "phone thumbnail budget actually evicted");
+        assert!(pruned_mirror.removed > 0, "mirror thumbnail budget actually evicted");
+
+        let import_dir = crate::places::photo_import_dir(data_dir);
+        std::fs::create_dir_all(&import_dir).expect("import dir");
+        for day in 1..=4 {
+            std::fs::write(import_dir.join(format!("2025-01-0{day} 10-00-00 id{day}.jpg")), vec![0xFF; 4096]).expect("import preview");
+        }
+        let evicted = crate::photos_cache::evict(&import_dir, 4096).expect("photos_cache evict");
+        assert!(evicted.removed > 0, "photos_cache actually evicted old previews");
+
+        // Downloaded original must be completely untouched.
+        assert_eq!(
+            std::fs::read(downloads.join("IMG_0077.jpg")).expect("downloaded copy survives"),
+            original
+        );
+        assert_eq!(downloaded_bytes(&downloads), expected_bytes);
+        assert_eq!(downloaded_count(&downloads), 1);
+
+        // Only explicit removal clears downloaded copies.
+        let removed = remove_downloaded_copies(&downloads).expect("explicit remove");
+        assert_eq!(removed.removed, 1);
+        assert_eq!(removed.freed, expected_bytes);
+        assert_eq!(downloaded_bytes(&downloads), 0);
+        assert!(!downloads.join("IMG_0077.jpg").exists());
     }
 }

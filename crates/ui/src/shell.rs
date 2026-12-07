@@ -360,6 +360,17 @@ pub enum Action {
     /// Copy these rows of the computer's library into this phone's own library (SL-J11.7). The
     /// host asks the paired wire for each file's own bytes and reads the folder into its catalog.
     CopyToPhone(Vec<PhotoId>),
+    /// The person picked one of the three renditions in the phone's remote share sheet (SL-J12 S7b).
+    ShareChooseRendition {
+        photo_id: PhotoId,
+        kind: ShareRenditionKind,
+    },
+    /// Dismiss the remote share sheet and cancel any in-flight sizing or share download (SL-J12 S7b).
+    ShareCancel,
+    /// Cancel an in-flight download of originals to this phone (SL-J12 S7b).
+    DownloadCancel,
+    /// Explicitly remove every downloaded original copy stored on this phone (SL-J12 S7b).
+    RemoveDownloadedCopies,
     /// Accept a suggested keyword, which the host writes through the ordinary tag op.
     AcceptSuggestion(PhotoId, String),
     /// Switch a keyword pack on or off.
@@ -557,6 +568,101 @@ pub enum ConfirmAction {
     DeleteKeyword(String),
     /// Wipe this phone's caches, saved choices and desktop pairing. The library is untouched.
     ClearLocalData,
+    /// Remove all explicitly downloaded originals stored on this phone (SL-J12 S7b).
+    RemoveDownloadedCopies,
+}
+
+/// Which of the three share choices the person can pick for a remote photograph (SL-J12 S7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareRenditionKind {
+    /// Original raw or source file from the computer.
+    Original,
+    /// Full-quality JPEG rendition.
+    FullJpeg,
+    /// Reduced-size JPEG rendition.
+    ReducedJpeg,
+}
+
+/// One rendition choice painted inside the remote share sheet (SL-J12 S7b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareChoiceRow {
+    pub kind: ShareRenditionKind,
+    /// Human-facing format name (e.g. `"DNG"`, `"CR3"`, `"JPEG"`).
+    pub format: String,
+    /// Lowercase file extension without leading dot (e.g. `"dng"`, `"jpg"`).
+    pub extension: String,
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// Exact size in bytes.
+    pub bytes: u64,
+    /// Edge parameter for JPEG renditions (`None` for original).
+    pub edge: Option<u32>,
+    /// Quality parameter for JPEG renditions (`None` for original).
+    pub quality: Option<u8>,
+}
+
+/// Current phase of the remote share sheet (SL-J12 S7b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareSheetPhase {
+    /// Fetching `/rendition/<id>/sizes` from the computer.
+    LoadingSizes,
+    /// Displaying the three rendition choices with exact dimensions, sizes, and cost notes.
+    Choosing(Vec<ShareChoiceRow>),
+    /// Streaming the chosen rendition/original to a temporary file before opening the OS sheet.
+    Downloading {
+        kind: ShareRenditionKind,
+        received: u64,
+        total: Option<u64>,
+    },
+    /// Sizing or download failed.
+    Failed(String),
+}
+
+/// State of the phone's remote share sheet (SL-J12 S7b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSheetState {
+    pub photo_id: PhotoId,
+    pub name: String,
+    pub phase: ShareSheetPhase,
+}
+
+impl ShareSheetState {
+    /// Open the sheet in its initial loading state while `/rendition/<id>/sizes` is fetched.
+    #[must_use]
+    pub fn loading(photo_id: PhotoId, name: String) -> Self {
+        Self {
+            photo_id,
+            name,
+            phase: ShareSheetPhase::LoadingSizes,
+        }
+    }
+
+    /// Construct a sheet ready to display the three rendition choices.
+    #[must_use]
+    pub fn from_choices(photo_id: PhotoId, name: String, choices: Vec<ShareChoiceRow>) -> Self {
+        Self {
+            photo_id,
+            name,
+            phase: ShareSheetPhase::Choosing(choices),
+        }
+    }
+}
+
+/// Per-item progress of downloading originals from the computer into the phone's Downloads folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadProgressState {
+    /// Completed items so far.
+    pub done: usize,
+    /// Total items in this download batch.
+    pub total: usize,
+    /// Display name of the file currently downloading.
+    pub current_name: String,
+    /// Bytes written for the current file so far.
+    pub received: u64,
+    /// Total expected bytes for the current file, if known.
+    pub expected: Option<u64>,
 }
 
 /// What the host knows about the library's sync server, fed every frame the Settings dialog is
@@ -1759,6 +1865,15 @@ pub struct UiState {
     /// PhotoKit's change notifications; the phone's `More` menu then offers `Reload library`, so a
     /// photo taken or imported elsewhere is reachable without closing the app.
     pub photo_changed: bool,
+    /// Remote share sheet state: loading sizes, offering Original / Full JPEG / Reduced JPEG, or
+    /// streaming the chosen rendition to a temporary file (SL-J12 S7b).
+    pub share_sheet: Option<ShareSheetState>,
+    /// Live per-item progress while originals download into the phone's Downloads folder.
+    pub download_progress: Option<DownloadProgressState>,
+    /// Total bytes held in this phone's dedicated Downloads folder (shown in Settings).
+    pub downloaded_bytes: u64,
+    /// Number of downloaded original files currently in this phone's Downloads folder.
+    pub downloaded_count: usize,
     /// Which sidebar sections are folded open.
     pub sections: SidebarSections,
     /// The frame is the app's own, so the bar is the title bar and draws the window's three
@@ -2221,6 +2336,10 @@ impl UiState {
             photo_more: false,
             photo_importing: false,
             photo_changed: false,
+            share_sheet: None,
+            download_progress: None,
+            downloaded_bytes: 0,
+            downloaded_count: 0,
             sections: SidebarSections::default(),
             captions: false,
             settings_open: false,
@@ -3187,6 +3306,10 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     }
     similar_delete_dialog(ui, state, t, engine);
     confirm_action_dialog(ui, state, t, engine, actions);
+    edit_and_transfer_dialogs(ui, state, t, engine, actions);
+}
+
+fn edit_and_transfer_dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, actions: &mut Vec<Action>) {
     if state.suggest_open {
         suggest_dialog(ui, state, t, engine, actions);
     }
@@ -3195,6 +3318,12 @@ fn dialogs(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine, th
     }
     if state.rename_target.is_some() {
         rename_dialog(ui, state, t, engine);
+    }
+    if state.share_sheet.is_some() {
+        share_sheet_dialog(ui, state, t, actions);
+    }
+    if state.download_progress.is_some() {
+        download_progress_dialog(ui, state, t, actions);
     }
 }
 
@@ -3251,6 +3380,8 @@ fn phone_page_open(state: &UiState, engine: &Engine) -> bool {
         || state.confirm_action.is_some()
         || state.suggest_open
         || state.rename_target.is_some()
+        || state.share_sheet.is_some()
+        || state.download_progress.is_some()
 }
 
 /// Escape closes the window painted last: the reverse of [`dialogs`]' order, so one press dismisses
@@ -17174,11 +17305,12 @@ fn confirm_action_title(action: &ConfirmAction) -> String {
         ConfirmAction::DeleteCollections(ids) => collection_delete_label(ids.len()),
         ConfirmAction::DeleteKeyword(_) => tl!("Delete everywhere").to_owned(),
         ConfirmAction::ClearLocalData => tl!("Clear cache & local data?").to_owned(),
+        ConfirmAction::RemoveDownloadedCopies => tl!("Remove downloaded copies?").to_owned(),
     }
 }
 
 /// What the confirmed action will do, in one sentence, before it happens.
-fn confirm_action_body(action: &ConfirmAction) -> String {
+fn confirm_action_body(action: &ConfirmAction, downloaded_bytes: u64) -> String {
     match action {
         ConfirmAction::RemoveFolder(root) => crate::i18n::fmt(
             "{name} leaves the sidebar. Nothing on disk is deleted.",
@@ -17187,6 +17319,10 @@ fn confirm_action_body(action: &ConfirmAction) -> String {
         ConfirmAction::DeleteCollections(_) => tl!("The photos stay in the library. Nothing on disk is deleted.").to_owned(),
         ConfirmAction::DeleteKeyword(tag) => crate::i18n::fmt("Take #{tag} off every photo. One undo brings it back.", &[("tag", tag)]),
         ConfirmAction::ClearLocalData => tl!("You will be unpaired from the desktop. Your library and photos are not touched.").to_owned(),
+        ConfirmAction::RemoveDownloadedCopies => crate::i18n::fmt(
+            "Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.",
+            &[("size", &crate::i18n::size(downloaded_bytes))],
+        ),
     }
 }
 
@@ -17233,13 +17369,14 @@ fn confirm_action_rows(
     action: &ConfirmAction,
     close: &mut bool,
 ) {
-    ui.label(RichText::new(confirm_action_body(action)).size(12.0));
+    ui.label(RichText::new(confirm_action_body(action, state.downloaded_bytes)).size(12.0));
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         // The reference's Clear answer is the one verb, not the question again: a thumb that
         // opened "Clear cache & local data?" reads a destructive "Clear".
         let answer = match action {
             ConfirmAction::ClearLocalData => tl!("Clear").to_owned(),
+            ConfirmAction::RemoveDownloadedCopies => tl!("Remove").to_owned(),
             _ => confirm_action_title(action),
         };
         if ui.button(RichText::new(answer).size(12.0)).clicked() {
@@ -17248,6 +17385,7 @@ fn confirm_action_rows(
                 ConfirmAction::DeleteCollections(ids) => delete_collections_now(state, engine, ids),
                 ConfirmAction::DeleteKeyword(tag) => delete_keyword_everywhere(state, engine, actions, tag),
                 ConfirmAction::ClearLocalData => actions.push(Action::ClearLocalData),
+                ConfirmAction::RemoveDownloadedCopies => actions.push(Action::RemoveDownloadedCopies),
             }
             *close = true;
         }
@@ -17255,6 +17393,221 @@ fn confirm_action_rows(
             *close = true;
         }
     });
+}
+
+/// The remote share sheet (SL-J12 S7b): fetches `/rendition/<id>/sizes` with a spinner and cancel,
+/// displays Original / Full JPEG / Reduced JPEG with exact format, pixel dimensions, byte size,
+/// and plain-language quality note, and shows streaming download progress until the OS sheet opens.
+fn share_sheet_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let Some(sheet) = state.share_sheet.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut cancelled = false;
+    let title = tl!("Share photo");
+    if state.narrow {
+        dialog_page(ui, t, title, "phone_share_sheet", &mut open, |ui| {
+            share_sheet_body(ui, t, &sheet, actions, &mut cancelled);
+        });
+    } else {
+        dialog_window(title)
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(380.0)
+            .show(ui.ctx(), |ui| {
+                share_sheet_body(ui, t, &sheet, actions, &mut cancelled);
+            });
+    }
+    if !open || cancelled {
+        actions.push(Action::ShareCancel);
+        state.share_sheet = None;
+    }
+}
+
+fn share_sheet_body(ui: &mut Ui, t: &Tokens, sheet: &ShareSheetState, actions: &mut Vec<Action>, cancelled: &mut bool) {
+    if !sheet.name.is_empty() {
+        ui.label(RichText::new(&sheet.name).size(11.5).color(t.text_muted));
+        ui.add_space(6.0);
+    }
+    match &sheet.phase {
+        ShareSheetPhase::LoadingSizes => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tl!("Calculating share sizes…")).size(12.5).color(t.text));
+            });
+            ui.add_space(12.0);
+            if ui
+                .add_sized([ui.available_width(), 44.0], Button::new(RichText::new(tl!("Cancel")).size(12.5)))
+                .clicked()
+            {
+                *cancelled = true;
+            }
+        }
+        ShareSheetPhase::Choosing(rows) => {
+            for row in rows {
+                if paint_share_choice_row(ui, t, row) {
+                    actions.push(Action::ShareChooseRendition {
+                        photo_id: sheet.photo_id,
+                        kind: row.kind,
+                    });
+                }
+                ui.add_space(6.0);
+            }
+            ui.add_space(6.0);
+            if ui
+                .add_sized([ui.available_width(), 44.0], Button::new(RichText::new(tl!("Cancel")).size(12.5)))
+                .clicked()
+            {
+                *cancelled = true;
+            }
+        }
+        ShareSheetPhase::Downloading { received, total, .. } => {
+            ui.label(RichText::new(tl!("Preparing file to share…")).size(12.5).color(t.text));
+            ui.add_space(8.0);
+            let fraction = match total {
+                Some(total) if *total > 0 => (*received as f32 / *total as f32).clamp(0.0, 1.0),
+                _ => 0.0,
+            };
+            let detail = match total {
+                Some(total) if *total > 0 => format!("{} / {}", crate::i18n::size(*received), crate::i18n::size(*total)),
+                _ => crate::i18n::size(*received),
+            };
+            ui.add(egui::ProgressBar::new(fraction).text(detail));
+            ui.add_space(12.0);
+            if ui
+                .add_sized([ui.available_width(), 44.0], Button::new(RichText::new(tl!("Cancel")).size(12.5)))
+                .clicked()
+            {
+                *cancelled = true;
+            }
+        }
+        ShareSheetPhase::Failed(reason) => {
+            ui.label(RichText::new(reason).size(12.0).color(t.reject));
+            ui.add_space(12.0);
+            if ui
+                .add_sized([ui.available_width(), 44.0], Button::new(RichText::new(tl!("Close")).size(12.5)))
+                .clicked()
+            {
+                *cancelled = true;
+            }
+        }
+    }
+}
+
+fn share_choice_title(kind: ShareRenditionKind) -> &'static str {
+    match kind {
+        ShareRenditionKind::Original => tl!("Original"),
+        ShareRenditionKind::FullJpeg => tl!("Full JPEG"),
+        ShareRenditionKind::ReducedJpeg => tl!("Reduced JPEG"),
+    }
+}
+
+fn share_choice_note(kind: ShareRenditionKind) -> &'static str {
+    match kind {
+        ShareRenditionKind::Original => tl!("lossless"),
+        ShareRenditionKind::FullJpeg => tl!("slight loss, opens anywhere"),
+        ShareRenditionKind::ReducedJpeg => tl!("smaller, visible on zoom"),
+    }
+}
+
+fn paint_share_choice_row(ui: &mut Ui, t: &Tokens, row: &ShareChoiceRow) -> bool {
+    let title = share_choice_title(row.kind);
+    let note = share_choice_note(row.kind);
+    let size_text = crate::i18n::size(row.bytes);
+    let specs = format!("{} · {}×{} · {}", row.format, row.width, row.height, size_text);
+    let a11y_label = format!("{title} · {specs} · {note}");
+    let width = ui.available_width().max(180.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+    let bg = if response.is_pointer_button_down_on() {
+        t.active
+    } else if response.hovered() {
+        t.hover
+    } else {
+        t.card
+    };
+    ui.painter().rect_filled(rect, 8.0, bg);
+    ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    let left = rect.left() + 12.0;
+    ui.painter()
+        .text(pos2(left, rect.top() + 18.0), Align2::LEFT_CENTER, title, t.font(13.5), t.text);
+    ui.painter().text(
+        pos2(rect.right() - 12.0, rect.top() + 18.0),
+        Align2::RIGHT_CENTER,
+        &size_text,
+        t.font(12.5),
+        t.text,
+    );
+    ui.painter().text(
+        pos2(left, rect.top() + 36.0),
+        Align2::LEFT_CENTER,
+        &specs,
+        t.font(11.0),
+        t.text_muted,
+    );
+    ui.painter()
+        .text(pos2(left, rect.top() + 52.0), Align2::LEFT_CENTER, note, t.font(10.5), t.text_faint);
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, &a11y_label, false);
+    response.clicked()
+}
+
+/// Per-item progress dialog while originals stream into the phone's Downloads folder (SL-J12 S7b).
+fn download_progress_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, actions: &mut Vec<Action>) {
+    let Some(progress) = state.download_progress.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut cancelled = false;
+    let title = tl!("Downloading originals");
+    if state.narrow {
+        dialog_page(ui, t, title, "phone_download_progress", &mut open, |ui| {
+            download_progress_body(ui, t, &progress, &mut cancelled);
+        });
+    } else {
+        dialog_window(title)
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                download_progress_body(ui, t, &progress, &mut cancelled);
+            });
+    }
+    if !open || cancelled {
+        actions.push(Action::DownloadCancel);
+    }
+}
+
+fn download_progress_body(ui: &mut Ui, t: &Tokens, progress: &DownloadProgressState, cancelled: &mut bool) {
+    let count_line = crate::i18n::fmt(
+        "{done} of {total}",
+        &[
+            ("done", &format_count(progress.done as u64)),
+            ("total", &format_count(progress.total as u64)),
+        ],
+    );
+    ui.label(RichText::new(count_line).size(12.5).color(t.text));
+    if !progress.current_name.is_empty() {
+        ui.label(RichText::new(&progress.current_name).size(11.5).color(t.text_muted));
+    }
+    ui.add_space(8.0);
+    let fraction = match progress.expected {
+        Some(total) if total > 0 => (progress.received as f32 / total as f32).clamp(0.0, 1.0),
+        _ if progress.total > 0 => (progress.done as f32 / progress.total as f32).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    let detail = match progress.expected {
+        Some(total) if total > 0 => format!("{} / {}", crate::i18n::size(progress.received), crate::i18n::size(total)),
+        _ => crate::i18n::size(progress.received),
+    };
+    ui.add(egui::ProgressBar::new(fraction).text(detail));
+    ui.add_space(12.0);
+    if ui
+        .add_sized([ui.available_width(), 44.0], Button::new(RichText::new(tl!("Cancel")).size(12.5)))
+        .clicked()
+    {
+        *cancelled = true;
+    }
 }
 
 /// What an export left behind, kept as the pieces a receipt is written from rather than as a
@@ -21765,6 +22118,27 @@ fn settings_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engi
         send_section(ui, state, t, actions);
         ui.separator();
         ui.label(RichText::new(tl!("This phone")).size(11.0).color(t.text_muted));
+        if state.downloaded_bytes > 0 {
+            let summary = crate::i18n::fmt(
+                "Downloaded originals: {size}",
+                &[("size", &crate::i18n::size(state.downloaded_bytes))],
+            );
+            ui.label(RichText::new(summary).size(11.0).color(t.text));
+            let remove_downloads = ui.add_sized(
+                [ui.available_width(), 44.0],
+                Button::new(RichText::new(tl!("Remove downloaded copies")).size(12.0)),
+            );
+            if remove_downloads.clicked() {
+                state.confirm_action = Some(ConfirmAction::RemoveDownloadedCopies);
+            }
+            ui.add_space(6.0);
+        } else {
+            ui.label(
+                RichText::new(tl!("No downloaded copies on this phone"))
+                    .size(10.5)
+                    .color(t.text_faint),
+            );
+        }
         ui.label(
             RichText::new(tl!(
                 "Downloaded previews and this phone’s saved choices live here; clearing them leaves your photos alone."

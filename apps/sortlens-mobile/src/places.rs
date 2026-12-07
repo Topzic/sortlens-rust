@@ -54,8 +54,40 @@ pub fn photo_import_dir(data_dir: &Path) -> PathBuf {
 /// (SL-J11.7). A durable folder beside the library, not a cache: once copied, these files are the
 /// phone's own photographs and the catalog's rows point here.
 #[must_use]
+#[allow(dead_code)]
 pub fn computer_copy_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("From computer")
+}
+
+/// Dedicated Downloads folder for explicitly downloaded originals (SL-J12 S7b).
+///
+/// Kept outside every cache folder (`Cache/thumbs`, `Server/Cache/thumbs`, `Cache/photos`) so
+/// automatic thumbnail or preview cache eviction NEVER removes a downloaded original.
+#[must_use]
+pub fn downloads_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("Downloads")
+}
+
+/// Downloads folder exposed to the user: `<Documents>/Downloads` on iOS (visible in Files), and
+/// `<data_dir>/Downloads` on desktop/test hosts (SL-J12 S7b).
+#[must_use]
+pub fn documents_downloads_dir(data_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = data_dir;
+        documents_dir().join("Downloads")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        downloads_dir(data_dir)
+    }
+}
+
+/// Ephemeral staging directory for files downloaded only to hand to the OS share sheet; deleted
+/// on share completion, cancel, or next launch (SL-J12 S7b).
+#[must_use]
+pub fn share_temp_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("Cache").join("share")
 }
 
 /// The last component of a path, for a notice.

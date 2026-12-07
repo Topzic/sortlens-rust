@@ -1384,3 +1384,22 @@
 	Cancelled downloading the original	تم إلغاء تنزيل الأصل
 	Showing the full preview because this phone cannot decode the original format.	يتم عرض المعاينة الكاملة لأن هذا الهاتف لا يستطيع فك ترميز الصيغة الأصلية.
 	Could not download the original: {reason}	تعذّر تنزيل الأصل: {reason}
+	Share photo	مشاركة الصورة
+	Calculating share sizes…	جارٍ حساب أحجام المشاركة…
+	Full JPEG	JPEG كامل
+	Reduced JPEG	JPEG مصغّر
+	slight loss, opens anywhere	فقدان طفيف، يُفتح في أي مكان
+	smaller, visible on zoom	أصغر حجماً، يظهر الفارق عند التكبير
+	Preparing file to share…	جارٍ تجهيز الملف للمشاركة…
+	Could not prepare share: {error}	تعذّر تجهيز المشاركة: {error}
+	Downloading originals	جارٍ تنزيل الملفات الأصلية
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	خيار Wi-Fi فقط مفعّل؛ سينتظر هذا التنزيل الاتصال بشبكة Wi-Fi
+	Downloaded originals: {size}	الملفات الأصلية المنزّلة: {size}
+	No downloaded copies on this phone	لا توجد نسخ منزّلة على هذا الهاتف
+	Remove downloaded copies	إزالة النسخ المنزّلة
+	Remove downloaded copies?	إزالة النسخ المنزّلة؟
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	سيزيل {size} من الملفات الأصلية المنزّلة من هذا الهاتف. الملفات الأصلية على حاسوبك لن تُمسّ.
+	Removed {n} downloaded copy(ies), freeing {size}	أُزيلت {n} نسخة منزّلة، ما وفّر {size}
+	Download cancelled	أُلغي التنزيل
+	Share cancelled	أُلغيت المشاركة
+	Stopping the download…	جارٍ إيقاف التنزيل…

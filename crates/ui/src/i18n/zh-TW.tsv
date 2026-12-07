@@ -1383,3 +1383,22 @@
 	Cancelled downloading the original	已取消下載原始檔
 	Showing the full preview because this phone cannot decode the original format.	由於這支手機無法解碼原始格式，目前顯示完整預覽。
 	Could not download the original: {reason}	無法下載原始檔：{reason}
+	Share photo	分享照片
+	Calculating share sizes…	正在計算分享大小…
+	Full JPEG	完整 JPEG
+	Reduced JPEG	精簡 JPEG
+	slight loss, opens anywhere	輕微失真，隨處可開啟
+	smaller, visible on zoom	檔案較小，放大可見差異
+	Preparing file to share…	正在準備分享檔案…
+	Could not prepare share: {error}	無法準備分享：{error}
+	Downloading originals	正在下載原始檔
+	Wi-Fi only is on; this download waits until you are on Wi-Fi	已開啟僅限 Wi-Fi；此下載將等待連上 Wi-Fi 後開始
+	Downloaded originals: {size}	已下載的原始檔：{size}
+	No downloaded copies on this phone	這支手機上沒有已下載的複本
+	Remove downloaded copies	移除已下載的複本
+	Remove downloaded copies?	要移除已下載的複本嗎？
+	Removes {size} of downloaded originals from this phone. Originals on your computer are untouched.	將從這支手機移除 {size} 的已下載原始檔。電腦上的原始檔不會受到影響。
+	Removed {n} downloaded copy(ies), freeing {size}	已移除 {n} 個已下載的複本，釋出 {size}
+	Download cancelled	已取消下載
+	Share cancelled	已取消分享
+	Stopping the download…	正在停止下載…
