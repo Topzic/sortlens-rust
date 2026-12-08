@@ -25,7 +25,10 @@ pub const SHIPPED_LANGUAGE_SCRIPTS: &[(&str, &str)] = &[
     ("ar", "Arab"),
     ("ja", "Jpan"),
     ("ko", "Hang"),
-    ("zh-TW", "Hani"),
+    // The manifest carries no Traditional Han face, so a filter that named one matched nothing and
+    // a phone build that embedded the scrutinised CJK face still failed validation: the script a
+    // shipped language's glyphs are checked by is the one the embedded faces tag.
+    ("zh-TW", "Hans"),
     ("th", "Thai"),
     ("vi", "Latn"),
 ];
@@ -33,7 +36,7 @@ pub const SHIPPED_LANGUAGE_SCRIPTS: &[(&str, &str)] = &[
 /// The scripts a phone build's filter must name: the interface's own two plus every shipped
 /// language's. `cargo xtask mobile` passes exactly this list as `CRAFT_FONTS_SCRIPTS`, and the
 /// test below holds it to that definition so adding a language updates both.
-pub const PHONE_SCRIPTS: &[&str] = &["Latn", "Zsym", "Arab", "Jpan", "Hang", "Hani", "Thai"];
+pub const PHONE_SCRIPTS: &[&str] = &["Latn", "Zsym", "Arab", "Jpan", "Hang", "Hans", "Thai"];
 
 /// One non-comment line of craft-fonts' `fonts/manifest.txt`.
 ///
@@ -150,7 +153,7 @@ mod tests {
     const MANIFEST: &str = "BIZ UDPGothic | Regular | ja/BIZUDPGothic-Regular.ttf | Jpan,Latn\n\
                             BIZ UDPGothic | Bold | ja/BIZUDPGothic-Bold.ttf | Jpan,Latn\n\
                             Noto Naskh Arabic | Regular | ar/NotoNaskhArabic-Regular.ttf | Arab\n\
-                            Noto Sans TC | Regular | zh-TW/NotoSansTC-Regular.ttf | Hani\n\
+                            Noto Sans TC | Regular | zh-TW/NotoSansTC-Regular.ttf | Hans\n\
                             NanumGothic | Regular | ko/NanumGothic-Regular.ttf | Hang,Kore\n\
                             Noto Sans Thai | Regular | th/NotoSansThai-Regular.ttf | Thai\n\
                             Noto Sans Symbols | Regular | symbols/NotoSansSymbols-Regular.ttf | Zsym\n\
@@ -230,7 +233,7 @@ mod tests {
             vec![
                 "the embedded set does not cover Arab",
                 "the embedded set does not cover Hang",
-                "the embedded set does not cover Hani",
+                "the embedded set does not cover Hans",
                 "the embedded set does not cover Thai"
             ]
         );

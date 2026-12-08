@@ -110,22 +110,32 @@ promise nobody intends to keep.
 
 ## Fonts
 
-One face is vendored, because a shipped interface language cannot depend on an optional build input:
-`assets/fonts/NotoSansArabic.ttf` is Noto Sans Arabic (variable, 844,676 bytes) under OFL-1.1, with the
-licence text beside it in `assets/fonts/OFL.txt`. `crates/ui/src/fonts.rs` embeds it and appends it to
-each family last, and only when the embedded craft set has no Arabic face of its own — so the `ar`
-translation paints instead of painting boxes on a clone with no `CRAFT_FONTS_DIR`.
+Five OFL-1.1 faces are vendored so every shipped interface language (`ar`, `ja`, `ko`, `th`, `vi`,
+`zh-TW`) paints without depending on the optional `craft-fonts` checkout, each alongside its licence
+text (`OFL.txt`):
+
+| Family | Language / script | File | Licence |
+|---|---|---|---|
+| Noto Sans Arabic | Arabic (Arab) | `assets/fonts/NotoSansArabic.ttf` (`assets/fonts/OFL.txt`) | OFL-1.1 |
+| BIZ UDPGothic | Japanese (Jpan) | `assets/fonts/craft-fonts/biz-ud-pgothic/BIZUDPGothic-Regular.ttf` (`assets/fonts/craft-fonts/biz-ud-pgothic/OFL.txt`) | OFL-1.1 |
+| NanumGothic | Korean (Hang) | `assets/fonts/craft-fonts/nanum-gothic/NanumGothic-Regular.ttf` (`assets/fonts/craft-fonts/nanum-gothic/OFL.txt`) | OFL-1.1 |
+| Noto Sans Thai | Thai (Thai) | `assets/fonts/craft-fonts/noto-sans-thai/NotoSansThai.ttf` (`assets/fonts/craft-fonts/noto-sans-thai/OFL.txt`) | OFL-1.1 |
+| Noto Sans CJK SC | Traditional Chinese (Hans) and Vietnamese (Latin Extended) | `assets/fonts/craft-fonts/noto-sans-cjk-sc/NotoSansCJKsc-Regular.otf` (`assets/fonts/craft-fonts/noto-sans-cjk-sc/OFL.txt`) | OFL-1.1 |
+
+`crates/ui/src/fonts.rs` embeds these faces and appends each to both families last, and only when the
+embedded craft set does not already cover that script — so every offered language paints instead of
+painting boxes on a clone or CI build with no `CRAFT_FONTS_DIR`.
 
 Everything else is a build input. `craft-fonts` is a **build input, not a dependency**: `crates/ui/build.rs` reads a clone at `CRAFT_FONTS_DIR`
-and embeds what it finds, so a build with no clone is a supported configuration and simply uses egui's own
-faces. Nothing from that repository is vendored here, and `.fonts/` is gitignored.
+and embeds what it finds, so a build with no clone is a supported configuration and uses egui's own
+faces plus the five vendored language fallbacks above. `.fonts/` is gitignored.
 
 When a build embeds craft faces, they are appended to each family (never prepended — a fallback that
 changes Latin text is a bug). The full manifest is about 48 MiB. `fonts/embedded.txt` records what the
 last such build carried, and `cargo xtask fonts` reports the face set and refuses one that misses a
 script the interface ships (its own two, or one a shipped translation is written in). A build may also
 be *trimmed*: `CRAFT_FONTS_SCRIPTS` (a comma-separated script list) embeds only the faces the named
-scripts need — the phone's build sets it to `Latn,Zsym,Arab,Jpan` through `cargo xtask mobile`, so a
+scripts need — the phone's build sets it to `Latn,Zsym,Arab,Jpan,Hang,Hans,Thai` through `cargo xtask mobile`, so a
 phone binary does not carry families no shipped language uses, and a script the manifest has no face
 for is refused by name before anything is embedded.
 

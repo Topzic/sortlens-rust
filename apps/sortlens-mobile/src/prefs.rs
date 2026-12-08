@@ -41,9 +41,9 @@ pub struct PhonePrefs {
     pub search: Search,
 }
 
-/// Look and feel: the same four ids the desktop stores. The theme's default is the phone's own
+/// Look and feel: the same five ids the desktop stores. The theme's default is the phone's own
 /// one: `system` follows the light/dark setting iOS reports, and a preset is a choice that outranks
-/// it. The other three keep the desktop's defaults.
+/// it. The other four keep the desktop's defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -56,6 +56,8 @@ pub struct Appearance {
     pub grid: String,
     /// Motion id: `full` or `reduced`.
     pub motion: String,
+    /// Interface language code: `en`, `ar`, `ja`, `ko`, `th`, `vi`, `zh-TW`.
+    pub language: String,
 }
 
 impl Default for Appearance {
@@ -65,6 +67,7 @@ impl Default for Appearance {
             density: "comfortable".into(),
             grid: "justified".into(),
             motion: "full".into(),
+            language: "en".into(),
         }
     }
 }
@@ -505,8 +508,10 @@ pub(crate) fn remember_columns(store: &mut SettingsStore<PhonePrefs>, columns: O
 pub(crate) fn clear_local_data(store: &mut SettingsStore<PhonePrefs>) {
     store.update(|prefs| {
         let theme = std::mem::take(&mut prefs.appearance.theme);
+        let language = std::mem::take(&mut prefs.appearance.language);
         prefs.appearance = Appearance {
             theme,
+            language,
             ..Appearance::default()
         };
         // A bare `None` cannot overwrite a count already in the file: the document has no null,
@@ -546,6 +551,9 @@ pub(crate) fn record(store: &mut SettingsStore<PhonePrefs>, action: &Action) -> 
         }
         Action::SetMotion(motion) => {
             store.update(|prefs| prefs.appearance.motion = motion.id().to_owned());
+        }
+        Action::SetLanguage(code) => {
+            store.update(|prefs| prefs.appearance.language.clone_from(code));
         }
         Action::SetSort(sort) => {
             store.update(|prefs| prefs.library.sort = sort.id().to_owned());
@@ -1132,5 +1140,34 @@ mod tests {
         assert!(store.get().merged_timeline(), "the answer is kept for Both's return");
         assert!(!remember_merged(&mut store, true), "the choice already in the file is no write");
         assert!(remember_merged(&mut store, false), "turning it off is");
+    }
+
+    /// Every offered interface language is written by `Action::SetLanguage`, survives a restart,
+    /// and is kept alongside the theme when local library caches are cleared.
+    #[test]
+    fn a_chosen_language_survives_a_restart_and_clear_local_data() {
+        let fixture = Fixture::new("phone-settings-language");
+        let (mut store, _) = open(fixture.root());
+        assert_eq!(store.get().appearance.language, "en");
+
+        for code in i18n::LANGUAGES {
+            assert!(
+                record(&mut store, &Action::SetLanguage((*code).to_owned())),
+                "{code} is a persisted phone setting"
+            );
+            assert_eq!(store.get().appearance.language, *code);
+        }
+        store.flush().expect("the settings file is writable");
+
+        let (mut reopened, report) = open(fixture.root());
+        assert!(!report.has_problems());
+        assert_eq!(reopened.get().appearance.language, "zh-TW");
+
+        clear_local_data(&mut reopened);
+        assert_eq!(
+            reopened.get().appearance.language,
+            "zh-TW",
+            "clearing local library data keeps the person's language choice"
+        );
     }
 }

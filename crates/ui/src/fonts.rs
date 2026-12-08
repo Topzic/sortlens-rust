@@ -34,24 +34,85 @@ pub struct CraftFont {
 
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
-/// The Arabic face the shipped `ar` catalogue needs, embedded in this crate rather than left to the
+/// The faces behind the languages the picker offers, embedded in this crate rather than left to the
 /// optional craft-fonts checkout.
 ///
-/// Arabic is a shipped interface language, and the checkout is optional: CI and every fresh clone
-/// build with `CRAFT_FONTS_DIR` unset, so without this face an Arabic interface painted every word
-/// as a box. The craft-face table still wins when it has an Arabic face of its own — this one is
-/// only registered when it does not, so one build never carries two.
+/// The checkout is optional — CI and every fresh clone build with `CRAFT_FONTS_DIR` unset — while the
+/// picker is not: Settings → Language offers all seven languages in every build, so a build without
+/// the checkout painted Arabic, Japanese, Korean, Thai and Traditional Chinese as boxes, and a phone
+/// that reported it saw only `English`, `العربية` and `Tiếng Việt` (Latin is egui's own face). These
+/// faces are the equal of [`BUILTIN_ARABIC`] scaled to a whole picker, and they are all
+/// redistributable under the OFL-1.1 the checkout's manifest records:
+///
+/// | language | face | licence |
+/// | --- | --- | --- |
+/// | `ar` | Noto Sans Arabic | `assets/fonts/OFL.txt` |
+/// | `ja` | BIZ UDPGothic Regular | `assets/fonts/craft-fonts/biz-ud-pgothic/OFL.txt` |
+/// | `ko` | NanumGothic Regular | `assets/fonts/craft-fonts/nanum-gothic/OFL.txt` |
+/// | `th` | Noto Sans Thai | `assets/fonts/craft-fonts/noto-sans-thai/OFL.txt` |
+/// | `zh-TW` | Noto Sans CJK SC Regular | `assets/fonts/craft-fonts/noto-sans-cjk-sc/OFL.txt` |
+///
+/// A craft face still comes first for its script when the machine has the checkout: the craft set is
+/// the better face, and these only fill in the script it would otherwise leave to the system.
 pub const BUILTIN_ARABIC: &[u8] = include_bytes!("../../../assets/fonts/NotoSansArabic.ttf");
+pub const BUILTIN_JAPANESE: &[u8] = include_bytes!("../../../assets/fonts/craft-fonts/biz-ud-pgothic/BIZUDPGothic-Regular.ttf");
+pub const BUILTIN_KOREAN: &[u8] = include_bytes!("../../../assets/fonts/craft-fonts/nanum-gothic/NanumGothic-Regular.ttf");
+pub const BUILTIN_THAI: &[u8] = include_bytes!("../../../assets/fonts/craft-fonts/noto-sans-thai/NotoSansThai.ttf");
+pub const BUILTIN_HAN: &[u8] = include_bytes!("../../../assets/fonts/craft-fonts/noto-sans-cjk-sc/NotoSansCJKsc-Regular.otf");
 
-/// The key the built-in Arabic face is registered under, beside the craft faces' `family::style` keys.
-const BUILTIN_ARABIC_KEY: &str = "builtin::Noto Sans Arabic";
-
-/// Whether the embedded craft-fonts table already covers Arabic, in which case its face is kept and
-/// the built-in one is not registered.
-fn craft_covers_arabic() -> bool {
-    CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Arab"))
+/// One vendored face per script a shipped language is written in, with the key it is registered
+/// under and its name for a status line.
+pub struct BuiltinFace {
+    /// Script this face is the build's own answer to.
+    pub script: &'static str,
+    /// Family name, as the face names itself.
+    pub family: &'static str,
+    /// The key a face is registered under, beside the craft faces' `family::style` keys.
+    pub key: &'static str,
+    /// The face.
+    pub bytes: &'static [u8],
 }
 
+/// The vendored faces, in script order. Every script a shipped language is written in is here, which
+/// is what makes a picker that offers a language also able to paint it.
+pub const BUILTIN_FACES: &[BuiltinFace] = &[
+    BuiltinFace {
+        script: "Arab",
+        family: "Noto Sans Arabic",
+        key: "builtin::Noto Sans Arabic",
+        bytes: BUILTIN_ARABIC,
+    },
+    BuiltinFace {
+        script: "Jpan",
+        family: "BIZ UDPGothic",
+        key: "builtin::BIZ UDPGothic",
+        bytes: BUILTIN_JAPANESE,
+    },
+    BuiltinFace {
+        script: "Hang",
+        family: "NanumGothic",
+        key: "builtin::NanumGothic",
+        bytes: BUILTIN_KOREAN,
+    },
+    BuiltinFace {
+        script: "Thai",
+        family: "Noto Sans Thai",
+        key: "builtin::Noto Sans Thai",
+        bytes: BUILTIN_THAI,
+    },
+    BuiltinFace {
+        script: "Hans",
+        family: "Noto Sans CJK SC",
+        key: "builtin::Noto Sans CJK SC",
+        bytes: BUILTIN_HAN,
+    },
+];
+
+/// Whether the embedded craft-fonts table already covers `script`, in which case its face is kept and
+/// the vendored one is not registered, so one build never carries two faces for one script.
+fn craft_covers(script: &str) -> bool {
+    CRAFT_FONTS.iter().any(|font| font.scripts.contains(&script))
+}
 /// Scripts the interface needs a face for, defined with the manifest reader both build-time
 /// consumers share.
 #[doc(inline)]
@@ -160,10 +221,10 @@ pub fn stack() -> FontDefinitions {
     for font in CRAFT_FONTS {
         append_face(&mut definitions, format!("{}::{}", font.family, font.style), font.bytes);
     }
-    // Last of all, because the craft set is the better face when a machine has it: the built-in
-    // Arabic face exists so an Arabic interface is legible without that checkout.
-    if !craft_covers_arabic() {
-        append_face(&mut definitions, BUILTIN_ARABIC_KEY.to_owned(), BUILTIN_ARABIC);
+    // Last of all, because the craft set is the better face when a machine has it: the vendored faces
+    // exist so every language the picker offers is legible without that checkout.
+    for face in BUILTIN_FACES.iter().filter(|face| !craft_covers(face.script)) {
+        append_face(&mut definitions, face.key.to_owned(), face.bytes);
     }
     definitions
 }
@@ -178,7 +239,9 @@ pub fn stack() -> FontDefinitions {
 /// is still there, which is what makes an Arabic frame possible at all.
 pub fn stack_builtin() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
-    append_face(&mut definitions, BUILTIN_ARABIC_KEY.to_owned(), BUILTIN_ARABIC);
+    for face in BUILTIN_FACES {
+        append_face(&mut definitions, face.key.to_owned(), face.bytes);
+    }
     definitions
 }
 
@@ -199,7 +262,7 @@ pub fn install_builtin(ctx: &egui::Context) -> usize {
 /// Whether this build's stack has the Arabic face: the craft one when the checkout is present,
 /// the built-in one otherwise. A status line or a test can ask without inspecting the table.
 pub fn arabic() -> bool {
-    craft_covers_arabic() || !BUILTIN_ARABIC.is_empty()
+    !BUILTIN_ARABIC.is_empty()
 }
 
 #[cfg(test)]
@@ -211,7 +274,7 @@ mod tests {
     #[test]
     fn a_build_without_the_checkout_still_has_a_stack() {
         // CI has no craft-fonts checkout, so this is the configuration that runs: no craft family,
-        // no required-script coverage, and the one built-in face Arabic needs.
+        // no required-script coverage, and the vendored faces the picker's languages need.
         if embedded() {
             // A developer with CRAFT_FONTS_DIR set: assert the stronger property instead.
             let (covered, _) = coverage();
@@ -220,7 +283,11 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
-        assert_eq!(install(&ctx), 1, "the Arabic face is installed without the checkout");
+        assert_eq!(
+            install(&ctx),
+            BUILTIN_FACES.len(),
+            "one vendored face per shipped script, without the checkout"
+        );
         assert!(families().is_empty(), "no craft family is claimed");
         assert!(arabic());
         let (covered, missing) = coverage();
@@ -264,22 +331,22 @@ mod tests {
         }
     }
 
-    /// The stack the screenshot harness installs: the vendored face and nothing a machine happens to
+    /// The stack the screenshot harness installs: the vendored faces and nothing a machine happens to
     /// have. It must not carry a craft face even when this build has one, or a baseline would only
-    /// compare on the machine that painted it — and it must carry Arabic, or the RTL frame is boxes.
+    /// compare on the machine that painted it — and it must carry the picker's faces, or a
+    /// translated frame is boxes.
     #[test]
-    fn the_harness_stack_is_the_vendored_face_and_never_the_checkout() {
+    fn the_harness_stack_is_the_vendored_faces_and_never_the_checkout() {
         let defaults = FontDefinitions::default();
         let builtin = stack_builtin();
         assert_eq!(
             builtin.font_data.len(),
-            defaults.font_data.len() + 1,
-            "exactly one face past egui's defaults, whatever CRAFT_FONTS_DIR named"
+            defaults.font_data.len() + BUILTIN_FACES.len(),
+            "the vendored faces past egui's defaults, whatever CRAFT_FONTS_DIR named"
         );
-        assert!(
-            builtin.font_data.contains_key(BUILTIN_ARABIC_KEY),
-            "the vendored Arabic face is there"
-        );
+        for face in BUILTIN_FACES {
+            assert!(builtin.font_data.contains_key(face.key), "the vendored {} is there", face.family);
+        }
         for font in CRAFT_FONTS {
             let key = format!("{}::{}", font.family, font.style);
             assert!(!builtin.font_data.contains_key(&key), "{key} leaked into a comparable frame");
@@ -287,11 +354,15 @@ mod tests {
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             let names = builtin.families.get(&family).expect("both families are defined");
             let default_names = defaults.families.get(&family).expect("both defaults are defined");
-            assert_eq!(names.len(), default_names.len() + 1, "{family:?} gained more than the one face");
+            assert_eq!(
+                names.len(),
+                default_names.len() + BUILTIN_FACES.len(),
+                "{family:?} gained more than the vendored faces"
+            );
             assert_eq!(names.first(), default_names.first(), "{family:?} lost its leading face");
             assert_eq!(
                 names.last().map(String::as_str),
-                Some(BUILTIN_ARABIC_KEY),
+                BUILTIN_FACES.last().map(|face| face.key),
                 "{family:?} does not end in the fallback"
             );
         }
@@ -299,7 +370,7 @@ mod tests {
         // And the face is asked of the installed stack, inside a painted frame: a key in
         // `font_data` whose bytes egui cannot parse would still pass the assertions above.
         let ctx = egui::Context::default();
-        assert_eq!(install_builtin(&ctx), 1);
+        assert_eq!(install_builtin(&ctx), BUILTIN_FACES.len());
         let font = FontId::proportional(14.0);
         let mut covered = Vec::new();
         let input = egui::RawInput {
@@ -307,7 +378,16 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ctx| {
-            for text in ["العربية", "المصادر", "كل الصور"] {
+            for text in [
+                "العربية",
+                "المصادر",
+                "كل الصور",
+                "日本語",
+                "한국어",
+                "ภาษาไทย",
+                "Tiếng Việt",
+                "繁體中文",
+            ] {
                 covered.push((text, ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, text))));
             }
         });
@@ -317,13 +397,79 @@ mod tests {
         }
     }
 
+    /// Every character in every shipped translation catalogue paints through both `install` and
+    /// `install_builtin`, not only the seven language names in the picker.
+    #[test]
+    fn every_shipped_catalogue_paints_in_the_installed_stack() {
+        let catalogs: &[(&str, &str)] = &[
+            ("ar", include_str!("i18n/ar.tsv")),
+            ("ja", include_str!("i18n/ja.tsv")),
+            ("ko", include_str!("i18n/ko.tsv")),
+            ("th", include_str!("i18n/th.tsv")),
+            ("vi", include_str!("i18n/vi.tsv")),
+            ("zh-TW", include_str!("i18n/zh-TW.tsv")),
+        ];
+        let samples: Vec<(&str, String)> = catalogs
+            .iter()
+            .map(|(code, tsv)| {
+                let mut chars: Vec<char> = tsv
+                    .lines()
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .filter_map(|line| line.split('\t').nth(2))
+                    .flat_map(str::chars)
+                    .filter(|ch| !ch.is_whitespace())
+                    .collect();
+                chars.sort_unstable();
+                chars.dedup();
+                (*code, chars.into_iter().collect())
+            })
+            .collect();
+
+        for (stack_name, use_builtin) in [("install", false), ("install_builtin", true)] {
+            let ctx = egui::Context::default();
+            if use_builtin {
+                install_builtin(&ctx);
+            } else {
+                install(&ctx);
+            }
+            let font = FontId::proportional(14.0);
+            let mut missing: Vec<(&str, String)> = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| {
+                ctx.fonts_mut(|fonts| {
+                    for (code, chars) in &samples {
+                        let gaps: String = chars
+                            .chars()
+                            .filter(|ch| {
+                                let mut buf = [0u8; 4];
+                                !fonts.has_glyphs(&font, ch.encode_utf8(&mut buf))
+                            })
+                            .collect();
+                        if !gaps.is_empty() {
+                            missing.push((*code, gaps));
+                        }
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            assert!(
+                missing.is_empty(),
+                "{stack_name} lacks glyphs for shipped catalogue characters: {missing:?}"
+            );
+        }
+    }
+
     #[test]
     fn installing_keeps_the_default_family_and_appends_fallbacks() {
         let defaults = FontDefinitions::default();
         let installed = stack();
         assert_eq!(
             install(&egui::Context::default()),
-            CRAFT_FONTS.len() + usize::from(!craft_covers_arabic())
+            CRAFT_FONTS.len() + BUILTIN_FACES.iter().filter(|face| !craft_covers(face.script)).count(),
+            "the craft faces, then a vendored face for each script the craft set leaves out"
         );
         for (family, names) in &defaults.families {
             let installed = installed.families.get(family).expect("every default family survives");
@@ -345,6 +491,39 @@ mod tests {
         assert!(TRANSLATED_SCRIPTS.contains(&"Jpan"));
         assert!(TRANSLATED_SCRIPTS.contains(&"Hang"), "Korean's script is a translation");
         assert!(!TRANSLATED_SCRIPTS.contains(&"Latn"), "Latin is not a translation");
+    }
+
+    /// The defect a phone reported (2026-12-07): Settings → Language painted Arabic and Vietnamese
+    /// and a box for nothing else. The shipped languages' scripts were named, but the faces behind
+    /// them are the optional checkout's, so a phone build with the checkout absent — or with the
+    /// filter narrowed to a Han face the manifest does not carry — offered a picker it could not
+    /// paint. The stack must draw every language the picker offers, in every configuration: the
+    /// faces behind a shipped language are contents, not options.
+    #[test]
+    fn the_picker_s_languages_paint_in_every_configuration() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let font = FontId::proportional(14.0);
+        let mut covered = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ctx| {
+            for lang in crate::i18n::I18N.languages() {
+                let name = crate::i18n::I18N.name(lang);
+                covered.push((
+                    crate::i18n::I18N.code(lang).to_owned(),
+                    name.to_owned(),
+                    ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, name)),
+                ));
+            }
+        });
+        output.textures_delta.clear();
+        assert!(!covered.is_empty(), "the picker offers languages");
+        for (code, name, has) in covered {
+            assert!(has, "{code} ({name}) has no glyphs in the installed stack");
+        }
     }
 
     #[test]

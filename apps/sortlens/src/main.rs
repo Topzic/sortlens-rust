@@ -317,6 +317,8 @@ impl App {
             }
             Action::SetLanguage(code) => {
                 self.store.update(|prefs| prefs.appearance.language = code);
+                sortlens_ui::i18n::apply_direction(ctx);
+                ctx.request_repaint();
             }
             // The phone's Settings offers this row; a desktop window has no OS appearance to
             // follow here, so there is nothing for a host to do with it.

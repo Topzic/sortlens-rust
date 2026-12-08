@@ -341,6 +341,12 @@ impl App {
         // Android build leaves the row out rather than promising a setting it cannot read.
         ui.system_appearance = appearance::available();
         store.get().apply(&mut ui);
+        // The interface language is a setting, not a session default (SL-L07): restore the saved
+        // code before the first frame so every label and text direction match on launch.
+        if let Some(lang) = i18n::from_code(&store.get().appearance.language) {
+            i18n::set_current(lang);
+            i18n::apply_direction(&cc.egui_ctx);
+        }
         // A launch with no settings document has not answered the source question yet; every other
         // launch, and every host except the phone, opens with the question already answered.
         ui.library_asked = !first_run;
@@ -1411,6 +1417,12 @@ impl App {
             }
             Action::SetGrid(mode) => self.ui.grid_mode = mode,
             Action::SetMotion(motion) => self.ui.motion = motion,
+            Action::SetLanguage(_) => {
+                // `prefs::record` has already saved the code and the shell switched `i18n::current()`;
+                // apply text direction immediately so RTL/LTR flips on this frame.
+                i18n::apply_direction(ctx);
+                ctx.request_repaint();
+            }
             Action::SetSort(sort) => self.ui.sort = sort,
             Action::Notice(text) => self.ui.notice(text),
             Action::PickFolder => self.add_device_photos(),
