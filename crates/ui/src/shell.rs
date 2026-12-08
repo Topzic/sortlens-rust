@@ -1548,6 +1548,27 @@ struct PhoneDrag {
     edge_since: Option<f64>,
 }
 
+/// Lifecycle of a single finger press on a phone grid cell before it commits to selection.
+///
+/// Once a touch travels past tap slop, shifts the grid's scroll offset, lands while the grid is
+/// already scrolling, or turns into a multi-finger gesture, it transitions to `Cancelled` and stays
+/// disqualified until the finger lifts — so a scroll can never re-arm a long press mid-drag.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum PhonePress {
+    /// No finger is being timed on a cell.
+    #[default]
+    Idle,
+    /// A single finger went down on `id` at `origin` when the grid sat at `scroll_y`.
+    Holding {
+        id: PhotoId,
+        started: f64,
+        origin: Pos2,
+        scroll_y: f32,
+    },
+    /// This touch already became a scroll or pinch and cannot start a selection until lift.
+    Cancelled,
+}
+
 /// Which view the phone's selection overflow is showing: the handoff's action sheet, or the
 /// collections its `Add to Collection` row opens. `None` while the page is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1878,8 +1899,15 @@ pub struct UiState {
     /// stays under the eye rather than a stale pixel offset landing somewhere else in the library.
     phone_anchor_to: Option<usize>,
     /// The cell a phone's finger is resting on and when it went down, so the 220 ms press that starts
-    /// a selection is read on the frame it is due. `None` while no finger is on a cell.
-    phone_press: Option<(PhotoId, f64)>,
+    /// a selection is read on the frame it is due — or `Cancelled` once this touch became a scroll.
+    phone_press: PhonePress,
+    /// Suppresses `response.clicked()` when the current phone touch scrolled or caught a moving scroll.
+    phone_suppress_tap: bool,
+    /// The phone grid's live scroll offset on the current frame, read by `phone_press` inside cell layout.
+    phone_frame_scroll_y: f32,
+    /// When the phone grid's scroll offset last moved and by how many points (to detect catching a
+    /// live kinetic scroll without falsely blocking a later tap after scrolling came to rest).
+    phone_last_scroll: Option<(f64, f32)>,
     /// The range a phone finger is painting after it held a cell, if any. `None` when no drag is
     /// in flight; the release ends it without clearing the run it painted.
     phone_drag: Option<PhoneDrag>,
@@ -2397,7 +2425,10 @@ impl UiState {
             phone_pinch: None,
             phone_pinch_release: None,
             phone_anchor_to: None,
-            phone_press: None,
+            phone_press: PhonePress::Idle,
+            phone_suppress_tap: false,
+            phone_frame_scroll_y: 0.0,
+            phone_last_scroll: None,
             phone_drag: None,
             phone_scroll_to: None,
             phone_scroll: None,
@@ -7652,6 +7683,10 @@ const PHONE_DOUBLE_TAP_SECONDS: f64 = 0.3;
 /// The handoff's eight points of tap slop (`viewer.tsx`'s chrome guard), so a finger that shifts a
 /// little between the two taps still zooms.
 const PHONE_TAP_SLOP: f32 = 8.0;
+/// Points of grid scroll movement that disqualify a resting finger from starting a long-press
+/// selection on the phone: small enough to cancel slow scrolls and single-frame flicks promptly,
+/// large enough to ignore sub-pixel rounding and micro-jitter during a tap.
+const PHONE_SCROLL_SLOP: f32 = 4.0;
 /// A horizontal drag long enough to ask for the next frame. The handoff's gallery snaps on the
 /// platform's own paging gesture; this shell reads the release, so the threshold is the distance a
 /// finger must travel before the drag is a page rather than a tap that wandered.
@@ -9270,82 +9305,222 @@ fn menu_label_targets(state: &UiState, photo: PhotoId) -> Vec<PhotoId> {
     }
 }
 
+/// Gate phone grid presses before cells paint: reset on lift, disqualify flicks that already move on
+/// their arrival frame, disqualify touches that land while the grid is coasting, and cancel on pinch.
+fn phone_grid_press_gate(ui: &Ui, state: &mut UiState) {
+    let (now, any_pressed, primary_down, multi_touch, moved_on_press) = ui.input(|input| {
+        let any_pressed = input.pointer.any_pressed();
+        let primary_down = input.pointer.primary_down() || input.any_touches();
+        let multi_touch = input.multi_touch().is_some();
+        let mut touch_start: Option<Pos2> = None;
+        let mut touch_travelled = false;
+        for event in &input.events {
+            if let egui::Event::Touch { phase, pos, .. } = event {
+                match phase {
+                    egui::TouchPhase::Start => touch_start = Some(*pos),
+                    egui::TouchPhase::Move => {
+                        if touch_start.is_some_and(|start| start.distance(*pos) > PHONE_SCROLL_SLOP) {
+                            touch_travelled = true;
+                        }
+                    }
+                    egui::TouchPhase::End | egui::TouchPhase::Cancel => {}
+                }
+            }
+        }
+        let pointer_travelled = any_pressed
+            && input
+                .pointer
+                .press_origin()
+                .zip(input.pointer.latest_pos())
+                .is_some_and(|(origin, at)| origin.distance(at) > PHONE_TAP_SLOP);
+        (
+            input.time,
+            any_pressed,
+            primary_down,
+            multi_touch,
+            touch_travelled || pointer_travelled,
+        )
+    });
+    if any_pressed {
+        state.phone_long_pressed = false;
+        let catching_scroll = state
+            .phone_last_scroll
+            .is_some_and(|(at, delta)| (now - at).abs() < 0.08 && delta.abs() > 1.0);
+        if moved_on_press || multi_touch || catching_scroll {
+            state.phone_press = PhonePress::Cancelled;
+            state.phone_suppress_tap = true;
+        } else {
+            state.phone_press = PhonePress::Idle;
+            state.phone_suppress_tap = false;
+        }
+    } else if !primary_down {
+        state.phone_press = PhonePress::Idle;
+    } else if multi_touch {
+        state.phone_press = PhonePress::Cancelled;
+        state.phone_suppress_tap = true;
+    }
+}
+
+/// Reconcile a waiting phone press after the grid painted its new scroll offset: if the grid
+/// scrolled or the finger wandered — even if the pressed cell scrolled completely out of the
+/// virtualised viewport — disqualify this touch until lift.
+fn phone_grid_press_reconcile(ui: &Ui, state: &mut UiState) {
+    let PhonePress::Holding { scroll_y, origin, .. } = state.phone_press else {
+        return;
+    };
+    let now_y = state.phone_scroll.map_or(scroll_y, |(y, _)| y);
+    let moved_pointer = ui.input(|input| {
+        input
+            .pointer
+            .latest_pos()
+            .or_else(|| input.pointer.interact_pos())
+            .is_some_and(|at| origin.distance(at) > PHONE_TAP_SLOP)
+    });
+    if (now_y - scroll_y).abs() > PHONE_SCROLL_SLOP || moved_pointer {
+        state.phone_press = PhonePress::Cancelled;
+        state.phone_suppress_tap = true;
+    }
+}
+
+/// Scroll source for the photo grid: a phone is always touch-scrollable from its very first frame
+/// unless an active long-press range drag owns the pointer.
+fn phone_scroll_source(state: &UiState) -> egui::scroll_area::ScrollSource {
+    let drag = if state.phone_drag.is_some() {
+        egui::scroll_area::DragScroll::Never
+    } else if on_phone(state) {
+        egui::scroll_area::DragScroll::Always
+    } else {
+        egui::scroll_area::DragScroll::OnTouch
+    };
+    egui::scroll_area::ScrollSource {
+        drag,
+        ..egui::scroll_area::ScrollSource::default()
+    }
+}
+
+/// Record the phone grid's latest viewport, scroll offset and per-frame scroll delta.
+fn record_phone_scroll(ui: &Ui, state: &mut UiState, viewport: Rect, offset: f32, content_height: f32) {
+    let prev = state.phone_scroll.map_or(offset, |(y, _)| y);
+    let now = ui.input(|input| input.time);
+    state.phone_last_scroll = Some((now, offset - prev));
+    state.phone_viewport = Some(viewport);
+    state.phone_scroll = Some((offset, (content_height - viewport.height()).max(0.0)));
+    phone_hero_update(state, offset);
+}
+
+/// Commit a completed phone long-press on `id`, entering selection mode and arming range drag in
+/// flat `All` view.
+fn phone_press_commit(ui: &Ui, state: &mut UiState, id: PhotoId) {
+    let baseline = if state.phone_selecting { state.selection.ids() } else { Vec::new() };
+    let add = !state.selection.contains(id);
+    state.phone_selecting = true;
+    state.right_tab = RightTab::Details;
+    state.phone_press = PhonePress::Idle;
+    state.phone_long_pressed = true;
+    if state.phone_zoom == PhoneZoom::All {
+        state.phone_drag = Some(PhoneDrag {
+            anchor: id,
+            baseline: baseline.clone(),
+            add,
+            last: None,
+            order: Vec::new(),
+            edge_since: None,
+        });
+        ui.ctx().stop_dragging();
+        if baseline.is_empty() {
+            state.selection.replace(id);
+        } else {
+            phone_paint_range(state, &[id]);
+        }
+    } else if baseline.is_empty() {
+        state.selection.replace(id);
+    } else {
+        state.selection.toggle(id);
+        if state.selection.is_empty() {
+            state.phone_selecting = false;
+        }
+    }
+    ui.ctx().request_repaint();
+}
+
 /// Read a finger resting on a grid cell as the handoff's selection press.
 ///
 /// `PhotoGrid.tsx` starts selection after `SELECT_ACTIVATE_MS` (220 ms) and does not open the
-/// photograph; the shell sees a press through several frames, so it keeps the cell and the time the
-/// press began. A finger that rests still produces no further events, so the trigger asks for one
-/// more frame at the deadline rather than waiting for a release that has not come. Moving past the
-/// tap slop first hands the press back to the grid's scroll view.
+/// photograph; the shell sees a press through several frames, so it keeps the cell, its press
+/// origin, the grid scroll offset, and the time the press began. A finger that rests still produces
+/// no further events, so the trigger asks for one more frame at the deadline rather than waiting for
+/// a release that has not come. Moving past tap slop, leaving the cell, or scrolling the grid hands
+/// the touch back to the scroll view permanently until the finger lifts — never re-arming mid-drag.
 fn phone_press(ui: &Ui, state: &mut UiState, id: PhotoId, response: &egui::Response) {
-    if state.phone_drag.is_some() {
+    if state.phone_drag.is_some() || matches!(state.phone_press, PhonePress::Cancelled) {
         return;
     }
-    let now = ui.input(|input| input.time);
-    // The frame the press first reaches this cell. `hovered` covers the press frame itself, where
-    // egui has not yet published `is_pointer_button_down_on`; the flag covers the frames after it.
-    let first_seen = response.hovered() && ui.input(|input| input.pointer.any_pressed());
-    if first_seen || (state.phone_press.is_none() && response.is_pointer_button_down_on()) {
-        state.phone_press = Some((id, now));
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(PHONE_SELECT_SECONDS));
-        return;
-    }
-    // A finger that has moved is dragging the grid's scroll view, not holding a cell; the handoff's
-    // long press yields to that scroll, and the same eight points cover a tap that wandered.
-    let wandered = ui.input(|input| {
-        input
-            .pointer
-            .press_origin()
-            .zip(input.pointer.interact_pos())
-            .is_some_and(|(origin, at)| origin.distance(at) > PHONE_TAP_SLOP)
+    let (now, any_pressed, primary_down, press_origin, latest, interact) = ui.input(|input| {
+        (
+            input.time,
+            input.pointer.any_pressed(),
+            input.pointer.primary_down(),
+            input.pointer.press_origin(),
+            input.pointer.latest_pos(),
+            input.pointer.interact_pos(),
+        )
     });
-    if wandered {
-        state.phone_press = None;
-        return;
-    }
-    let Some((pressed, started)) = state.phone_press else {
-        return;
-    };
-    if pressed != id || !response.is_pointer_button_down_on() {
-        return;
-    }
+    let pointer = latest.or(interact);
     let threshold = if state.phone_selecting {
         PHONE_SELECT_IN_MODE_SECONDS
     } else {
         PHONE_SELECT_SECONDS
     };
+    if matches!(state.phone_press, PhonePress::Idle) {
+        // Arm ONLY on the press arrival frame — never re-arm while a finger is already down.
+        let hit = any_pressed
+            && (response.hovered()
+                || response.is_pointer_button_down_on()
+                || press_origin.is_some_and(|origin| response.rect.contains(origin)));
+        if hit {
+            let origin = press_origin.or(pointer).unwrap_or_else(|| response.rect.center());
+            state.phone_press = PhonePress::Holding {
+                id,
+                started: now,
+                origin,
+                scroll_y: state.phone_frame_scroll_y,
+            };
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(threshold));
+        }
+        return;
+    }
+    let PhonePress::Holding {
+        id: pressed,
+        started,
+        origin,
+        scroll_y,
+    } = state.phone_press
+    else {
+        return;
+    };
+    if pressed != id {
+        return;
+    }
+    if !primary_down {
+        state.phone_press = PhonePress::Idle;
+        return;
+    }
+    let moved_pointer = pointer.is_some_and(|at| {
+        origin.distance(at) > PHONE_TAP_SLOP || press_origin.is_some_and(|o| o.distance(at) > PHONE_TAP_SLOP) || !response.rect.contains(at)
+    });
+    let moved_scroll = (state.phone_frame_scroll_y - scroll_y).abs() > PHONE_SCROLL_SLOP;
+    if moved_pointer || moved_scroll || !response.is_pointer_button_down_on() {
+        state.phone_press = PhonePress::Cancelled;
+        state.phone_suppress_tap = true;
+        return;
+    }
     let elapsed = now - started;
     if elapsed < threshold {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(threshold - elapsed));
         return;
     }
-    // The press is due: choose the cell under the finger, enter selection mode if it was not already
-    // on, and arm the drag at that cell. Outside the mode the press starts a fresh run; inside it
-    // the run it began with is kept, and a press that starts on a ticked cell rubs its range out.
-    // The release that follows is spent by `phone_long_pressed`, so it cannot also open the
-    // photograph or toggle the cell a second time.
-    let baseline = if state.phone_selecting { state.selection.ids() } else { Vec::new() };
-    let add = !state.selection.contains(id);
-    state.phone_selecting = true;
-    state.right_tab = RightTab::Details;
-    state.phone_press = None;
-    state.phone_long_pressed = true;
-    state.phone_drag = Some(PhoneDrag {
-        anchor: id,
-        baseline: baseline.clone(),
-        add,
-        last: None,
-        order: Vec::new(),
-        edge_since: None,
-    });
-    if baseline.is_empty() {
-        state.selection.replace(id);
-    } else {
-        phone_paint_range(state, &[id]);
-    }
-    ui.ctx().request_repaint();
+    phone_press_commit(ui, state, id);
 }
 
 /// Paint a phone drag's range onto the run it began from.
@@ -9599,7 +9774,8 @@ fn phone_pinch_gesture(ui: &Ui, state: &mut UiState, painted: usize) {
     };
     // A pinch is not a press: the first finger's emulated pointer must not start a selection or
     // open the photograph under it.
-    state.phone_press = None;
+    state.phone_press = PhonePress::Cancelled;
+    state.phone_suppress_tap = true;
     state.phone_drag = None;
     state.phone_pinch_release = None;
     let scale = state.phone_pinch.unwrap_or(1.0) * touch.zoom_delta;
@@ -9680,10 +9856,13 @@ fn cell_gestures(
         phone_press(ui, state, photo.id, response);
     }
     if response.clicked() {
-        state.phone_press = None;
+        let suppressed = std::mem::take(&mut state.phone_suppress_tap)
+            || matches!(state.phone_press, PhonePress::Cancelled)
+            || state.phone_drag.is_some();
+        state.phone_press = PhonePress::Idle;
         // The release that ends a long press already chose; it is not a second tap.
         let long_release = std::mem::take(&mut state.phone_long_pressed);
-        if !long_release {
+        if !long_release && !suppressed {
             // Three gestures, three meanings: click replaces, ⌘-click toggles, and ⇧-click takes the run
             // from the anchor in the order the grid shows — not in id order, which is not what the person
             // is looking at. On a phone's selection mode a tap adds or removes its cell instead: the
@@ -10350,13 +10529,8 @@ fn square_grid(
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
+    scroll = scroll.scroll_source(phone_scroll_source(state));
     if state.phone_drag.is_some() {
-        // A finger painting a range must not also scroll the grid; the handoff's pan takes over
-        // from its scroll view after the hold (`TimelineGallery.tsx` 815–839).
-        scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
-            drag: egui::scroll_area::DragScroll::Never,
-            ..egui::scroll_area::ScrollSource::default()
-        });
         // The edge band asked for this offset on the previous frame; taking it as the grid paints
         // is what moves the cells under a finger that is itself standing still.
         if let Some(offset) = state.phone_scroll_to.take() {
@@ -10372,6 +10546,7 @@ fn square_grid(
         ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         let output = scroll.show_rows(ui, row_height, rows, |ui, range| {
             grid_rect = ui.max_rect();
+            state.phone_frame_scroll_y = ((ui.clip_rect().top() - ui.max_rect().top()) + range.start as f32 * row_height).max(0.0);
             ui.spacing_mut().item_spacing = vec2(gap, 0.0);
             let offset = range.start * columns;
             let limit = (range.end - range.start) * columns;
@@ -10408,12 +10583,7 @@ fn square_grid(
         ui.spacing_mut().item_spacing = spacing;
         output
     };
-    state.phone_viewport = Some(output.inner_rect);
-    state.phone_scroll = Some((
-        output.state.clamped_offset().y,
-        (output.content_size.y - output.inner_rect.height()).max(0.0),
-    ));
-    phone_hero_update(state, output.state.clamped_offset().y);
+    record_phone_scroll(ui, state, output.inner_rect, output.state.clamped_offset().y, output.content_size.y);
 
     state.cell_rects = painted_rects;
     grid_rect
@@ -10463,11 +10633,8 @@ fn justified_grid(
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
+    scroll = scroll.scroll_source(phone_scroll_source(state));
     if state.phone_drag.is_some() {
-        scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
-            drag: egui::scroll_area::DragScroll::Never,
-            ..egui::scroll_area::ScrollSource::default()
-        });
         // The edge band's next offset, painted now so the rows under a still finger change.
         if let Some(offset) = state.phone_scroll_to.take() {
             scroll = scroll.vertical_scroll_offset(offset);
@@ -10475,6 +10642,7 @@ fn justified_grid(
     }
     let output = scroll.show_viewport(ui, |ui, viewport| {
         grid_rect = ui.max_rect();
+        state.phone_frame_scroll_y = viewport.min.y.max(0.0);
         ui.set_height(plan.total);
         let first = plan
             .rows
@@ -10521,12 +10689,7 @@ fn justified_grid(
             ui.add_space(gap);
         }
     });
-    state.phone_viewport = Some(output.inner_rect);
-    state.phone_scroll = Some((
-        output.state.clamped_offset().y,
-        (output.content_size.y - output.inner_rect.height()).max(0.0),
-    ));
-    phone_hero_update(state, output.state.clamped_offset().y);
+    record_phone_scroll(ui, state, output.inner_rect, output.state.clamped_offset().y, output.content_size.y);
     state.cell_rects = painted_rects;
     state.justified = plan;
     grid_rect
@@ -10558,13 +10721,16 @@ fn phone_section_grid(
     state.cell_rects.clear();
     let mut painted_rects: Vec<(PhotoId, Rect)> = Vec::new();
     let mut grid_rect = Rect::NOTHING;
-    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    let mut scroll = egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .scroll_source(phone_scroll_source(state));
 
     if let Some(offset) = state.phone_scrub_to.take() {
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let output = scroll.show_viewport(ui, |ui, viewport| {
         grid_rect = ui.max_rect();
+        state.phone_frame_scroll_y = viewport.min.y.max(0.0);
         ui.set_height(plan.total);
         ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         let first = plan.rows.partition_point(|row| row.top + row.height < viewport.min.y);
@@ -10614,12 +10780,7 @@ fn phone_section_grid(
             }
         }
     });
-    state.phone_viewport = Some(output.inner_rect);
-    state.phone_scroll = Some((
-        output.state.clamped_offset().y,
-        (output.content_size.y - output.inner_rect.height()).max(0.0),
-    ));
-    phone_hero_update(state, output.state.clamped_offset().y);
+    record_phone_scroll(ui, state, output.inner_rect, output.state.clamped_offset().y, output.content_size.y);
     state.cell_rects = painted_rects;
     state.phone_sections = plan;
     grid_rect
@@ -10982,11 +11143,10 @@ fn grid(
     filter: &Filter,
     actions: &mut Vec<Action>,
 ) {
-    // A new touch spends a long press that ended away from its cell, so the marker cannot swallow the
-    // tap that follows. One reset before either layout paints: cells share the one press.
-    if on_phone(state) && ui.input(|input| input.pointer.any_pressed()) {
-        state.phone_long_pressed = false;
-        state.phone_press = None;
+    // Gate the phone's cell-hold clock before either layout paints: one reset per touch, and a
+    // flick or coasting-scroll catch is disqualified before any cell can arm on it.
+    if on_phone(state) {
+        phone_grid_press_gate(ui, state);
     }
     // An edge scroll is only meaningful while its drag is in flight; dropping it once the drag has
     // ended keeps the grid from being pinned to the last offset a finger asked for.
@@ -11033,8 +11193,13 @@ fn grid(
             None => paint(ui),
         }
     };
-    if on_phone(state) && flat {
-        phone_drag_update(ui, state, engine, filter);
+    if on_phone(state) {
+        phone_grid_press_reconcile(ui, state);
+        if flat {
+            phone_drag_update(ui, state, engine, filter);
+        } else {
+            state.phone_drag = None;
+        }
     }
     // The pull is read after the drag, which lays the grid out: a drag that starts on this frame
     // owns the pointer and leaves the grid where it put it, so a pull that was watching it is
@@ -11050,11 +11215,12 @@ fn grid(
         phone_pull_update(ui, state, actions);
         phone_pull_hint(ui, t, state);
     }
-    // A held phone drag owns the pointer for its whole paint. The press origin can slide off its
-    // cell as the edge scroll moves the grid, and the marquee would read that as a background
-    // press and replace the run with whatever its band touches.
-    if state.phone_drag.is_none() {
+    // Desktop rubber-band marquee never runs on a phone: a touch drag scrolls the grid, and
+    // `press_origin` routinely starts on or scrolls onto a gap between cells.
+    if !on_phone(state) && state.phone_drag.is_none() {
         marquee(ui, state, t, grid_rect);
+    } else if on_phone(state) {
+        state.marquee = None;
     }
     // The handoff's `TimelineScrubber` rides over the grid's right edge while the grid moves. A
     // selection run hides it: a finger in that strip is painting the run or resting in the edge
@@ -25618,12 +25784,15 @@ mod tests {
     ) -> (egui::FullOutput, Vec<Action>) {
         let to = from + vec2(0.0, distance);
         let at = |offset: f64| base.map(|base| base + offset);
-        let lift = vec![egui::Event::PointerButton {
-            pos: to,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }];
+        let lift = vec![
+            egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerGone,
+        ];
         let _ = phone_frame_at(
             ctx,
             state,
@@ -48665,6 +48834,309 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The defect a phone reported (2026-12-07): scrolling through the photos started selecting or
+    /// drag-selecting them.
+    ///
+    /// On iOS/Android, `egui-winit::on_touch` translates every finger event into both `Event::Touch`
+    /// (which enables `ScrollArea`'s `DragScroll::OnTouch`) and the emulated pointer events
+    /// (`PointerMoved`, `PointerButton`, `PointerGone`). A flick that already travels on its arrival
+    /// frame or drags up through the cells must scroll the grid without selecting, entering
+    /// selection mode, arming a range drag, or opening a photograph.
+    #[test]
+    fn a_flick_through_the_phones_grid_scrolls_instead_of_selecting() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-flick", 40);
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let start = middle(&grid, "IMG_0001.jpg");
+        let device = egui::TouchDeviceId(0);
+        let touch = |phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let touch_start = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::Start, pos),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let touch_move = |pos: Pos2| vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)];
+        let touch_end = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::End, pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ]
+        };
+
+        // First, the near miss: the finger lands and already moves on its arrival frame. Even if
+        // held there past the long-press deadline, a touch that arrived moving is never a hold.
+        let moved = start + vec2(0.0, -6.0);
+        let mut arrival = touch_start(start);
+        arrival.extend(touch_move(moved));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.0), arrival);
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.30), Vec::new());
+        assert!(!state.phone_selecting, "a flick that has already moved starts no selection");
+        assert!(state.selection.is_empty(), "and chooses nothing");
+        assert!(state.phone_drag.is_none(), "and arms no drag");
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.35), touch_end(moved));
+
+        // Then the real thing: a touch flick carried up the page across the cells it crosses.
+        let start = pos2(start.x, 560.0);
+        let before = state.phone_scroll.map_or(0.0, |(offset, _)| offset);
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(1.0), touch_start(start));
+        let mut at = start;
+        let mut now = 1.0;
+        for _ in 0..6 {
+            now += 0.016;
+            at += vec2(0.0, -40.0);
+            phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now), touch_move(at));
+        }
+        let (end, _) = phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now + 0.016), touch_end(at));
+        let after = state.phone_scroll.map_or(0.0, |(offset, _)| offset);
+        assert!(after > before + 1.0, "the flick scrolled the grid: {before} then {after}");
+        assert!(!state.phone_selecting, "and did not enter the grid's selection mode");
+        assert!(state.selection.is_empty(), "and chose no photograph: {:?}", spoken_labels(&end));
+        assert!(state.phone_drag.is_none(), "and armed no range drag");
+        assert!(state.marquee.is_none(), "and never started a desktop marquee");
+        assert_eq!(state.view, View::Library, "and did not open a photograph");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Scrolling the phone grid — whether the touch starts directly on a gap between thumbnails or
+    /// starts on a cell whose origin scrolls onto a gap — must never trigger desktop rubber-band
+    /// marquee multi-selection.
+    #[test]
+    fn scrolling_the_phones_grid_from_a_gap_or_past_rows_never_triggers_marquee() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-no-marquee", 40);
+        // Two initial frames let egui's ScrollArea record `interact_rect` and register its drag area.
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let gap_rect = state
+            .cell_rects
+            .iter()
+            .find(|(_, rect)| rect.bottom() > 400.0)
+            .or_else(|| state.cell_rects.first())
+            .expect("the grid painted at least one cell")
+            .1;
+        // Put the finger directly in the vertical gap between rows, where desktop marquee starts.
+        let gap_start = pos2(gap_rect.center().x, gap_rect.bottom() + 2.0);
+        let device = egui::TouchDeviceId(0);
+        let touch = |phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(2),
+            phase,
+            pos,
+            force: None,
+        };
+        let touch_start = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::Start, pos),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let touch_move = |pos: Pos2| vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)];
+        let touch_end = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::End, pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ]
+        };
+        let _ = grid;
+        let before = state.phone_scroll.map_or(0.0, |(offset, _)| offset);
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.0), touch_start(gap_start));
+        let mut at = gap_start;
+        let mut now = 0.0;
+        for _ in 0..8 {
+            now += 0.02;
+            at += vec2(0.0, -30.0);
+            phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now), touch_move(at));
+            assert!(state.marquee.is_none(), "marquee never runs on the phone");
+            assert!(state.selection.is_empty(), "scrolling across cells selects nothing");
+        }
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(now + 0.02), touch_end(at));
+        let after = state.phone_scroll.map_or(0.0, |(offset, _)| offset);
+        assert!(after > before + 50.0, "the drag scrolled the grid: {before} then {after}");
+        assert!(state.selection.is_empty(), "the scroll selected no photos");
+        assert!(!state.phone_selecting, "and never entered selection mode");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Once a finger starts scrolling the phone grid, pausing mid-scroll past the 220 ms hold
+    /// deadline or dragging back near the start point must never re-arm long-press selection or
+    /// open a photograph on lift.
+    #[test]
+    fn a_slow_scroll_and_pause_on_the_phones_grid_never_rearms_selection() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-slow-scroll", 40);
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let start = middle(&grid, "IMG_0001.jpg");
+        let device = egui::TouchDeviceId(0);
+        let touch = |phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(3),
+            phase,
+            pos,
+            force: None,
+        };
+        let touch_start = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::Start, pos),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let touch_move = |pos: Pos2| vec![touch(egui::TouchPhase::Move, pos), egui::Event::PointerMoved(pos)];
+        let touch_end = |pos: Pos2| {
+            vec![
+                touch(egui::TouchPhase::End, pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ]
+        };
+
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.0), touch_start(start));
+        // Gentle scroll down by 60 pt, then pause while inspecting photos for 400 ms, then scroll
+        // back near the origin without lifting.
+        let step1 = start + vec2(0.0, -6.0);
+        let step2 = start + vec2(0.0, -24.0);
+        let step3 = start + vec2(0.0, -60.0);
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.08), touch_move(step1));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.16), touch_move(step2));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.24), touch_move(step3));
+        // Pause well past PHONE_SELECT_SECONDS (220 ms).
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.65), Vec::new());
+        // Drag back near the press origin and pause again.
+        let back = start + vec2(0.0, -2.0);
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.75), touch_move(back));
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(1.10), Vec::new());
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(1.15), touch_end(back));
+
+        assert!(!state.phone_selecting, "a scroll that pauses never re-arms selection");
+        assert!(state.selection.is_empty(), "and selects no photos");
+        assert!(state.phone_drag.is_none(), "and arms no range drag");
+        assert_eq!(state.view, View::Library, "and lifting after a scroll opens no photo");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With real touch events (`has_touch_screen() == true`, `ScrollArea` `DragScroll::OnTouch`
+    /// active), intentionally resting a finger on a cell past 220 ms still enters selection mode
+    /// and drags a range across neighbouring cells.
+    #[test]
+    fn a_real_touch_long_press_still_selects_and_drags_a_range() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid("phone-touch-hold");
+        let ids: Vec<PhotoId> = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        let _ = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let first = middle(&grid, "IMG_0001.jpg");
+        let third = middle(&grid, "IMG_0003.jpg");
+        let device = egui::TouchDeviceId(0);
+        let touch = |phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+            device_id: device,
+            id: egui::TouchId(4),
+            phase,
+            pos,
+            force: None,
+        };
+
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.0),
+            vec![
+                touch(egui::TouchPhase::Start, first),
+                egui::Event::PointerMoved(first),
+                egui::Event::PointerButton {
+                    pos: first,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        phone_frame_at(&ctx, &mut state, &mut engine, &mut thumbs, Some(0.25), Vec::new());
+        assert!(state.phone_selecting, "resting still on a cell enters selection mode");
+        assert_eq!(state.selection.ids(), vec![ids[0]]);
+        assert!(state.phone_drag.is_some(), "and arms the range drag");
+
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.32),
+            vec![touch(egui::TouchPhase::Move, third), egui::Event::PointerMoved(third)],
+        );
+        assert_eq!(state.selection.ids(), ids[..3].to_vec(), "dragging after hold paints the range");
+
+        phone_frame_at(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            Some(0.38),
+            vec![
+                touch(egui::TouchPhase::End, third),
+                egui::Event::PointerButton {
+                    pos: third,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerGone,
+            ],
+        );
+        assert!(state.phone_drag.is_none(), "lifting ends the drag");
+        assert_eq!(state.selection.ids(), ids[..3].to_vec(), "and keeps the chosen range");
+        assert_eq!(state.view, View::Library, "and does not open the photo");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The handoff's selection ellipsis: a run's own page with the actions the local engine backs.
     ///
     /// `photoSelectionMenu.ts` titles the sheet with the count and offers `Favorite`/`Unfavorite`
@@ -48898,13 +49370,16 @@ mod tests {
             &mut state,
             &mut engine,
             &mut thumbs,
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -600.0),
-                modifiers: egui::Modifiers::NONE,
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-            }],
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -600.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
         );
         assert!(
             state.phone_scroll.expect("the grid records its scroll").0 > 0.0,
