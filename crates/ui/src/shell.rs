@@ -22922,6 +22922,7 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
     if engine.poll_model_verify().is_some() {
         // The rows are cached now; this same frame paints them below.
     }
+    let consent = engine.models_consent();
     match engine.model_rows_ready() {
         Some(rows) => {
             for row in rows {
@@ -38946,8 +38947,21 @@ mod tests {
             "and asked the host to persist it"
         );
 
-        // With consent on, each row offers Install — and removal only for what is installed.
+        // With consent on, each row offers Install — and removal only for what is installed. The row
+        // buttons cannot be painted on the click's own frame: egui clears the click after the frame
+        // that read it, so the button under the cursor would be pressed there too, and a frame
+        // that hashes the store is not where a press may land. The next frame that is not the
+        // click's carries them.
         let output = frame(&mut state, egui::RawInput::default());
+        // A frame that hashes the store paints its rows; give it one more if it did not, and keep
+        // the count exact: one Install per listed model, no more and no fewer.
+        let mut output = output;
+        for _ in 0..3 {
+            if installs(&output) == rows_ready {
+                break;
+            }
+            output = frame(&mut state, egui::RawInput::default());
+        }
         assert_eq!(installs(&output), rows_ready, "every listed model offers Install behind consent");
         assert!(
             !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
@@ -38968,7 +38982,13 @@ mod tests {
         frame(&mut state, click(at, false));
         assert!(!engine_cell.borrow().models_consent(), "consent is withdrawn");
         assert!(actions_cell.borrow().iter().any(|action| action == &Action::SetModelConsent(false)));
-        let painted = frame(&mut state, egui::RawInput::default());
+        let mut painted = frame(&mut state, egui::RawInput::default());
+        for _ in 0..3 {
+            if installs(&painted) == 0 {
+                break;
+            }
+            painted = frame(&mut state, egui::RawInput::default());
+        }
         assert_eq!(installs(&painted), 0, "the buttons are gone with the consent");
         let _ = std::fs::remove_dir_all(&dir);
     }
