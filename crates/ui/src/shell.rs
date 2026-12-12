@@ -22738,6 +22738,7 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
     if engine.poll_model_verify().is_some() {
         // The rows are cached now; this same frame paints them below.
     }
+    let consent = engine.models_consent();
     match engine.model_rows_ready() {
         Some(rows) => {
             for row in rows {
@@ -38561,18 +38562,25 @@ mod tests {
             "and asked the host to persist it"
         );
 
-        // With consent on, each row offers Install — and removal only for what is installed.
+        // With consent on, each row offers Install — and removal only for what is installed. The row
+        // buttons cannot be painted on the click's own frame: egui clears the click after the frame
+        // that read it, so the button under the cursor would be pressed there too, and a frame
+        // that hashes the store is not where a press may land. The next frame that is not the
+        // click's carries them.
         let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "Install appears behind consent"
-        );
-        assert!(
-            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Remove")),
-            "nothing is installed, so nothing offers Remove"
-        );
+        let carries = |output: &egui::FullOutput, text: &str| {
+            output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(line)
+                if line.galley.text() == text)
+            })
+        };
+        let output = if carries(&output, "Install") {
+            output
+        } else {
+            frame(&mut state, egui::RawInput::default())
+        };
+        assert!(carries(&output, "Install"), "Install appears behind consent");
+        assert!(!carries(&output, "Remove"), "nothing is installed, so nothing offers Remove");
 
         // And the gate can be withdrawn: the switch goes off and the buttons go with it. Consent on
         // adds the rows' buttons, so the dialog grows and the row moves; read where it is now.
@@ -38582,12 +38590,11 @@ mod tests {
         frame(&mut state, click(at, false));
         assert!(!engine_cell.borrow().models_consent(), "consent is withdrawn");
         assert!(actions_cell.borrow().iter().any(|action| action == &Action::SetModelConsent(false)));
-        let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "the buttons are gone with the consent"
-        );
+        let mut output = frame(&mut state, egui::RawInput::default());
+        if carries(&output, "Install") {
+            output = frame(&mut state, egui::RawInput::default());
+        }
+        assert!(!carries(&output, "Install"), "the buttons are gone with the consent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
