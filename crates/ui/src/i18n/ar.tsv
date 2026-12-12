@@ -1425,3 +1425,8 @@
 	Read both libraries again	اقرأ المكتبتين مرة أخرى
 	{name}, {library}	{name}، {library}
 	That photograph is no longer in the library	لم تعد تلك الصورة موجودة في المكتبة
+	Change	تغيير
+	Set date	تعيين التاريخ
+	Shot near midnight? Capture dates are read as UTC; set the day here.	هل التُقطت قرب منتصف الليل؟ تُقرأ تواريخ الالتقاط بالتوقيت العالمي؛ حدّد اليوم هنا.
+	Set the capture date	اضبط تاريخ الالتقاط
+	That photo already has that date	لتلك الصورة هذا التاريخ نفسه

@@ -774,7 +774,9 @@ re-checks its own contrast pairs after applying.
   Nothing on that page is English by omission now. The Places view and the Detail view followed the
   same day: Places' empty state, zoom label, footer counts and basemap notes, then the Detail view's
   empty state, `Previous`/`Next`, `Lookahead`, its zoom/compare row and keyboard hint, and the
-  inspector's Details tab, whose every row name, kind, flag and present/missing value is catalogued —
+  inspector's Details tab, whose every row name, kind, flag and present/missing value is catalogued,
+  the `Captured` row included: it is the date entry's opener (`Change`), and the entry's hint, its
+  `Set date` and `Cancel` and both receipts are rows too —
   its position and rating are templates, so Arabic writes "١ من ٢". Compare's facts row closed the
   set: its six fact names, the join between each pair and the pixel pair are rows, so Arabic reads
   "٥ مقابل ٣" — the values each side carries (a colour token, an exposure sentence, a byte size) stay
