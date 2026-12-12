@@ -86,6 +86,14 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   bar keeps the collapsed destination menu and a tighter annotation pill whose every control is on screen; the
   density slider yields to the header's own glyph.
 
+- **Every control answers 44 points, whatever it paints.** The phone's rule is a touch target, not a
+  glyph size: the viewer keeps the handoff's 36-point Back pill, 40-point More circle, 52/42-point
+  filmstrip thumbs and 38-point overflow rows, but Back, More, every thumb and every overflow row
+  (`Share`, `Info`, `Export…`, `View original`) claim at least 44 × 44 points, centred on the paint,
+  in portrait and in the landscape fit. A thumb that means `Info` therefore cannot land on `Share`'s
+  share sheet. `the_phones_viewer_controls_answer_a_44_point_thumb` reads the sizes off the
+  accessibility tree rather than the source.
+
 - **Send to desktop lives in Settings, not the bar.** Unpaired, the section is the address the desktop's
   Sync screen shows, the port, a **Test connection** step — `GET /health`, no token, run before any code is
   spent, saying which address answered or why none did and storing nothing either way — and the six-digit
