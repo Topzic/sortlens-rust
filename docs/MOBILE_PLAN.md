@@ -2137,6 +2137,15 @@ and the per-card thumbnail search. The page's evolution is under M5
   failure) and a real-device scrub pass, which a simulator screenshot does not substitute for. Still
   open in this slice: the slider's numeric AccessKit value and range, and an on-device pass over the
   scrubber, the four levels and the pinch.
+
+  **Progress (2026-12-12, the fixer loop closes #3's red checks on PR #19).** No interface changed; this
+  note records the run-level gates the scrubber fix was blocked behind. `deny` was red on `main` and on
+  #19 because `serde`, `serde_core` and `serde_derive` 1.0.229 are yanked (`error[yanked]`); the lockfile
+  now pins 1.0.230, and `deny.toml` is untouched. `screenshots` was red because the `lavapipe` set had no
+  frames for the four Settings scenes CI paints; they were adopted from run 48925987405's own paint
+  (`SORTLENS_SNAPSHOT_SET=lavapipe cargo xtask screenshots --adopt .ci-shots`) and opened: the old
+  `settings-short-*` frames drew tofu boxes for the Japanese, Korean, Han and Vietnamese rows, and the
+  adopted ones draw them. A phone scrub pass on a real device is still open, as above.
 - **Progress (2026-11-30, M4's live pinch rubber band and its re-anchor): a pinch now stretches the
   phone's grid under the fingers and keeps the photograph it started on at the top.** The last M4
   implementation gap named in the two entries above, taken from the same audit of
