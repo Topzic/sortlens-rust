@@ -86,6 +86,16 @@ anything paints, so the bar, the docks and the canvas all answer to the same mea
   bar keeps the collapsed destination menu and a tighter annotation pill whose every control is on screen; the
   density slider yields to the header's own glyph.
 
+- **The viewer's controls answer 44 points, whatever they paint.** The phone's rule is a touch
+  target, not a glyph size: the viewer keeps the handoff's 36-point Back pill, 40-point More circle
+  and 52/42-point filmstrip thumbs, but Back, More, every thumb and every overflow row (`Share`,
+  `Info`, `Export…`, `View original`; 44 points tall now, so the card grows) claim at least
+  44 × 44 points, centred on the paint, in portrait and in the landscape fit. A thumb that means
+  `Info` therefore cannot land on `Share`'s share sheet. The date line that opens Info is still the
+  handoff's own Pressable, one 18-point line deep and as wide as the band; widening it is a separate
+  change. `the_phones_viewer_controls_answer_a_44_point_thumb` reads the sizes off the accessibility
+  tree rather than the source.
+
 - **Send to desktop lives in Settings, not the bar.** Unpaired, the section is the address the desktop's
   Sync screen shows, the port, a **Test connection** step — `GET /health`, no token, run before any code is
   spent, saying which address answered or why none did and storing nothing either way — and the six-digit
@@ -774,7 +784,10 @@ re-checks its own contrast pairs after applying.
   Nothing on that page is English by omission now. The Places view and the Detail view followed the
   same day: Places' empty state, zoom label, footer counts and basemap notes, then the Detail view's
   empty state, `Previous`/`Next`, `Lookahead`, its zoom/compare row and keyboard hint, and the
-  inspector's Details tab, whose every row name, kind, flag and present/missing value is catalogued —
+  inspector's Details tab, whose every row name, kind, flag and present/missing value is catalogued,
+  the `Captured` row included: the whole row is the date entry's opener, `Change` its affordance,
+  one control and one accessibility node (44 points tall on the phone), and the entry's hint, its
+  `Set date` and `Cancel` and both receipts are rows too —
   its position and rating are templates, so Arabic writes "١ من ٢". Compare's facts row closed the
   set: its six fact names, the join between each pair and the pixel pair are rows, so Arabic reads
   "٥ مقابل ٣" — the values each side carries (a colour token, an exposure sentence, a byte size) stay
