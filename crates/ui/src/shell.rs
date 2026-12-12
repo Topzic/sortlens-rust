@@ -22997,7 +22997,9 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
         // stood for ever when the worker took longer than that frame — the Windows runner's red at
         // `e9adfb4`. The call now waits a bounded moment for a running worker and answers again, and
         // a running spinner keeps the frames coming rather than freezing the dialog on the first.
-        None if engine.begin_model_verify() => {
+        // The ask collects a worker's answer into the cache as it goes (`poll_model_verify` above
+        // takes it on every frame), so the frame on which it lands is the frame that paints it.
+        None if engine.begin_model_verify() && engine.model_rows_ready().is_none() => {
             ui.ctx().request_repaint();
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -38769,6 +38771,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Settings → AI on the frame a worker's rows land: the ask collects them into the cache and
+    /// every later ask answers "nothing running", so a section that only paints rows from the
+    /// branch that was handed them by the ask stands on `Checking the models on disk…` with the
+    /// answer already in hand. That is the Windows runner's red at
+    /// `the_ai_settings_section_gates_install_behind_consent`, and a runner whose spawn is fast — or
+    /// whose frames are slow — lands every frame after the answer like this.
+    ///
+    /// The spawn is held out of the test by asking first: with a verification running, the section's
+    /// own ask collects this answer on the frame that paints, and the rows are read on the next one.
+    #[test]
+    fn the_ai_settings_section_paints_rows_the_ask_collected_from_a_worker() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-models-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open");
+        assert!(engine.begin_model_verify(), "the store's verification is asked for");
+        engine.hold_model_verify();
+        assert!(engine.verifying_models(), "and the answer has arrived");
+
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let painted = paint_settings_ai(&mut state, &mut engine);
+        assert!(engine.model_rows_ready().is_some(), "the frame's own ask cached the rows");
+        assert!(
+            painted.iter().any(|line| line.contains("YOLOS-tiny")),
+            "and the same frame paints them: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|line| line.contains("Checking the models on disk")),
+            "no spinner on an answer that is in hand: {painted:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// One frame of Settings → AI, returning every line of text it painted.
     fn paint_settings_ai(state: &mut UiState, engine: &mut Engine) -> Vec<String> {
         let cell = std::cell::RefCell::new(engine);
@@ -38809,7 +38844,8 @@ mod tests {
     ///
     /// No download is started here — the pinned models are on the network, and a headless test does
     /// not fetch them. What this test owns is the gate: consent off paints no Install button, the
-    /// checkbox click reaches the engine, and consent on paints them.
+    /// checkbox click reaches the engine, and consent on paints them — and withdrawing it paints
+    /// them away again.
     #[test]
     fn the_ai_settings_section_gates_install_behind_consent() {
         let dir = std::env::temp_dir().join(format!("sortlens-ui-models-{}", std::process::id()));
@@ -38855,6 +38891,17 @@ mod tests {
             "no Install button without consent"
         );
         assert!(actions_cell.borrow().is_empty(), "painting alone changes nothing");
+        // How many Install buttons the open gate owes: one for each pinned model the store lists.
+        // The verification answers from a worker, so it can land after the frames above; a frame is
+        // run until it is the section's cache, and once it is, it stays.
+        let rows_ready = (0..5)
+            .find(|_| {
+                let _ = frame(&mut state, egui::RawInput::default());
+                engine_cell.borrow().model_rows_ready().is_some()
+            })
+            .and_then(|_| engine_cell.borrow().model_rows_ready().map(|rows| rows.len()))
+            .expect("the model store's rows are verified");
+        assert!(rows_ready > 0, "the shipped manifest pins models");
 
         // Click the consent checkbox: the label's own rect is the click target.
         let label_at = |output: &egui::FullOutput| {
@@ -38870,6 +38917,14 @@ mod tests {
                 .expect("the consent checkbox painted its label")
         };
         let at = label_at(&output).center();
+        // Every painted `Install` in a frame: a row's button, and nothing else, says that.
+        let installs = |output: &egui::FullOutput| {
+            let words = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            });
+            words.filter(|text| *text == "Install").count()
+        };
         let click = |at: egui::Pos2, pressed: bool| egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1600.0))),
             events: vec![
@@ -38893,11 +38948,7 @@ mod tests {
 
         // With consent on, each row offers Install — and removal only for what is installed.
         let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "Install appears behind consent"
-        );
+        assert_eq!(installs(&output), rows_ready, "every listed model offers Install behind consent");
         assert!(
             !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
                 if text.galley.text() == "Remove")),
@@ -38905,19 +38956,20 @@ mod tests {
         );
 
         // And the gate can be withdrawn: the switch goes off and the buttons go with it. Consent on
-        // adds the rows' buttons, so the dialog grows and the row moves; read where it is now.
+        // adds the rows' buttons, so the dialog grows and the row moves; read where it is now. The
+        // frames before the click are where a button was on screen, and where withdrawing the consent
+        // takes it away; this used to be read as "no Install" from the frames painted *after* the
+        // click, which cannot show a button at all, so the clause could never fail.
         actions_cell.borrow_mut().clear();
-        let at = label_at(&frame(&mut state, egui::RawInput::default())).center();
+        let painted = frame(&mut state, egui::RawInput::default());
+        assert!(installs(&painted) > 0, "Install is painted while the consent is on");
+        let at = label_at(&painted).center();
         frame(&mut state, click(at, true));
         frame(&mut state, click(at, false));
         assert!(!engine_cell.borrow().models_consent(), "consent is withdrawn");
         assert!(actions_cell.borrow().iter().any(|action| action == &Action::SetModelConsent(false)));
-        let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "the buttons are gone with the consent"
-        );
+        let painted = frame(&mut state, egui::RawInput::default());
+        assert_eq!(installs(&painted), 0, "the buttons are gone with the consent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
