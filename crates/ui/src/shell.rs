@@ -11005,7 +11005,9 @@ fn phone_offline_banner(ui: &mut Ui, t: &Tokens, folders: usize) {
 ///
 /// A grid that can scroll offers a 2-point track with a 36-point thumb, a `1,234 / 5,678`
 /// position caption over its date, and the newest/oldest edge labels. Scrolling the grid reveals
-/// it; it hides `PHONE_SCRUB_HIDE_SECONDS` later, or when the finger lifts. Dragging the thumb
+/// it; it hides `PHONE_SCRUB_HIDE_SECONDS` later, or when the finger lifts. The hide is a frame the
+/// shell asks the host for, not a timestamp (`phone_scrub_hide_at`), so the track goes even when the
+/// grid has stopped and nothing else wakes it (issue 3). Dragging the thumb
 /// (the whole 22-point edge strip) asks the next paint for the offset at that fraction, so the
 /// rows under the finger change even while the finger is still, the same way the handoff's
 /// `scrubDragToFraction` publishes a scroll offset.
