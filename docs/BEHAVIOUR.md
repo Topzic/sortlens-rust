@@ -211,7 +211,11 @@ always produce the same cards, so a card can be checked against the grid.
   unique photos.
 - **A card says what it left out** ("3 of 10 photos · since 2019") rather than silently truncating.
 - **A wrong date can be corrected** with `photo.setCaptured`, which is an op like any other: undoable,
-  in the change log, and written to the sidecar so the correction survives the next read.
+  in the change log, and written to the sidecar so the correction survives the next read. The app
+  offers it where the mistake is noticed: the `Captured` row of the desktop inspector's Details tab
+  and of the phone's Info sheet is the control — a press opens the entry, whose calendar spends `◂`
+  and `▸` on the months back to January 1970 and whose typed `YYYY-MM-DD` accepts any day, and a
+  press on a day writes that day's midnight by the same op.
 
 ## Showing a file to the desktop
 

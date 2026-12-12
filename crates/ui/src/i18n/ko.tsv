@@ -1424,3 +1424,8 @@
 	Read both libraries again	두 라이브러리 다시 읽기
 	{name}, {library}	{name}, {library}
 	That photograph is no longer in the library	그 사진은 더 이상 라이브러리에 없습니다
+	Change	변경
+	Set date	날짜 설정
+	Shot near midnight? Capture dates are read as UTC; set the day here.	자정 무렵에 찍으셨나요? 촬영 날짜는 UTC로 읽히므로 여기에서 날짜를 설정하세요.
+	Set the capture date	촬영 날짜를 설정했습니다
+	That photo already has that date	이 사진에는 이미 그 날짜가 있습니다

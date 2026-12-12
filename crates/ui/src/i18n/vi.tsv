@@ -1424,3 +1424,8 @@
 	Read both libraries again	Đọc lại cả hai thư viện
 	{name}, {library}	{name}, {library}
 	That photograph is no longer in the library	Ảnh đó không còn trong thư viện nữa
+	Change	Đổi
+	Set date	Đặt ngày
+	Shot near midnight? Capture dates are read as UTC; set the day here.	Chụp gần nửa đêm? Ngày chụp được đọc theo giờ UTC; hãy đặt ngày tại đây.
+	Set the capture date	Đã đặt ngày chụp
+	That photo already has that date	Ảnh đó vốn đã có ngày này

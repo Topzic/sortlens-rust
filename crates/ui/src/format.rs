@@ -188,6 +188,13 @@ pub(crate) fn date_in(style: &Style, seconds: i64) -> String {
     }
 }
 
+/// A civil date as the date entry's own `YYYY-MM-DD`: the digits always in year-first ASCII order,
+/// because the value is typed back to the engine, not read by a person.
+pub(crate) fn ymd(seconds: i64) -> String {
+    let at = sortlens_meta::civil_time(seconds);
+    format!("{:04}-{:02}-{:02}", at.year, at.month.unsigned_abs(), at.day.unsigned_abs())
+}
+
 /// `value` in this style's digits, left-padded with its zero to `width` digits.
 fn digits_in(style: &Style, value: u64, width: usize) -> String {
     let text = value.to_string();

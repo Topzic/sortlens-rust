@@ -1173,7 +1173,9 @@ Soft Focus, Missing, the active filter strip, the Arabic interface right-to-left
 900×620 narrow window that keeps one theme because it is about geometry) in the Charcoal and Paper presets,
 and the 1200×800 filter baselines that share the strip's wrap. The harness installs the vendored Arabic face
 and never the machine's craft-fonts checkout (`fonts::stack_builtin`), so a baseline is the same frame on a
-developer's build and on CI. Fifty PNGs are committed under `crates/ui/tests/snapshots/` and diffed by
+developer's build and on CI. The harness stack carries every vendored face `stack()` carries for a
+shipped script (Arabic, Japanese, Korean, Thai, Han) since `8f8f99f`; the reference set's Settings frames
+predate that commit and still show those names as boxes, a stale baseline rather than a defect. Fifty PNGs are committed under `crates/ui/tests/snapshots/` and diffed by
 `egui_kittest`, with the per-pixel tolerance
 in `kittest.toml`; a mismatch writes the painted image and a diff beside the baseline and fails the run.
 A test does not stop at its first mismatch: `shoot` records the scene's name and error in a per-thread
@@ -1189,6 +1191,12 @@ tests run one at a time, and each settled surface also passes `egui_kittest`'s a
 which is how the unnamed sort dropdown was found. `--update` rewrites the baselines and is a person's
 decision; the image diff is the review. Baselines are verified on macOS (Metal), which is where the
 suite's own project treats them as authoritative.
+
+The committed sets drift independently, because two commands paint them: `cargo xtask screenshots
+--update` on a developer's machine rewrites the reference set only, and `--adopt` on a runner's
+artifact rewrites `lavapipe/` only. One change shipped in one set and not the other is a red gate on the
+other machine — the phone scenes' filter funnel and the Settings language row are two found this way on
+2026-12-12 — so a change that repaints a scene repaints it in both.
 
 A painter that differs is a **baseline set**, not a looser test. `SORTLENS_SNAPSHOT_SET` names one —
 the runner sets it to `lavapipe` — and every scene then reads

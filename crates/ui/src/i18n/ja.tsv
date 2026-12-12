@@ -1425,3 +1425,8 @@
 	Read both libraries again	両方のライブラリを読み直す
 	{name}, {library}	{name}、{library}
 	That photograph is no longer in the library	その写真はライブラリにありません
+	Change	変更
+	Set date	日付を設定
+	Shot near midnight? Capture dates are read as UTC; set the day here.	真夜中近くの撮影ですか？撮影日は UTC で読まれるので、ここで日を設定してください。
+	Set the capture date	撮影日を設定しました
+	That photo already has that date	この写真にはすでにその日付があります
