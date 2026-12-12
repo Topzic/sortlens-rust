@@ -1426,3 +1426,8 @@
 	Read both libraries again	อ่านทั้งสองไลบรารีอีกครั้ง
 	{name}, {library}	{name}, {library}
 	That photograph is no longer in the library	ภาพนั้นไม่อยู่ในไลบรารีแล้ว
+	Change	เปลี่ยน
+	Set date	ตั้งวันที่
+	Shot near midnight? Capture dates are read as UTC; set the day here.	ถ่ายใกล้เที่ยงคืนหรือไม่ วันที่ถ่ายถูกอ่านเป็น UTC จึงควรตั้งวันที่ที่นี่
+	Set the capture date	ตั้งวันที่ถ่ายแล้ว
+	That photo already has that date	รูปนี้มีวันที่นั้นอยู่แล้ว
