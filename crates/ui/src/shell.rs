@@ -38958,17 +38958,28 @@ mod tests {
         };
 
         // With consent off: the rows paint, the switch is off, and there is no Install button.
-        // A window settles over a frame or two before its position and cap are final, so the claims
-        // are read once it has.
+        // The rows arrive from a worker that hashes the model store, which is not a frame's work: a
+        // Mac answers inside the first frame and a Windows runner (CI, 48989651298) does not, so the
+        // claims are read on the first frame that lists them rather than on a fixed frame count.
+        let lists_models = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text().contains("YOLOS-tiny"))
+            })
+        };
+        // The window still settles over a frame or two before the rows sit where the checkbox does.
         for _ in 0..4 {
             let _ = frame(&mut state, egui::RawInput::default());
         }
-        let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text().contains("YOLOS-tiny"))),
-            "the manifest's models are listed"
-        );
+        let mut output = frame(&mut state, egui::RawInput::default());
+        for _ in 0..600 {
+            if lists_models(&output) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            output = frame(&mut state, egui::RawInput::default());
+        }
+        assert!(lists_models(&output), "the manifest's models are listed");
         assert!(
             !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
                 if text.galley.text() == "Install")),
