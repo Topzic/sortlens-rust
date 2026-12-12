@@ -10879,6 +10879,17 @@ fn phone_scrub_thumb_top(fraction: f32, track: Rect) -> f32 {
     track.top() + fraction.clamp(0.0, 1.0) * travel
 }
 
+/// Asks the host for the frame that finds the track past its hide deadline, `until`.
+///
+/// The phone's other timed surfaces ask for theirs the same way (`phone_chrome`'s cross-fade, the
+/// selection banner): a target with no frame behind it is a track that hides on the next touch.
+fn phone_scrub_hide_at(ui: &Ui, until: Option<f64>, now: f64) {
+    if let Some(until) = until {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+    }
+}
+
 /// The handoff's position caption date (`utils/timeline.ts`'s `timelinePositionDate`): `Today`,
 /// `Yesterday`, `November 18` in the same year, `November 18, 2020` in another, or `Unknown`.
 ///
@@ -11016,6 +11027,9 @@ fn phone_scrubber(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine,
         state.phone_scrub_until = Some(now + f64::from(PHONE_SCRUB_HIDE_SECONDS));
     }
     state.phone_scrub_seen = Some(offset);
+    // The deadline is only a timestamp: without the frame it names, the host sleeps after the last
+    // scroll event and the track stays up until the person next touches the phone.
+    phone_scrub_hide_at(ui, state.phone_scrub_until, now);
     let shown = state.phone_scrub_fraction.is_some() || state.phone_scrub_until.is_some_and(|until| now < until);
     if !shown {
         return;
@@ -11056,6 +11070,7 @@ fn phone_scrubber(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &Engine,
                 }
             } else if state.phone_scrub_fraction.take().is_some() {
                 state.phone_scrub_until = Some(now + f64::from(PHONE_SCRUB_HIDE_SECONDS));
+                phone_scrub_hide_at(ui, state.phone_scrub_until, now);
             }
             let painter = ui.painter();
             let ink = t.text;
@@ -48295,6 +48310,150 @@ mod tests {
         assert_eq!(phone_position_date(Some(now - 2 * 86_400), now), "November 28");
         assert_eq!(phone_position_date(Some(now - 400 * 86_400), now), "October 26, 2025");
         assert_eq!(phone_position_date(None, now), "Unknown");
+    }
+
+    /// The lift that sets the scrubber's hide deadline also asks for the frame that crosses it.
+    ///
+    /// A deadline is not a frame: while egui or eframe receives no input after the last scroll
+    /// event, the host sleeps and the track, its caption and its edge labels stay until the
+    /// person next touches the phone. This test is the host as well as the shell: it slots each
+    /// frame's `repaint_delay` the way a backend does, paints every pass that `max_passes` splits
+    /// a frame into, and stops when the paint it just fed asks for nothing — which is exactly what
+    /// the app does — so the track it reads is the one still on the screen.
+    #[test]
+    fn the_phones_scrubber_asks_for_the_frame_that_hides_it() {
+        let (dir, mut engine, mut thumbs, mut state, ctx) = phone_grid_of("phone-scrubber-hide", 40);
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+        let filter = Filter::default();
+        let ids: Vec<PhotoId> = engine
+            .page(&filter, state.sort, 0, 40)
+            .photos
+            .iter()
+            .map(|photo| photo.id)
+            .collect();
+        let dates: Vec<(PhotoId, Option<i64>)> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, Some(if index < 20 { 1_605_729_600 } else { 1_552_243_200 })))
+            .collect();
+        engine.set_captured(&dates).expect("capture dates");
+        state.filters_open = false;
+        state.grid_mode = GridMode::Square;
+        state.phone_columns = Some(3);
+
+        let t0 = 100.0;
+        let still = phone_host_frame(&ctx, &mut state, &mut engine, &mut thumbs, t0, Vec::new());
+        assert_eq!(still.track, None, "a still grid paints no track");
+
+        let moved_at = t0 + 0.1;
+        let _ = phone_host_frame(
+            &ctx,
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            moved_at,
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -600.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        // The wheel glides to a stop; these still frames are the glide's remainder, and the last
+        // movement is the wheel's own frame.
+        let mut last = None;
+        for step in 0..20 {
+            last = Some(phone_host_frame(
+                &ctx,
+                &mut state,
+                &mut engine,
+                &mut thumbs,
+                t0 + 0.2 + f64::from(step) * 0.03,
+                Vec::new(),
+            ));
+        }
+        assert!(last.is_some_and(|frame| frame.track.is_some()), "a moving grid reveals the track");
+        // What this host passes as a frame's `time` is not indexed by time: egui's scroll area
+        // holds a glide's offset while the input clock steps. A host that does move it over the
+        // glide frames extends the countdown with each step, which is the same 1.1 s rule.
+        assert!(
+            state.phone_scrub_until.is_some_and(|until| until > t0 + 0.8),
+            "the moving frames start the countdown: {:?}",
+            state.phone_scrub_until
+        );
+        let floor = state.phone_scrub_until.expect("a countdown");
+        let asks_of = |frame: &HostFrame| -> Vec<f64> { frame.asks.iter().map(|delay| delay.as_secs_f64()).collect() };
+
+        // A still grid still owes the host the frame that crosses the deadline: the last rest
+        // frame asks for exactly the time left, so the track goes even if nobody touches again.
+        let rest = phone_host_frame(&ctx, &mut state, &mut engine, &mut thumbs, t0 + 0.77, Vec::new());
+        let owed = floor - (t0 + 0.77);
+        assert!(
+            asks_of(&rest).iter().any(|delay| (delay - owed).abs() < 0.001),
+            "the last rest frame asks for the deadline {owed:+.3} s later: {:?}",
+            rest.asks
+        );
+        assert!(rest.track.is_some(), "the track is up while the countdown runs");
+
+        // The host runs the frame it was asked for, and the paint that hides the track asks for
+        // nothing after it, so the screen a phone is left with is the one without the track.
+        let (early_at, late_at) = (floor - 0.05, floor + 0.05);
+        let early = phone_host_frame(&ctx, &mut state, &mut engine, &mut thumbs, early_at, Vec::new());
+        assert!(
+            early.track.is_some(),
+            "the frame before the deadline still paints the track: {early_at}"
+        );
+        let hidden = phone_host_frame(&ctx, &mut state, &mut engine, &mut thumbs, late_at, Vec::new());
+        assert_eq!(hidden.track, None, "the frame the rest asked for finds the track gone");
+        assert!(
+            hidden.asks.is_empty(),
+            "and the paint that hides it asks for no frame of its own: {:?}",
+            hidden.asks
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What one frame of the phone leaves a host with: the track it painted (the oldest month
+    /// label, which only the scrubber carries), and the requests its passes made with a delay.
+    struct HostFrame {
+        track: Option<Rect>,
+        asks: Vec<std::time::Duration>,
+    }
+
+    /// A backend's one frame on a phone: every pass `max_passes` splits the frame into, at `at`,
+    /// with the events on the first pass only.
+    ///
+    /// Each pass paints a screenshot, which asks for a frame of its own so a manual capture sees
+    /// the paint; those zero delays are dropped, leaving the timed requests the shell made — a
+    /// countdown's frame is always asked for with a delay, so these are the shell's own schedule.
+    fn phone_host_frame(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        engine: &mut Engine,
+        thumbs: &mut Thumbnails,
+        at: f64,
+        events: Vec<egui::Event>,
+    ) -> HostFrame {
+        let passes = ctx.options(|options| options.max_passes.get());
+        let mut track = None;
+        let mut asks = Vec::new();
+        for pass in 0..passes {
+            let asks_here = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let watched = asks_here.clone();
+            ctx.set_repaint_observer(move |info| watched.lock().expect("asks").push(info.delay));
+            // A frame's events land on its first pass, and every pass paints the whole shell.
+            let events = if pass == 0 { events.clone() } else { Vec::new() };
+            let (output, _) = phone_frame_at(ctx, state, engine, thumbs, Some(at), events);
+            track = label_at(&output, "March 2019").or(track);
+            let asks_here = std::mem::take(&mut *asks_here.lock().expect("asks"));
+            asks.extend(asks_here.into_iter().filter(|delay| !delay.is_zero()));
+        }
+        HostFrame { track, asks }
     }
 
     /// A wheel over the phone's grid reveals the handoff's scrubber; dragging its thumb to the end
