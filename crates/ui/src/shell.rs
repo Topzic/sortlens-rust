@@ -2959,27 +2959,30 @@ fn set_captured_day(state: &mut UiState, engine: &mut Engine, id: PhotoId, captu
 /// inspector and the phone's Info sheet, so the two cannot disagree about what changing the date
 /// does, and the write is the engine's own `photo.setCaptured`: one photograph, one undo, one row
 /// in the change log, written to the sidecar like any other op.
-fn captured_row(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo: &Photo) {
+fn captured_row(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo: &Photo, touch: bool) {
     // A photograph the index found no capture time for has no row to correct.
     let Some(captured) = photo.captured else {
         return;
     };
     let shown = crate::format::date_time(captured);
-    let response = ui
-        .horizontal(|ui| {
-            let response = ui.label(RichText::new(tl!("Captured")).size(11.0).color(t.text_faint));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let change = ui.add(
-                    Button::new(RichText::new(tl!("Change")).size(11.0).color(t.accent))
-                        .fill(Color32::TRANSPARENT)
-                        .frame(false),
-                );
-                ui.label(RichText::new(shown.clone()).size(11.5).color(t.text));
-                change
-            });
-            response
-        })
-        .inner;
+    // One control, one node: the whole line answers a press and `Change` is its affordance rather
+    // than a second button beside it, so a screen reader and a finger find the same target. The
+    // phone's row is the 44-point target every control on that surface owes a thumb; the desktop
+    // inspector keeps its dense line.
+    let height = if touch { 44.0 } else { 18.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(rect, 4.0, t.hover);
+    }
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    row.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Captured")).size(11.0).color(t.text_faint));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(tl!("Change")).size(11.0).color(t.accent));
+            ui.label(RichText::new(shown.clone()).size(11.5).color(t.text));
+        });
+    });
+    let response = ui.interact(rect, ui.scope_id().with("captured_row"), Sense::click());
     crate::a11y::label_widget(ui, &response, egui::Role::Button, &format!("{}: {}", tl!("Captured"), shown), false);
     if response.clicked() {
         state.captured_editor = Some(photo.id);
@@ -3047,12 +3050,19 @@ fn pick_day(ui: &mut Ui, t: &Tokens, state: &mut UiState) -> Option<i64> {
     let later = year < today.year || month < 12;
     let mut picked = None;
     ui.horizontal(|ui| {
-        if ui.add_enabled(earlier, Button::new("◂").frame(false)).clicked() {
+        // The glyph is the handoff's; the target is a thumb's, and its name is a word rather than
+        // a triangle a screen reader would spell out.
+        let step = Vec2::splat(DAY_CELL);
+        let previous = ui.add_enabled(earlier, Button::new("◂").frame(false).min_size(step));
+        crate::a11y::label_widget(ui, &previous, egui::Role::Button, tl!("Previous"), false);
+        if previous.clicked() {
             state.captured_month = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
         }
         let first_of_month = sortlens_memories::midnight(sortlens_memories::Date { year, month, day: 1 });
         ui.label(RichText::new(crate::format::date(first_of_month)).size(11.0).color(t.text_muted));
-        if ui.add_enabled(later, Button::new("▸").frame(false)).clicked() {
+        let next = ui.add_enabled(later, Button::new("▸").frame(false).min_size(step));
+        crate::a11y::label_widget(ui, &next, egui::Role::Button, tl!("Next"), false);
+        if next.clicked() {
             state.captured_month = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
         }
     });
@@ -7199,7 +7209,7 @@ fn details(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, ph
         detail_row(ui, t, tl!("Lens"), if photo.lens.is_empty() { "—" } else { &photo.lens });
         detail_row(ui, t, tl!("Exposure"), &photo.exposure());
     }
-    captured_row(ui, t, state, engine, photo);
+    captured_row(ui, t, state, engine, photo, false);
     detail_row(
         ui,
         t,
@@ -22311,7 +22321,7 @@ fn photo_info_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
         info_row(ui, t, tl!("Lens"), if photo.lens.is_empty() { "—" } else { &photo.lens });
         info_row(ui, t, tl!("Exposure"), &photo.exposure());
     }
-    captured_row(ui, t, state, engine, &photo);
+    captured_row(ui, t, state, engine, &photo, true);
     info_row(
         ui,
         t,
@@ -22931,7 +22941,8 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
     if engine.poll_model_verify().is_some() {
         // The rows are cached now; this same frame paints them below.
     }
-    let consent = engine.models_consent();
+    // `consent` is the switch above, which the checkbox has already written to both this value and
+    // the engine on the frame it was clicked: the row's buttons and the switch cannot disagree.
     match engine.model_rows_ready() {
         Some(rows) => {
             for row in rows {
@@ -26299,6 +26310,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The typed entry reads the one spelling it says it does: `YYYY-MM-DD`, a real day, midnight.
+    ///
+    /// `Set date` is enabled only when this answers, so a typo cannot write a day nobody meant; the
+    /// field's hint is the same shape, and the calendar is the route for anything older than this
+    /// year.
+    #[test]
+    fn the_capture_date_entry_reads_only_a_real_yyyy_mm_dd() {
+        let day = |year: i64, month: u32, day: u32| {
+            sortlens_memories::midnight(sortlens_memories::Date { year, month, day })
+        };
+        assert_eq!(captured_deadline_from_text("2019-03-04"), Some(day(2019, 3, 4)));
+        assert_eq!(
+            captured_deadline_from_text("2024-02-29"),
+            Some(day(2024, 2, 29)),
+            "a leap day is a day"
+        );
+        assert_eq!(
+            captured_deadline_from_text(" 2019-03-04 "),
+            Some(day(2019, 3, 4)),
+            "a field's stray spaces are trimmed, not a second spelling"
+        );
+        for text in [
+            "2023-02-29",
+            "2026-13-01",
+            "2026-04-31",
+            "2026-1-01",
+            "2026-01-1",
+            "2019/03/04",
+            "",
+            "2026-00-10",
+        ] {
+            assert_eq!(captured_deadline_from_text(text), None, "refused: {text:?}");
+        }
+    }
+
     /// The phone Info sheet's `Captured` row is the control that fixes a wrong day (issue 26).
     ///
     /// A memory card's date is read as UTC, so a shot near midnight can land on the neighbouring day,
@@ -26383,10 +26429,32 @@ mod tests {
         let row = format!("Captured: {captured}");
         assert!(says(&sheet, &row), "the row names the date it shows: {:?}", spoken_labels(&sheet));
 
-        // The row is the control: a press opens the calendar, every day of which is a 44-point press.
+        // The row is the control, and it is one node: a second `Change` button beside it, or a
+        // node covering only the word `Captured`, would leave the date itself unhittable. On the
+        // phone it is a thumb's 44 points tall rather than the height of its text.
+        assert_eq!(
+            spoken_labels(&sheet).iter().filter(|line| line.starts_with("Captured: ")).count(),
+            1,
+            "one control, one node: {:?}",
+            spoken_labels(&sheet)
+        );
+        let row_bounds = spoken_node(&sheet, &row)
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the row is one reachable control");
+        assert!(
+            row_bounds.height() >= 44.0 && row_bounds.width() >= 44.0,
+            "the phone's row is a thumb's target, not a line of text: {row_bounds:?}"
+        );
         let at = middle(&sheet, &row);
         let open = tap(&mut state, &mut engine, &mut thumbs, at);
         assert_eq!(state.captured_editor, Some(id), "the row opens the date entry");
+        let step = spoken_node(&open, "Previous")
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the calendar's month step is named");
+        assert!(
+            step.height() >= 44.0 && step.width() >= 44.0,
+            "a month step is a thumb's target too: {step:?}"
+        );
         let month = crate::format::date(sortlens_memories::midnight(sortlens_memories::Date {
             year: 2026,
             month: 3,
@@ -26440,6 +26508,14 @@ mod tests {
             state.notices.back().is_some_and(|notice| notice.text == "Set the capture date"),
             "and the bar has the receipt for it: {:?}",
             state.notices.back().map(|notice| notice.text.clone())
+        );
+        // One photograph, one undo: the write went through the engine's own `photo.setCaptured`,
+        // so the change log has the one row that puts the old day back.
+        assert!(engine.undo().expect("undo"), "the day is one undoable op");
+        assert_eq!(
+            engine.photo(id).and_then(|photo| photo.captured),
+            Some(old),
+            "one undo puts the old day back"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
