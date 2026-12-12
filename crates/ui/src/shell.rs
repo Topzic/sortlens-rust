@@ -2155,6 +2155,13 @@ pub struct UiState {
     pub cull_tag_focus: bool,
     /// Whether the phone review's overflow menu is open.
     pub cull_more_open: bool,
+    /// The photograph whose capture date is being changed, if the date entry is open. The details
+    /// inspector and the phone's Info sheet share it, so only one entry is ever open.
+    pub captured_editor: Option<PhotoId>,
+    /// What the date entry's field holds: a `YYYY-MM-DD` set when the entry opens, then the person's.
+    pub captured_date: String,
+    /// The calendar's month in the date entry: its year and its month, 1–12.
+    pub captured_month: (i64, u32),
     /// What Apply does with rejects.
     pub delete_mode: DeleteMode,
     /// Whether the Apply confirmation is showing.
@@ -2504,6 +2511,12 @@ impl UiState {
             cull_tag_input: String::new(),
             cull_tag_focus: false,
             cull_more_open: false,
+            captured_editor: None,
+            captured_date: String::new(),
+            captured_month: {
+                let today = sortlens_memories::civil(unix_now());
+                (today.year, today.month)
+            },
             delete_mode: DeleteMode::Trash,
             apply_open: false,
             apply_confirm: false,
@@ -2902,6 +2915,173 @@ fn scan_notice(done: &ScanFinished) -> String {
 /// The notice for a scan the person stopped: the root keeps its spelling, the sentence does not.
 fn cancelled_notice(root: &str) -> String {
     crate::i18n::fmt("Cancelled indexing {folder}", &[("folder", &folder_name(root))])
+}
+
+/// The capture date a typed day means, as the engine stores one: a day's midnight, which is the
+/// reading `photo.setCaptured` makes of a capture date. `YYYY-MM-DD`, and only a day that exists.
+fn captured_deadline_from_text(text: &str) -> Option<i64> {
+    let parts: Vec<&str> = text.trim().split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return None;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (year.parse::<i64>(), month.parse::<u32>(), day.parse::<u32>()) else {
+        return None;
+    };
+    if (1..=12).contains(&month) && (1..=sortlens_memories::days_in_month(year, month)).contains(&day) {
+        Some(sortlens_memories::midnight(sortlens_memories::Date { year, month, day }))
+    } else {
+        None
+    }
+}
+
+/// Write a picked or typed capture day, through the engine's own `photo.setCaptured` op: one
+/// photograph, one undo, one row in the change log, written to the sidecar like any other op.
+fn set_captured_day(state: &mut UiState, engine: &mut Engine, id: PhotoId, captured: i64) {
+    let same = engine.photo(id).is_some_and(|photo| photo.captured == Some(captured));
+    let answer = engine.set_captured(&[(id, Some(captured))]);
+    state.captured_editor = None;
+    state.captured_date = String::new();
+    match answer {
+        Ok(_) if same => state.notice(tl!("That photo already has that date")),
+        Ok(_) => state.notice(tl!("Set the capture date")),
+        Err(error) => state.notice_problem(error.to_string()),
+    }
+}
+/// One photograph's capture date, as a row a person can change: the date itself opens the entry,
+/// because a wrong day is the one fact in the inspector worth correcting on the spot (a memory
+/// card read as UTC lands a shot near midnight on the neighbouring day).
+///
+/// The row paints the date and a `Change` word; the entry under it paints this year's calendar, a
+/// typed `YYYY-MM-DD` for a frame older than that, and `Cancel`. The same entry serves the desktop
+/// inspector and the phone's Info sheet, so the two cannot disagree about what changing the date
+/// does, and the write is the engine's own `photo.setCaptured`: one photograph, one undo, one row
+/// in the change log, written to the sidecar like any other op.
+fn captured_row(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo: &Photo) {
+    // A photograph the index found no capture time for has no row to correct.
+    let Some(captured) = photo.captured else {
+        return;
+    };
+    let shown = crate::format::date_time(captured);
+    let response = ui
+        .horizontal(|ui| {
+            let response = ui.label(RichText::new(tl!("Captured")).size(11.0).color(t.text_faint));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let change = ui.add(
+                    Button::new(RichText::new(tl!("Change")).size(11.0).color(t.accent))
+                        .fill(Color32::TRANSPARENT)
+                        .frame(false),
+                );
+                ui.label(RichText::new(shown.clone()).size(11.5).color(t.text));
+                change
+            });
+            response
+        })
+        .inner;
+    crate::a11y::label_widget(ui, &response, egui::Role::Button, &format!("{}: {}", tl!("Captured"), shown), false);
+    if response.clicked() {
+        state.captured_editor = Some(photo.id);
+        state.captured_date = crate::format::ymd(captured);
+        let at = sortlens_memories::civil(captured);
+        state.captured_month = (at.year, at.month);
+    }
+    if state.captured_editor != Some(photo.id) {
+        return;
+    }
+
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(tl!("Shot near midnight? Capture dates are read as UTC; set the day here."))
+            .size(10.0)
+            .color(t.text_faint),
+    );
+    if let Some(day) = pick_day(ui, t, state) {
+        set_captured_day(state, engine, photo.id, day);
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add(
+            TextEdit::singleline(&mut state.captured_date)
+                // The day's format is digits and dashes in every language: a translated hint would
+                // describe a spelling the field does not accept.
+                .hint_text(format!("{}-{}-{}", 2000, 1, 1))
+                .desired_width(96.0)
+                .font(egui::TextStyle::Small),
+        );
+        let typed = captured_deadline_from_text(&state.captured_date);
+        if ui
+            .add_enabled(typed.is_some(), Button::new(RichText::new(tl!("Set date")).size(11.0)))
+            .clicked()
+            && let Some(day) = typed
+        {
+            set_captured_day(state, engine, photo.id, day);
+            return;
+        }
+        if ui.add(Button::new(RichText::new(tl!("Cancel")).size(11.0)).frame(false)).clicked() {
+            state.captured_editor = None;
+            state.captured_date = String::new();
+        }
+    });
+}
+
+/// One day of the capture-date calendar: a finger's target, at least the 44 points a phone asks for.
+const DAY_CELL: f32 = 44.0;
+
+/// The date entry's calendar: what the entry says when it opens — this year, back to 1970.
+///
+/// The month is the one the entry opened on (the photograph's own month) and `◂`/`▸` step it,
+/// stopping at the first month of 1970 and at this month, which is what "this year" means. Every
+/// day is a [`DAY_CELL`] press that writes that day; its name is the full date a hover and a
+/// screen reader read, so a row of numbers never has to be counted from the 1st. Returns the day
+/// pressed.
+fn pick_day(ui: &mut Ui, t: &Tokens, state: &mut UiState) -> Option<i64> {
+    const FIRST_YEAR: i64 = 1970;
+    let typed_day = captured_deadline_from_text(&state.captured_date).map(sortlens_memories::civil);
+    let today = sortlens_memories::civil(unix_now());
+    let (year, month) = state.captured_month;
+    let year = year.max(FIRST_YEAR).min(today.year);
+    let month = month.clamp(1, 12);
+    let earlier = year > FIRST_YEAR || month > 1;
+    let later = year < today.year || month < 12;
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        if ui.add_enabled(earlier, Button::new("◂").frame(false)).clicked() {
+            state.captured_month = if month == 1 { (year - 1, 12) } else { (year, month - 1) };
+        }
+        let first_of_month = sortlens_memories::midnight(sortlens_memories::Date { year, month, day: 1 });
+        ui.label(RichText::new(crate::format::date(first_of_month)).size(11.0).color(t.text_muted));
+        if ui.add_enabled(later, Button::new("▸").frame(false)).clicked() {
+            state.captured_month = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+        }
+    });
+    // Six cells a row, Monday first, as a calendar is drawn: the days before the 1st are blank
+    // cells, and a day is a 44-point press rather than a seventh of the panel.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let first = sortlens_memories::midnight(sortlens_memories::Date { year, month, day: 1 });
+        let lead = (first.div_euclid(86_400) + 3).rem_euclid(7) as usize;
+        for _ in 0..lead {
+            ui.allocate_exact_size(Vec2::splat(DAY_CELL), Sense::hover());
+        }
+        for day in 1..=sortlens_memories::days_in_month(year, month) {
+            let at = sortlens_memories::midnight(sortlens_memories::Date { year, month, day });
+            let same = typed_day.is_some_and(|typed| typed.year == year && typed.month == month && typed.day == day);
+            let colour = if same { t.accent } else { t.text };
+            let cell = ui.add_sized(
+                Vec2::splat(DAY_CELL),
+                Button::new(RichText::new(crate::format::count(u64::from(day))).size(11.0).color(colour)).frame(false),
+            );
+            let name = crate::format::date(at);
+            crate::a11y::label_widget(ui, &cell, egui::Role::Button, &name, false);
+            let cell = cell.on_hover_text(name);
+            if cell.clicked() {
+                picked = Some(at);
+            }
+        }
+    });
+    picked
 }
 
 /// Whether a pass is running that paints its own progress in the window.
@@ -6940,8 +7120,8 @@ fn right_panel(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine
             ui.add_space(4.0);
 
             match state.right_tab {
-                RightTab::Details => match state.selection.primary().and_then(|id| engine.photo(id)) {
-                    Some(photo) => details(ui, t, photo),
+                RightTab::Details => match state.selection.primary().and_then(|id| engine.photo(id).cloned()) {
+                    Some(photo) => details(ui, t, state, engine, &photo),
                     None => hint(ui, t, tl!("Select a photo to see camera, exposure and file details.")),
                 },
                 RightTab::Tags => match state.selection.primary().and_then(|id| engine.photo(id)).cloned() {
@@ -7000,7 +7180,7 @@ fn right_panel(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut Engine
         });
 }
 
-fn details(ui: &mut Ui, t: &Tokens, photo: &Photo) {
+fn details(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, photo: &Photo) {
     ui.label(RichText::new(photo.name.clone()).size(13.0).strong());
     ui.add_space(6.0);
     let kind = match photo.kind {
@@ -7019,9 +7199,7 @@ fn details(ui: &mut Ui, t: &Tokens, photo: &Photo) {
         detail_row(ui, t, tl!("Lens"), if photo.lens.is_empty() { "—" } else { &photo.lens });
         detail_row(ui, t, tl!("Exposure"), &photo.exposure());
     }
-    if let Some(captured) = photo.captured {
-        detail_row(ui, t, tl!("Captured"), &crate::format::date_time(captured));
-    }
+    captured_row(ui, t, state, engine, photo);
     detail_row(
         ui,
         t,
@@ -22107,9 +22285,7 @@ fn photo_info_body(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &mut En
         info_row(ui, t, tl!("Lens"), if photo.lens.is_empty() { "—" } else { &photo.lens });
         info_row(ui, t, tl!("Exposure"), &photo.exposure());
     }
-    if let Some(captured) = photo.captured {
-        info_row(ui, t, tl!("Captured"), &crate::format::date_time(captured));
-    }
+    captured_row(ui, t, state, engine, &photo);
     info_row(
         ui,
         t,
@@ -22804,7 +22980,9 @@ fn ai_models_section(ui: &mut Ui, t: &Tokens, engine: &mut Engine, actions: &mut
         // stood for ever when the worker took longer than that frame — the Windows runner's red at
         // `e9adfb4`. The call now waits a bounded moment for a running worker and answers again, and
         // a running spinner keeps the frames coming rather than freezing the dialog on the first.
-        None if engine.begin_model_verify() => {
+        // The ask collects a worker's answer into the cache as it goes (`poll_model_verify` above
+        // takes it on every frame), so the frame on which it lands is the frame that paints it.
+        None if engine.begin_model_verify() && engine.model_rows_ready().is_none() => {
             ui.ctx().request_repaint();
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -26090,6 +26268,151 @@ mod tests {
         assert!(
             actions.contains(&Action::PickFolder),
             "the quiet action is the same one: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phone Info sheet's `Captured` row is the control that fixes a wrong day (issue 26).
+    ///
+    /// A memory card's date is read as UTC, so a shot near midnight can land on the neighbouring day,
+    /// and the only route to the right one was `sortlens-cli date`. Before this the row was a label
+    /// beside the other facts; this opens the entry from the row, presses a day in its calendar, and
+    /// checks that the write is the engine's own `photo.setCaptured`: the stored date moves, the
+    /// entry closes, the sheet paints the new day, and one undo puts the old one back.
+    #[test]
+    fn the_phones_info_sheet_sets_the_capture_date_from_its_captured_row() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-captured-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-captured-entry");
+        std::fs::copy(fixture.jpeg("IMG_0001.jpg", [40, 90, 160], 48, 32), root.join("IMG_0001.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let id = engine
+            .page(&Filter::default(), Sort::Natural, 0, 1)
+            .photos
+            .first()
+            .map(|photo| photo.id)
+            .expect("the fixture's photograph");
+        let old = sortlens_memories::midnight(sortlens_memories::Date {
+            year: 2026,
+            month: 3,
+            day: 15,
+        });
+        engine
+            .set_captured(&[(id, Some(old))])
+            .expect("a wrong day, the way a memory card reads");
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.safe_bottom = 34.0;
+        state.selection.replace(id);
+        state.view = View::Detail;
+        state.photo_info_open = true;
+
+        // Plain `run_ui`, not `phone_frame`: the frame's actions are dropped there, and the bar's
+        // receipt for this write is one of them.
+        let press = |at: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(PHONE_SCREEN),
+                    events,
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(PHONE_CONTENT));
+                        show(&mut content, state, engine, thumbs);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let tap = |state: &mut UiState, engine: &mut Engine, thumbs: &mut Thumbnails, at: Pos2| {
+            let _ = frame(state, engine, thumbs, vec![egui::Event::PointerMoved(at), press(at, true)]);
+            let _ = frame(state, engine, thumbs, vec![press(at, false)]);
+            frame(state, engine, thumbs, Vec::new())
+        };
+        let sheet = frame(&mut state, &mut engine, &mut thumbs, Vec::new());
+        let captured = crate::format::date_time(old);
+        let row = format!("Captured: {captured}");
+        assert!(says(&sheet, &row), "the row names the date it shows: {:?}", spoken_labels(&sheet));
+
+        // The row is the control: a press opens the calendar, every day of which is a 44-point press.
+        let at = middle(&sheet, &row);
+        let open = tap(&mut state, &mut engine, &mut thumbs, at);
+        assert_eq!(state.captured_editor, Some(id), "the row opens the date entry");
+        let month = crate::format::date(sortlens_memories::midnight(sortlens_memories::Date {
+            year: 2026,
+            month: 3,
+            day: 1,
+        }));
+        assert!(
+            says(&open, &month),
+            "the calendar opens on the photo's own month: {:?}",
+            spoken_labels(&open)
+        );
+        let target = crate::format::date(sortlens_memories::midnight(sortlens_memories::Date {
+            year: 2026,
+            month: 3,
+            day: 14,
+        }));
+        let bounds = spoken_node(&open, &target)
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the 14th is a day");
+        assert!(
+            bounds.height() >= 44.0 && bounds.width() >= 44.0,
+            "a finger's day, not a 7th of the panel: {bounds:?}"
+        );
+
+        // A press on the neighbouring day is the engine's op, and the sheet paints what it stored.
+        let after = tap(
+            &mut state,
+            &mut engine,
+            &mut thumbs,
+            pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32),
+        );
+        let changed = sortlens_memories::midnight(sortlens_memories::Date {
+            year: 2026,
+            month: 3,
+            day: 14,
+        });
+        assert_eq!(
+            engine.photo(id).and_then(|photo| photo.captured),
+            Some(changed),
+            "the day was written"
+        );
+        assert_eq!(state.captured_editor, None, "and the entry closes behind it");
+        let written = crate::format::date_time(changed);
+        assert!(
+            spoken_labels(&after)
+                .iter()
+                .any(|line| line.starts_with(&format!("Captured: {written}"))),
+            "the row paints the new day: {:?}",
+            spoken_labels(&after)
+        );
+        assert!(
+            state.notices.back().is_some_and(|notice| notice.text == "Set the capture date"),
+            "and the bar has the receipt for it: {:?}",
+            state.notices.back().map(|notice| notice.text.clone())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -32927,10 +33250,11 @@ mod tests {
             output.textures_delta.clear();
             plain(painted_texts(&output))
         };
-        let paint_details = |photo: &Photo| -> Vec<String> {
+        let paint_details = |state: &mut UiState, engine: &mut Engine, photo: &Photo| -> Vec<String> {
+            let photo = photo.clone();
             let mut output = ctx.run_ui(input.clone(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    details(ui, &tokens, photo);
+                    details(ui, &tokens, state, engine, &photo);
                 });
             });
             output.textures_delta.clear();
@@ -32954,7 +33278,7 @@ mod tests {
                 "P/X/U flag · 1–5 rate · left/right walk · Z zoom · Esc close",
             ],
         );
-        let english_details = paint_details(&photo);
+        let english_details = paint_details(&mut state, &mut engine, &photo);
         assert_painted(
             &english_details,
             &[
@@ -33007,7 +33331,7 @@ mod tests {
             !japanese.iter().any(|text| text == "Previous" || text == "1 of 2"),
             "the Japanese view keeps no English chrome: {japanese:?}"
         );
-        let japanese_details = paint_details(&photo);
+        let japanese_details = paint_details(&mut state, &mut engine, &photo);
         assert_painted(
             &japanese_details,
             &[
@@ -33054,7 +33378,7 @@ mod tests {
             !arabic.iter().any(|text| text == "Previous" || text == "Next"),
             "the Arabic view keeps no English controls: {arabic:?}"
         );
-        let arabic_details = paint_details(&photo);
+        let arabic_details = paint_details(&mut state, &mut engine, &photo);
         assert_painted(
             &arabic_details,
             &[
@@ -38430,6 +38754,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Settings → AI on the frame a worker's rows land: the ask collects them into the cache and
+    /// every later ask answers "nothing running", so a section that only paints rows from the
+    /// branch that was handed them by the ask stands on `Checking the models on disk…` with the
+    /// answer already in hand. That is the Windows runner's red at
+    /// `the_ai_settings_section_gates_install_behind_consent`, and a runner whose spawn is fast — or
+    /// whose frames are slow — lands every frame after the answer like this.
+    ///
+    /// The spawn is held out of the test by asking first: with a verification running, the section's
+    /// own ask collects this answer on the frame that paints, and the rows are read on the next one.
+    #[test]
+    fn the_ai_settings_section_paints_rows_the_ask_collected_from_a_worker() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-models-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open");
+        assert!(engine.begin_model_verify(), "the store's verification is asked for");
+        engine.hold_model_verify();
+        assert!(engine.verifying_models(), "and the answer has arrived");
+
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        state.settings_open = true;
+        let painted = paint_settings_ai(&mut state, &mut engine);
+        assert!(engine.model_rows_ready().is_some(), "the frame's own ask cached the rows");
+        assert!(
+            painted.iter().any(|line| line.contains("YOLOS-tiny")),
+            "and the same frame paints them: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|line| line.contains("Checking the models on disk")),
+            "no spinner on an answer that is in hand: {painted:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// One frame of Settings → AI, returning every line of text it painted.
     fn paint_settings_ai(state: &mut UiState, engine: &mut Engine) -> Vec<String> {
         let cell = std::cell::RefCell::new(engine);
@@ -38470,7 +38827,8 @@ mod tests {
     ///
     /// No download is started here — the pinned models are on the network, and a headless test does
     /// not fetch them. What this test owns is the gate: consent off paints no Install button, the
-    /// checkbox click reaches the engine, and consent on paints them.
+    /// checkbox click reaches the engine, and consent on paints them — and withdrawing it paints
+    /// them away again.
     #[test]
     fn the_ai_settings_section_gates_install_behind_consent() {
         let dir = std::env::temp_dir().join(format!("sortlens-ui-models-{}", std::process::id()));
@@ -38516,6 +38874,17 @@ mod tests {
             "no Install button without consent"
         );
         assert!(actions_cell.borrow().is_empty(), "painting alone changes nothing");
+        // How many Install buttons the open gate owes: one for each pinned model the store lists.
+        // The verification answers from a worker, so it can land after the frames above; a frame is
+        // run until it is the section's cache, and once it is, it stays.
+        let rows_ready = (0..5)
+            .find(|_| {
+                let _ = frame(&mut state, egui::RawInput::default());
+                engine_cell.borrow().model_rows_ready().is_some()
+            })
+            .and_then(|_| engine_cell.borrow().model_rows_ready().map(|rows| rows.len()))
+            .expect("the model store's rows are verified");
+        assert!(rows_ready > 0, "the shipped manifest pins models");
 
         // Click the consent checkbox: the label's own rect is the click target.
         let label_at = |output: &egui::FullOutput| {
@@ -38531,6 +38900,14 @@ mod tests {
                 .expect("the consent checkbox painted its label")
         };
         let at = label_at(&output).center();
+        // Every painted `Install` in a frame: a row's button, and nothing else, says that.
+        let installs = |output: &egui::FullOutput| {
+            let words = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            });
+            words.filter(|text| *text == "Install").count()
+        };
         let click = |at: egui::Pos2, pressed: bool| egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 1600.0))),
             events: vec![
@@ -38554,11 +38931,7 @@ mod tests {
 
         // With consent on, each row offers Install — and removal only for what is installed.
         let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "Install appears behind consent"
-        );
+        assert_eq!(installs(&output), rows_ready, "every listed model offers Install behind consent");
         assert!(
             !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
                 if text.galley.text() == "Remove")),
@@ -38566,19 +38939,20 @@ mod tests {
         );
 
         // And the gate can be withdrawn: the switch goes off and the buttons go with it. Consent on
-        // adds the rows' buttons, so the dialog grows and the row moves; read where it is now.
+        // adds the rows' buttons, so the dialog grows and the row moves; read where it is now. The
+        // frames before the click are where a button was on screen, and where withdrawing the consent
+        // takes it away; this used to be read as "no Install" from the frames painted *after* the
+        // click, which cannot show a button at all, so the clause could never fail.
         actions_cell.borrow_mut().clear();
-        let at = label_at(&frame(&mut state, egui::RawInput::default())).center();
+        let painted = frame(&mut state, egui::RawInput::default());
+        assert!(installs(&painted) > 0, "Install is painted while the consent is on");
+        let at = label_at(&painted).center();
         frame(&mut state, click(at, true));
         frame(&mut state, click(at, false));
         assert!(!engine_cell.borrow().models_consent(), "consent is withdrawn");
         assert!(actions_cell.borrow().iter().any(|action| action == &Action::SetModelConsent(false)));
-        let output = frame(&mut state, egui::RawInput::default());
-        assert!(
-            !output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text)
-                if text.galley.text() == "Install")),
-            "the buttons are gone with the consent"
-        );
+        let painted = frame(&mut state, egui::RawInput::default());
+        assert_eq!(installs(&painted), 0, "the buttons are gone with the consent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

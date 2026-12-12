@@ -1424,3 +1424,8 @@
 	Read both libraries again	重新讀取兩個圖庫
 	{name}, {library}	{name}，{library}
 	That photograph is no longer in the library	那張照片已不在圖庫中
+	Change	更改
+	Set date	設定日期
+	Shot near midnight? Capture dates are read as UTC; set the day here.	接近午夜拍攝？拍攝日期以 UTC 讀取，請在此設定日期。
+	Set the capture date	已設定拍攝日期
+	That photo already has that date	該相片已有這個日期
