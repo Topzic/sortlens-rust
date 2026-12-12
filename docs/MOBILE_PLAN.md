@@ -2122,6 +2122,14 @@ and the per-card thumbnail search. The page's evolution is under M5
   of the track is the grid's end: 1627.8452 of 1631" because the test's finger stopped one point inside
   the track, where the handoff's fraction is 0.9986 and not 1 — the test's tolerance was the defect, not
   the code — and it now drags past the end, where the clamp gives exactly 1, and pins the final offset.
+  **Progress (2026-12-12, the track's hide is a frame):** the deadline was a timestamp with no frame
+  behind it, so once the grid's glide stopped the host slept and the track, caption and edge labels stayed
+  until the next touch (reviewer issue #3). `phone_scrub_hide_at` now asks the host for the deadline's
+  frame on every paint that has a deadline, and again when the lift restarts the countdown, the way the
+  viewer chrome and the selection banner do. Test: `the_phones_scrubber_asks_for_the_frame_that_hides_it`,
+  which reads the repaint requests a backend would see — red before the fix with "the last rest frame asks
+  for the deadline +0.620 s later: []" — and pins that the frame past the deadline hides the track and
+  asks for nothing after it.
   Gates this tick: all 353 `sortlens-ui` unit tests, `cargo fmt --all -- --check`, `cargo clippy -p
   sortlens-ui --all-targets -- -D warnings`, the full `cargo xtask ci`, `cargo xtask snapshot`,
   `cargo xtask deny` (advisories, bans, licenses and sources ok) and `cargo xtask mobile` (both phone
@@ -2129,6 +2137,15 @@ and the per-card thumbnail search. The page's evolution is under M5
   failure) and a real-device scrub pass, which a simulator screenshot does not substitute for. Still
   open in this slice: the slider's numeric AccessKit value and range, and an on-device pass over the
   scrubber, the four levels and the pinch.
+
+  **Progress (2026-12-12, the fixer loop closes #3's red checks on PR #19).** No interface changed; this
+  note records the run-level gates the scrubber fix was blocked behind. `deny` was red on `main` and on
+  #19 because `serde`, `serde_core` and `serde_derive` 1.0.229 are yanked (`error[yanked]`); the lockfile
+  now pins 1.0.230, and `deny.toml` is untouched. `screenshots` was red because the `lavapipe` set had no
+  frames for the four Settings scenes CI paints; they were adopted from run 48925987405's own paint
+  (`SORTLENS_SNAPSHOT_SET=lavapipe cargo xtask screenshots --adopt .ci-shots`) and opened: the old
+  `settings-short-*` frames drew tofu boxes for the Japanese, Korean, Han and Vietnamese rows, and the
+  adopted ones draw them. A phone scrub pass on a real device is still open, as above.
 - **Progress (2026-11-30, M4's live pinch rubber band and its re-anchor): a pinch now stretches the
   phone's grid under the fingers and keeps the photograph it started on at the top.** The last M4
   implementation gap named in the two entries above, taken from the same audit of
