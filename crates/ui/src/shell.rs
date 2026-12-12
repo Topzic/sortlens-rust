@@ -26317,9 +26317,7 @@ mod tests {
     /// year.
     #[test]
     fn the_capture_date_entry_reads_only_a_real_yyyy_mm_dd() {
-        let day = |year: i64, month: u32, day: u32| {
-            sortlens_memories::midnight(sortlens_memories::Date { year, month, day })
-        };
+        let day = |year: i64, month: u32, day: u32| sortlens_memories::midnight(sortlens_memories::Date { year, month, day });
         assert_eq!(captured_deadline_from_text("2019-03-04"), Some(day(2019, 3, 4)));
         assert_eq!(
             captured_deadline_from_text("2024-02-29"),
