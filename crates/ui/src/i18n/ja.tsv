@@ -1430,3 +1430,17 @@
 	Shot near midnight? Capture dates are read as UTC; set the day here.	真夜中近くの撮影ですか？撮影日は UTC で読まれるので、ここで日を設定してください。
 	Set the capture date	撮影日を設定しました
 	That photo already has that date	この写真にはすでにその日付があります
+	Licence	ライセンス
+	MIT or Apache-2.0, at your option.	MIT または Apache-2.0（お好みで）
+	The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.	ライセンス本文は LICENSE-MIT と LICENSE-APACHE としてアプリの隣に同梱されています。
+	Credits	クレジット
+	Privacy	プライバシー
+	Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.	リモートアクセスをオンにしない限り、写真がこのコンピューターから出ることはありません。更新の確認とモデルのダウンロードがオフの間、Sortlens は何も送信しません。
+	Update checks are off. Turn them on in Settings → Updates.	更新の確認はオフです。設定 → アップデートでオンにできます。
+	No update check has run yet. Check in Settings → Updates.	まだ更新の確認は行われていません。設定 → アップデートで確認してください。
+	OpenStreetMap data (ODbL) for the optional online map	任意のオンライン地図の OpenStreetMap データ（ODbL）
+	Update available · {latest}	アップデートがあります · {latest}
+	Up to date · {latest} is the latest release	最新です · 最新リリースは {latest}
+	Up to date · no releases found	最新です · リリースは見つかりませんでした
+	{family} (font, {licence})	{family}（フォント、{licence}）
+	{model} ({licence})	{model}（{licence}）

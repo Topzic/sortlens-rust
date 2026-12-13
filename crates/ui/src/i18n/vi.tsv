@@ -1429,3 +1429,17 @@
 	Shot near midnight? Capture dates are read as UTC; set the day here.	Chụp gần nửa đêm? Ngày chụp được đọc theo giờ UTC; hãy đặt ngày tại đây.
 	Set the capture date	Đã đặt ngày chụp
 	That photo already has that date	Ảnh đó vốn đã có ngày này
+	Licence	Giấy phép
+	MIT or Apache-2.0, at your option.	MIT hoặc Apache-2.0, tùy bạn chọn
+	The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.	Văn bản giấy phép đi kèm ứng dụng với tên LICENSE-MIT và LICENSE-APACHE.
+	Credits	Ghi công
+	Privacy	Quyền riêng tư
+	Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.	Ảnh của bạn không bao giờ rời khỏi máy tính này trừ khi bạn bật truy cập từ xa. Sortlens không gửi gì khi kiểm tra cập nhật và tải mô hình đang tắt.
+	Update checks are off. Turn them on in Settings → Updates.	Kiểm tra cập nhật đang tắt. Bật trong Cài đặt → Cập nhật.
+	No update check has run yet. Check in Settings → Updates.	Chưa có lần kiểm tra cập nhật nào. Hãy kiểm tra trong Cài đặt → Cập nhật.
+	OpenStreetMap data (ODbL) for the optional online map	Dữ liệu OpenStreetMap (ODbL) cho bản đồ trực tuyến tùy chọn
+	Update available · {latest}	Có bản cập nhật · {latest}
+	Up to date · {latest} is the latest release	Đã là bản mới nhất · {latest} là bản phát hành mới nhất
+	Up to date · no releases found	Đã là bản mới nhất · không tìm thấy bản phát hành
+	{family} (font, {licence})	{family} (phông chữ, {licence})
+	{model} ({licence})	{model} ({licence})

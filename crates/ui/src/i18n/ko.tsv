@@ -1429,3 +1429,17 @@
 	Shot near midnight? Capture dates are read as UTC; set the day here.	자정 무렵에 찍으셨나요? 촬영 날짜는 UTC로 읽히므로 여기에서 날짜를 설정하세요.
 	Set the capture date	촬영 날짜를 설정했습니다
 	That photo already has that date	이 사진에는 이미 그 날짜가 있습니다
+	Licence	라이선스
+	MIT or Apache-2.0, at your option.	MIT 또는 Apache-2.0 중 선택
+	The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.	라이선스 전문은 LICENSE-MIT와 LICENSE-APACHE로 앱 옆에 함께 제공됩니다.
+	Credits	크레딧
+	Privacy	개인정보
+	Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.	원격 접속을 켜지 않는 한 사진은 이 컴퓨터를 떠나지 않습니다. 업데이트 확인과 모델 다운로드가 꺼져 있는 동안 Sortlens는 아무것도 보내지 않습니다.
+	Update checks are off. Turn them on in Settings → Updates.	업데이트 확인이 꺼져 있습니다. 설정 → 업데이트에서 켜세요.
+	No update check has run yet. Check in Settings → Updates.	아직 업데이트 확인을 한 번도 하지 않았습니다. 설정 → 업데이트에서 확인하세요.
+	OpenStreetMap data (ODbL) for the optional online map	선택적 온라인 지도의 OpenStreetMap 데이터(ODbL)
+	Update available · {latest}	업데이트가 있습니다 · {latest}
+	Up to date · {latest} is the latest release	최신 상태 · 최신 릴리스는 {latest}
+	Up to date · no releases found	최신 상태 · 릴리스를 찾지 못했습니다
+	{family} (font, {licence})	{family} (글꼴, {licence})
+	{model} ({licence})	{model} ({licence})

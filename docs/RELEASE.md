@@ -28,6 +28,10 @@ have — see the roadmap rather than assuming they exist.
 3. Update `CHANGELOG`-style prose in `CHECKPOINT.md` if the release covers more than one commit, and check
    `docs/ROADMAP.md` — its unchecked rows and the section above are what the release notes repeat, because
    a user deciding whether to install this needs the absences as much as the features.
+   Re-read **"What this version does not have"** against the tree in the same pass: every bullet names a
+   roadmap row, so a row ticked since the last release is a bullet that now understates what shipped
+   (the localisation bullet outlived SL-L07 by two weeks). The counts it can be checked against are
+   `crates/ui/src/i18n.rs`'s `LANGUAGES` and `wc -l crates/ui/src/i18n/*.tsv`.
 4. `git tag vX.Y.Z && git push --tags`. The release workflow runs the same checks, builds the two
    binaries on macOS, Linux and Windows, and attaches them with checksums.
 5. Read the generated release page before announcing it: a workflow that attached a stale binary would
@@ -96,10 +100,14 @@ phases"), and the list shrinks as those rows are ticked.
   shipped. Phase queue: `docs/ROADMAP.md`'s SL-J11.x rows; design record and limits:
   `docs/MOBILE_PLAN.md`'s "Library sources (SL-J11)" section. Nothing here weakens the transport
   rules above: the Server source is the same paired, pinned-TLS, scoped-token link.
-- **No localisation.** The interface is English (Phase 4); the font stack and the keymap already handle the
-  symbols the interface draws. Shortcuts *are* rebindable now: Settings → Shortcuts opens the `craft-keymap`
-  editor (rebinding, conflict detection, named sets, craft-keymap JSON import and export), and the help and
-  the palette paint the current chords.
+- **The interface speaks six languages besides English.** Settings → Language switches the window and the
+  phone between English, العربية, 日本語, 한국어, ไทย, Tiếng Việt and 繁體中文 instantly, and right-to-left
+  layout follows the choice; a row a catalogue has not translated falls back to English rather than to a
+  blank. The five non-Latin faces the shipped languages need are vendored, so a clone with no
+  `craft-fonts` checkout paints them instead of boxes. What is not translated is the product's own name
+  and the words the engine reports verbatim. Shortcuts are rebindable: Settings → Shortcuts opens the
+  `craft-keymap` editor (rebinding, conflict detection, named sets, craft-keymap JSON import and export),
+  and the help and the palette paint the current chords.
 - **No installer, no signed builds, no automatic update.** See M10 in the roadmap. What exists is
   the opt-in check: Settings → Updates or `sortlens-cli update-check` asks the project's GitHub
   releases once, with the consent switch off until you turn it on, and nothing is downloaded or

@@ -1429,3 +1429,17 @@
 	Shot near midnight? Capture dates are read as UTC; set the day here.	接近午夜拍攝？拍攝日期以 UTC 讀取，請在此設定日期。
 	Set the capture date	已設定拍攝日期
 	That photo already has that date	該相片已有這個日期
+	Licence	授權條款
+	MIT or Apache-2.0, at your option.	MIT 或 Apache-2.0，任您選擇
+	The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.	授權條款全文以 LICENSE-MIT 與 LICENSE-APACHE 隨應用程式附上。
+	Credits	致謝
+	Privacy	隱私
+	Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.	除非您開啟遠端存取，否則您的照片不會離開這台電腦。在關閉更新檢查與模型下載時，Sortlens 不會傳送任何內容。
+	Update checks are off. Turn them on in Settings → Updates.	更新檢查已關閉。請在設定 → 更新中開啟。
+	No update check has run yet. Check in Settings → Updates.	尚未執行更新檢查。請在設定 → 更新中檢查。
+	OpenStreetMap data (ODbL) for the optional online map	選用線上地圖的 OpenStreetMap 資料（ODbL）
+	Update available · {latest}	有可用更新 · {latest}
+	Up to date · {latest} is the latest release	已是最新 · {latest} 為最新版本
+	Up to date · no releases found	已是最新 · 找不到任何版本
+	{family} (font, {licence})	{family}（字型，{licence}）
+	{model} ({licence})	{model}（{licence}）
