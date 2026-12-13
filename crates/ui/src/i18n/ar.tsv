@@ -1430,3 +1430,17 @@
 	Shot near midnight? Capture dates are read as UTC; set the day here.	هل التُقطت قرب منتصف الليل؟ تُقرأ تواريخ الالتقاط بالتوقيت العالمي؛ حدّد اليوم هنا.
 	Set the capture date	اضبط تاريخ الالتقاط
 	That photo already has that date	لتلك الصورة هذا التاريخ نفسه
+	Licence	الترخيص
+	MIT or Apache-2.0, at your option.	MIT أو Apache-2.0، حسب اختيارك.
+	The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.	نصّا الترخيصين يُشحنان باسم LICENSE-MIT وLICENSE-APACHE بجانب التطبيق.
+	Credits	شكر وتقدير
+	Privacy	الخصوصية
+	Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.	لا تغادر صورك هذا الجهاز أبدًا ما لم تُشغّل الوصول عن بُعد. لا يُرسل Sortlens شيئًا ما دام التحقّق من التحديثات وتنزيل النماذج متوقفًا.
+	Update checks are off. Turn them on in Settings → Updates.	التحقّق من التحديثات متوقف. شغّله من الإعدادات ← تحديثات.
+	No update check has run yet. Check in Settings → Updates.	لم يُجرَ أي تحقّق من التحديثات بعد. تحقّق من الإعدادات ← تحديثات.
+	OpenStreetMap data (ODbL) for the optional online map	بيانات OpenStreetMap (ODbL) للخريطة الإلكترونية الاختيارية
+	Update available · {latest}	يتوفّر تحديث · {latest}
+	Up to date · {latest} is the latest release	محدَّث · {latest} هو أحدث إصدار
+	Up to date · no releases found	محدَّث · لم يُعثر على إصدارات
+	{family} (font, {licence})	{family} (خط، {licence})
+	{model} ({licence})	{model} ({licence})

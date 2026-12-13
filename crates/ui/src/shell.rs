@@ -23716,6 +23716,13 @@ fn about_dialog(ui: &mut Ui, state: &mut UiState, t: &Tokens, engine: &Engine) {
 }
 
 /// What About says, on the desktop window and on the phone's page alike.
+///
+/// The four questions a person opens About with, in the order they ask them (issue 21): what this
+/// is and whether it is current, what licence it is under, who wrote the parts that are not ours,
+/// and what it sends over the network. Every answer is read from the tree that owns it — the
+/// version from `sortlens_core`, the update answer from the engine's own last check, the models
+/// from the shipped manifest, the faces from the table that embeds them — so About cannot drift
+/// from what the build carries.
 fn about_body(ui: &mut Ui, t: &Tokens, engine: &Engine) {
     // "Sortlens" is the product's own name: not a word to translate.
     ui.label(RichText::new("Sortlens").size(17.0).strong());
@@ -23728,6 +23735,88 @@ fn about_body(ui: &mut Ui, t: &Tokens, engine: &Engine) {
             .size(11.0)
             .color(t.text_faint),
     );
+
+    // 1. Is this copy current? The last check's own answer, or why there is none.
+    ui.add_space(10.0);
+    ui.label(RichText::new(tl!("Updates")).size(11.0).color(t.text_muted));
+    let update = about_update(engine);
+    ui.label(RichText::new(update).size(11.0).color(t.text));
+
+    // 2. The licence, and where its text is.
+    ui.add_space(10.0);
+    ui.label(RichText::new(tl!("Licence")).size(11.0).color(t.text_muted));
+    ui.label(RichText::new(tl!("MIT or Apache-2.0, at your option.")).size(11.0).color(t.text));
+    ui.label(
+        RichText::new(tl!("The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app."))
+            .size(10.5)
+            .color(t.text_faint),
+    );
+
+    // 3. Who wrote the parts that are not ours: the vendored faces and the pinned models.
+    ui.add_space(10.0);
+    ui.label(RichText::new(tl!("Credits")).size(11.0).color(t.text_muted));
+    for line in about_credits(engine) {
+        ui.label(RichText::new(line).size(10.5).color(t.text_faint));
+    }
+
+    // 4. What leaves this machine, in one sentence.
+    ui.add_space(10.0);
+    ui.label(RichText::new(tl!("Privacy")).size(11.0).color(t.text_muted));
+    ui.label(
+        RichText::new(tl!(
+            "Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off."
+        ))
+        .size(10.5)
+        .color(t.text_faint),
+    );
+}
+
+/// The update answer About shows: the engine's last check, or why there is none yet.
+fn about_update(engine: &Engine) -> String {
+    if engine.update_check_running() {
+        return tl!("Checking…").to_string();
+    }
+    if let Some(report) = engine.last_update_report() {
+        // The engine's headline is an English sentence; its answer — which version is the latest,
+        // and whether that one is newer — is what the reader's own row says.
+        return match report.latest.as_ref() {
+            Some(release) if report.offered => {
+                let latest = release.version_label();
+                crate::i18n::fmt("Update available · {latest}", &[("latest", &latest)])
+            }
+            Some(release) => {
+                let latest = release.version_label();
+                crate::i18n::fmt("Up to date · {latest} is the latest release", &[("latest", &latest)])
+            }
+            None => tl!("Up to date · no releases found").to_string(),
+        };
+    }
+    if engine.update_consent() {
+        tl!("No update check has run yet. Check in Settings → Updates.").to_string()
+    } else {
+        tl!("Update checks are off. Turn them on in Settings → Updates.").to_string()
+    }
+}
+
+/// Who wrote the parts of the build that are not this project's own: the vendored faces and the
+/// pinned models, each with its licence, read from the tables that embed and pin them.
+fn about_credits(engine: &Engine) -> Vec<String> {
+    let mut lines = Vec::new();
+    for face in crate::fonts::BUILTIN_FACES {
+        lines.push(crate::i18n::fmt(
+            "{family} (font, {licence})",
+            &[("family", face.family), ("licence", "OFL-1.1")],
+        ));
+    }
+    // The models are the engine's rows, which carry the manifest's label and licence: the UI crate
+    // does not depend on the AI crate, and About reads what Settings already lists.
+    if let Some(rows) = engine.model_rows_ready() {
+        for row in rows {
+            lines.push(row.summary);
+        }
+    }
+    lines.push(tl!("OpenStreetMap data (ODbL) for the optional online map").to_string());
+    lines
 }
 
 /// Every shortcut, searchable, grouped by where it applies.
@@ -36845,6 +36934,10 @@ mod tests {
             !tl!("Fast, local culling for photographers who shoot thousands of images.").contains("culling"),
             "the About sentence is the catalogue's"
         );
+        // The four answers About adds are catalogue rows too, not English left behind.
+        for english in ABOUT_LINES {
+            assert_ne!(tl!(english), *english, "the About line {english:?} is not translated");
+        }
 
         // Arabic: the same words, the counts in Arabic-Indic digits, the product's own name left alone.
         crate::i18n::set_current(crate::i18n::from_code("ar").expect("Arabic is offered"));
@@ -40407,6 +40500,118 @@ mod tests {
         for (english, arabic) in LINES.iter().chain(TEMPLATES.iter()) {
             assert_eq!(crate::i18n::tr(english), *arabic, "the row for {english:?} is Arabic");
         }
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+    }
+
+    /// The About lines a person reads, as the catalogue keys them.
+    const ABOUT_LINES: &[&str] = &[
+        "Updates",
+        "Licence",
+        "MIT or Apache-2.0, at your option.",
+        "The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.",
+        "Credits",
+        "Privacy",
+        "Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.",
+        "Update checks are off. Turn them on in Settings → Updates.",
+        "No update check has run yet. Check in Settings → Updates.",
+        "OpenStreetMap data (ODbL) for the optional online map",
+        "Update available · {latest}",
+        "Up to date · {latest} is the latest release",
+        "Up to date · no releases found",
+        "{family} (font, {licence})",
+        "{model} ({licence})",
+    ];
+
+    /// About answers the four questions it exists for (issue 21): whether this copy is current,
+    /// the licence, who wrote the parts that are not ours, and what leaves the machine.
+    #[test]
+    fn about_answers_version_licence_credits_and_privacy() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-about-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::open(&dir).expect("open");
+        crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
+
+        // No consent: About says where to turn the check on, and does not claim an answer it has none of.
+        assert!(!engine.update_consent());
+        assert_eq!(about_update(&engine), "Update checks are off. Turn them on in Settings → Updates.");
+        // Consent on, nothing checked yet: it says that, rather than pretending to be current.
+        engine.set_update_consent(true);
+        assert_eq!(about_update(&engine), "No update check has run yet. Check in Settings → Updates.");
+
+        // The credits are the faces the build embeds and the models the manifest pins, each with its
+        // licence — read from those tables, so a face or a model added there appears here.
+        let credits = about_credits(&engine);
+        for face in crate::fonts::BUILTIN_FACES {
+            assert!(
+                credits.iter().any(|line| line == &format!("{} (font, OFL-1.1)", face.family)),
+                "{} is not credited: {credits:?}",
+                face.family
+            );
+        }
+        assert!(
+            credits.iter().any(|line| line.contains("OpenStreetMap") && line.contains("ODbL")),
+            "the optional map's data is not credited: {credits:?}"
+        );
+        assert!(
+            credits.len() > crate::fonts::BUILTIN_FACES.len(),
+            "a credit line went missing: {credits:?}"
+        );
+
+        // The window paints them: the licence and the privacy sentence reach the frame as nodes.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+        let mut state = UiState::new(ThemeKind::Midnight, 0.0);
+        state.about_open = true;
+        // A window measures itself on its first frame and paints on the next, so the frame that is
+        // read is the second one.
+        let mut out = None;
+        for _ in 0..2 {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 780.0))),
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        about_dialog(ui, &mut state, &Tokens::CHARCOAL, &engine);
+                    });
+                },
+            );
+            frame.textures_delta.clear();
+            out = Some(frame);
+        }
+        // A wrapped sentence reaches the tree as its lines, so the words are read as one run of
+        // text rather than as one node. The walk stops at the window, which is one leaf on iOS, so
+        // the lines are read from the update's own nodes.
+        let out = out.expect("two frames ran");
+        let said: String = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        for line in [
+            "MIT or Apache-2.0, at your option.",
+            "The licence texts ship as LICENSE-MIT and LICENSE-APACHE beside the app.",
+            "Your photos never leave this computer unless you turn on remote access. Sortlens sends nothing while update checks and model downloads are off.",
+            // Consent was turned on above, so this is the line About says instead of a check's answer.
+            "No update check has run yet. Check in Settings → Updates.",
+            "Licence",
+            "Credits",
+            "Privacy",
+        ] {
+            assert!(said.contains(line), "About does not say {line:?}: {said}");
+        }
+        assert!(state.about_open, "painting About does not close it");
         crate::i18n::set_current(crate::i18n::from_code("en").expect("English is offered"));
     }
 

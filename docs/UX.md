@@ -657,7 +657,7 @@ photograph takes exactly what is left, so the last row never slips under the bot
 | Delete permanently | second confirmation for the `Permanent` mode | Type-to-confirm, counts |
 | Export | selection | Format (original/JPEG/PNG), size, quality (JPEG only), metadata (JPEG only), destination, collision policy |
 | First run | launch with no library | 3 steps: create/open library → add folder → optional remote test |
-| About / credits | Help | version, licences, font/model attribution, update check |
+| About / credits | Help | version and the last update answer (or how to turn the check on), `MIT or Apache-2.0, at your option` with where the texts ship, credits read from the face table and the pinned models, and one privacy sentence |
 | Library doctor | Settings → Library / Missing source | Per-folder status table, rescan, remap, remove-missing |
 | AI models | Settings → AI | Consent switch for model downloads (network, opt-in), then one row per pinned model: licence, size, install state, Install / Remove; a download shows its progress and a Stop that keeps the partial file |
 | Updates | Settings → Updates | Consent switch for update checks (network, opt-in), `Check now` behind it, and the last check's one-line answer; a check shows Checking… and never blocks the dialog (SL-I10) |
