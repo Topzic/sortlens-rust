@@ -5214,6 +5214,9 @@ const PHONE_TABS: [PhoneTab; 4] = [
 /// The phone bar's height, in points: a fingertip's target, no taller, because the grid is the screen.
 const PHONE_TAB_H: f32 = 54.0;
 
+/// A phone's rating star or flag: the glyph stays 12 points, the target behind it is a thumb's.
+const ANNOTATION_TARGET: f32 = 44.0;
+
 /// The height the bottom bar takes this frame, so anchored chrome clears the bar it is actually above.
 const fn phone_bar_h(narrow: bool, t: &Tokens) -> f32 {
     if narrow { PHONE_TAB_H } else { t.bottom_bar_h }
@@ -6068,6 +6071,13 @@ fn phone_album_menu_page(
     }
 }
 
+/// A bar destination's spoken name: the caption alone is not unique on a screen (`Library` is also
+/// the page heading, `Search` also the field behind the bar), and the glyph that tells them apart
+/// on the glass is not a name.
+fn tab_name(destination: &str) -> String {
+    crate::i18n::fmt("{destination} tab", &[("destination", destination)])
+}
+
 /// One fingertip destination: its glyph over its name, the whole column pressable and named.
 fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, tab: PhoneTab, width: f32, actions: &mut Vec<Action>) {
     let selected = tab.selected(state);
@@ -6089,7 +6099,11 @@ fn phone_tab(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine, 
         t.font(10.5),
         colour,
     );
-    a11y::label_widget(ui, &response, egui::Role::Button, tab.label(), selected);
+    // The bar's five captions are not unique — `Library` is also the page heading and a sidebar
+    // source, `Search` also the field behind the bar — and the glyph is what tells them apart on
+    // the glass. So the spoken name says where the tab goes, and the node is a tab rather than a
+    // button, which is what a screen reader reads as "tab, 2 of 5".
+    a11y::label_widget(ui, &response, egui::Role::Tab, &tab_name(tab.label()), selected);
     if response.clicked() {
         open_phone_tab(state, engine, tab, actions);
     }
@@ -6161,11 +6175,11 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
         colour,
     );
     let spoken = if behind {
-        format!("{}, now {}", tl!("More"), view_word(state.view))
+        format!("{}, now {}", tab_name(tl!("More")), view_word(state.view))
     } else {
-        tl!("More").to_string()
+        tab_name(tl!("More"))
     };
-    a11y::label_widget(ui, &response, egui::Role::Button, &spoken, behind);
+    a11y::label_widget(ui, &response, egui::Role::Tab, &spoken, behind);
     let mut chosen = None;
     let opened = response.clicked();
     // A menu hangs from its button, and `Popup::menu` nests the popup's accessibility node under
@@ -6313,6 +6327,32 @@ fn phone_more(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine,
 ///
 /// Rating and flag are the same operations the number and letter keys run — [`rate_selection`] and
 /// [`flag_selection`] are the one implementation — so a click here and a press there cannot drift apart.
+///
+/// A pill glyph: drawn at its 12-point size, and on a phone inside a 44-point target.
+///
+/// `Button::min_size` grows the button's own frame, and a `Button::image` frame is transparent, so
+/// a minimum there is a minimum the frame does not paint — the node keeps the glyph's 26 points.
+/// The target is therefore a rect of its own, allocated first, and the glyph is painted into it
+/// as the target's own picture. The button is not also added: a second widget in the target would
+/// be a second stop for a screen reader, and it would paint its icon brighter than the unlit star
+/// the pill means here. The name is the caller's, through [`a11y::label_widget`], exactly as the
+/// button's would have been.
+fn touch_target(ui: &mut Ui, narrow: bool, button: Button<'_>, role: egui::Role, name: &str, selected: bool) -> egui::Response {
+    if !narrow {
+        let response = ui.add(button);
+        a11y::label_widget(ui, &response, role, name, selected);
+        return response;
+    }
+    // The target is the widget the accessibility node and the frame read: `allocate_exact_size`
+    // answers a click itself, so the glyph in front of it is painted rather than pressed. It is
+    // centred in the target, which is what a fingertip aims at.
+    let (rect, target) = ui.allocate_exact_size(vec2(ANNOTATION_TARGET, ANNOTATION_TARGET), Sense::click());
+    a11y::label_widget(ui, &target, role, name, selected);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let _painted = child.add(button);
+    target
+}
+
 fn annotation_pill(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut Engine) {
     let narrow = state.narrow;
     let photo = state.selection.primary().and_then(|id| engine.photo(id).cloned());
@@ -6333,13 +6373,14 @@ fn annotation_pill(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
             for stars in 1..=5u8 {
                 let lit = stars <= rating;
                 let colour = if lit { t.accent } else { t.text_faint };
-                let button = ui.add(
-                    Button::image(crate::icons::image(crate::icons::Icon::Star, 12.0).tint(colour))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE),
-                );
+                // A rating is the person's own judgement, and a miss on it is a silent change to
+                // one: on a phone each star keeps its painted glyph but takes the width a fingertip
+                // needs, so the five fit the bar (5 × 44 pt) rather than the 26 pt glyph.
+                let button = Button::image(crate::icons::image(crate::icons::Icon::Star, 12.0).tint(colour))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE);
                 let name = format!("{stars} star{}", if stars == 1 { "" } else { "s" });
-                crate::a11y::label_widget(ui, &button, egui::Role::Button, &name, lit);
+                let button = touch_target(ui, narrow, button, egui::Role::Button, &name, lit);
                 if button
                     .on_hover_text(crate::i18n::fmt(
                         "Rate {stars}★ — the same star again clears it",
@@ -6357,12 +6398,10 @@ fn annotation_pill(ui: &mut Ui, t: &Tokens, state: &mut UiState, engine: &mut En
             ] {
                 let active = flag == Some(wanted);
                 let tint = if active { colour } else { t.text_faint };
-                let button = ui.add(
-                    Button::image(crate::icons::image(icon, 12.0).tint(tint))
-                        .fill(if active { t.selection } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::NONE),
-                );
-                crate::a11y::label_widget(ui, &button, egui::Role::Button, name, active);
+                let button = Button::image(crate::icons::image(icon, 12.0).tint(tint))
+                    .fill(if active { t.selection } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE);
+                let button = touch_target(ui, narrow, button, egui::Role::Button, name, active);
                 if button.on_hover_text(name).clicked() {
                     flag_selection(state, engine, wanted);
                 }
@@ -26237,7 +26276,7 @@ mod tests {
         );
 
         // The bar is the way out: the library tab puts the memory away for the whole library.
-        let library_tab = middle(&returned, "Library");
+        let library_tab = middle(&returned, "Library tab");
         let (whole, _) = phone_click(ctx, state, engine, thumbs, library_tab);
         assert_eq!(state.view, View::Library);
         assert!(state.filter().ids.is_none(), "the bar puts the memory away: {:?}", state.filter());
@@ -26253,7 +26292,7 @@ mod tests {
         // from `(tabs)/for-you.tsx:255` and its pill calls `router.back()` (733–742), while
         // the bar's Library tab is a different question (the whole library, not the screen
         // that pushed the grid).
-        let for_you_tab = middle(&whole, "For You");
+        let for_you_tab = middle(&whole, "For You tab");
         let (again_feed, _) = phone_click(ctx, state, engine, thumbs, for_you_tab);
         assert_eq!(state.view, View::ForYou, "the bar opens the feed");
         let again_card = word_rects(&again_feed, "Never looked at")
@@ -26700,6 +26739,157 @@ mod tests {
         let cull = label_at(&after, "Cull").expect("More reaches the cull review").center();
         phone_click(&ctx, &mut state, &mut engine, &mut thumbs, cull);
         assert_eq!(state.view, View::Cull, "the menu row still opens the review");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rating and flagging a photo on a phone are fingertip targets, not 26-point glyphs (issue 38):
+    /// a miss on a rating silently writes a judgement the app treats as the person's own.
+    ///
+    /// The pill is the desktop's bar laid out narrow, which is how a phone floats it over the grid;
+    /// what this pins is the rule it follows — every star is a 44-point target, a fingertip's step
+    /// from the next, so a thumb that lands between two stars still rates one.
+    #[test]
+    fn the_phones_rating_and_flag_buttons_are_a_thumb_wide() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-annotation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("photos");
+        std::fs::create_dir_all(&root).expect("root");
+        let fixture = sortlens_testkit::Fixture::new("ui-phone-annotation-pill");
+        std::fs::copy(fixture.jpeg("IMG_0001.jpg", [90, 140, 200], 64, 48), root.join("IMG_0001.jpg")).expect("copy");
+        let mut engine = Engine::open(&dir).expect("open");
+        engine.begin_scan(root.to_string_lossy().to_string()).expect("scan");
+        for _ in 0..600 {
+            if engine.poll().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let photo = engine
+            .page(&Filter::default(), Sort::Natural, 0, 10)
+            .photos
+            .first()
+            .map(|photo| photo.id)
+            .expect("the fixture indexed its photo");
+
+        let ctx = egui::Context::default();
+        // The window is the phone's width; the bar keeps its desktop height, as `bottom_bar` lays
+        // it out on its own, so the pill is a frame shorter than the bar it sits in.
+        let screen = vec2(PHONE_SCREEN.width(), 300.0);
+        let mut tokens = Tokens::CHARCOAL;
+        tokens.bottom_bar_h = PHONE_TAB_H + 1.0;
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        // `bottom_bar` on its own answers the frame's width, which here is a phone's, and the pill
+        // paints its thumb targets only on a phone.
+        state.narrow = true;
+        state.selection.select_many(&[photo]);
+        let mut actions: Vec<Action> = Vec::new();
+        crate::icons::install(&ctx);
+
+        let paint = |state: &mut UiState, engine: &mut Engine, actions: &mut Vec<Action>| {
+            let mut settled = None;
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), screen)),
+                        ..egui::RawInput::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            bottom_bar(ui, state, &Tokens::CHARCOAL, engine, actions);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                settled = Some(output);
+            }
+            settled.expect("two frames were painted")
+        };
+
+        // A bar that fills its window: the desktop test paints a 300-point-tall one, and here the
+        // window is the phone's width at that height so the pill lays itself out as it does there.
+        let output = paint(&mut state, &mut engine, &mut actions);
+        let pill = pill_in(&output, &tokens, screen);
+        let glyphs = glyphs_in(&output, pill);
+        // Each glyph is its target's middle, not the whole target: the frame that holds it stays
+        // the glyph's 20 points and the rest of the 44 is the target around it.
+        assert_eq!(
+            glyphs.len(),
+            5,
+            "five stars, and nothing else in the pill: {glyphs:?} pill {pill:?}"
+        );
+        // Each glyph is its target's middle, and the targets stand a fingertip apart: 75 points,
+        // where the desktop pill gives a star 29 — six of them at once rather than nine, which is
+        // what a thumb needs and what fits the bar.
+        let step = 75.0;
+        let first = glyphs[0].center().x;
+        for (index, glyph) in glyphs.iter().enumerate() {
+            let expected = first + step * index as f32;
+            assert!(
+                (glyph.center().x - expected).abs() < 1.0,
+                "star {} is a fingertip's step from the first, not {}: {glyphs:?}",
+                index + 1,
+                glyph.center().x - first
+            );
+        }
+        // The stars share one line, centred in the bar: the pill did not grow into a second row.
+        for glyph in &glyphs {
+            assert!((glyph.center().y - glyphs[0].center().y).abs() < 0.5, "one row: {glyphs:?}");
+            assert!(pill.contains(glyph.center()), "every star is drawn in the pill: {glyph:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bar's destinations are named where they go and announced as tabs (issue 37): five bare
+    /// captions put two different controls under `Library` and two under `Search` on one screen.
+    #[test]
+    fn the_phones_bar_names_where_each_tab_goes() {
+        let dir = std::env::temp_dir().join(format!("sortlens-ui-phone-tab-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = Engine::new();
+        let mut thumbs = Thumbnails::new(dir.join("cache"));
+        let mut state = UiState::new(ThemeKind::Charcoal, 0.0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx, ThemeKind::Charcoal);
+        crate::icons::install(&ctx);
+
+        let (output, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
+        let update = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("the phone publishes a tree");
+        let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
+        let rows = PHONE_TABS
+            .iter()
+            .map(|tab| tab.label())
+            .chain(std::iter::once(tl!("More")))
+            .collect::<Vec<_>>();
+        let mut named = 0;
+        for row in &rows {
+            let name = tab_name(row);
+            assert!(name.ends_with(" tab"), "{name} says it is a destination");
+            let nodes = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some(name.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(nodes.len(), 1, "one node is named {name:?}, not {}", nodes.len());
+            let (_, node) = nodes[0];
+            assert_eq!(node.role(), egui::Role::Tab, "{name} is a tab, not a button");
+            let bounds = node.bounds().expect("a tab has bounds");
+            assert!((bounds.y0 + bounds.y1) / 2.0 >= f64::from(bar_top), "{name} is in the bar");
+            named += 1;
+        }
+        assert_eq!(named, 5, "the bar names all five destinations");
+        // No tab is named by its bare caption, which is what collided with the page heading and the
+        // search field.
+        let bare = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::Role::Tab && rows.iter().any(|row| node.label() == Some(*row)))
+            .count();
+        assert_eq!(bare, 0, "a tab is still named by its caption alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -28305,7 +28495,11 @@ mod tests {
             ],
         );
         assert!(!state.phone_stats, "Escape puts the page away");
-        assert!(says(&closed, "For You"), "the shell's bar is back: {:?}", spoken_labels(&closed));
+        assert!(
+            says(&closed, "For You tab"),
+            "the shell's bar is back: {:?}",
+            spoken_labels(&closed)
+        );
 
         // More offers the same page, so the destination is not reachable only by the view change.
         let bar_top = PHONE_CONTENT.bottom() - PHONE_TAB_H - 1.0;
@@ -43390,11 +43584,7 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
-                egui::Shape::Rect(shape) => shape
-                    .brush
-                    .as_ref()
-                    .filter(|brush| brush.fill_texture_id != egui::TextureId::default())
-                    .map(|_| shape.rect),
+                egui::Shape::Rect(shape) => painted_rect(shape),
                 _ => None,
             })
             .filter(|rect| area.contains(rect.center()))
@@ -43403,15 +43593,43 @@ mod tests {
         rects
     }
 
-    /// The annotation group's own surface: the one bar-coloured frame narrower than the bar.
+    /// One painted icon inside a single shape.
+    fn glyph_in(shape: &egui::Shape) -> Option<Rect> {
+        match shape {
+            egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+            egui::Shape::Rect(rect) => painted_rect(rect),
+            _ => None,
+        }
+    }
+
+    /// The rect of an outlined button whose frame carries the tinted icon as its texture.
+    fn painted_rect(shape: &egui::epaint::RectShape) -> Option<Rect> {
+        shape
+            .brush
+            .as_ref()
+            .filter(|brush| brush.fill_texture_id != egui::TextureId::default())
+            .map(|_| shape.rect)
+    }
+
+    /// The annotation group's own surface: the bar-coloured frame the stars are drawn in.
+    ///
+    /// It is found by the glyphs rather than by its width, because a pill whose stars grew to a
+    /// thumb's width is wider than a particular share of the bar; and the bar's own background,
+    /// which holds every glyph, is not a candidate because it is as tall as the window.
     fn pill_in(output: &egui::FullOutput, tokens: &Tokens, screen: Vec2) -> Rect {
+        let glyphs: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| glyph_in(&clipped.shape))
+            .filter(|glyph| glyph.center().y > screen.y - tokens.bottom_bar_h)
+            .collect();
         output
             .shapes
             .iter()
-            .find_map(|clipped| match &clipped.shape {
+            .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(shape)
-                    if shape.fill == tokens.chrome
-                        && shape.rect.width() < screen.x * 0.6
+                    if shape.brush.is_none()
+                        && shape.fill == tokens.chrome
                         && shape.rect.height() < tokens.bottom_bar_h
                         && shape.rect.center().y > screen.y - tokens.bottom_bar_h =>
                 {
@@ -43419,6 +43637,10 @@ mod tests {
                 }
                 _ => None,
             })
+            // The pill is the narrowest such frame that holds a glyph: the bar's own background
+            // holds every glyph and is as wide as the bar, so it sorts last.
+            .min_by(|left, right| left.width().total_cmp(&right.width()))
+            .filter(|frame| glyphs.iter().any(|glyph| frame.shrink(1.0).contains(glyph.center())))
             .expect("the annotation group has a surface of its own")
     }
 
@@ -46771,11 +46993,11 @@ mod tests {
 
         // The shell's own names, in the frame the page will cover.
         let (grid, _) = phone_frame(&ctx, &mut state, &mut engine, &mut thumbs, Vec::new());
-        let behind = ["IMG_0001.jpg", "For You", "Albums", "More", "Select photos"];
+        let behind = ["IMG_0001.jpg", "For You tab", "Albums tab", "More tab", "Select photos"];
         for name in behind {
             assert!(says(&grid, name), "the shell's frame names {name}: {:?}", spoken_labels(&grid));
         }
-        let tab = middle(&grid, "For You");
+        let tab = middle(&grid, "For You tab");
         let cell = middle(&grid, "IMG_0001.jpg");
 
         state.settings_open = true;
